@@ -59,13 +59,14 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+from langchain_core.messages import SystemMessage
 from pydantic import BaseModel, Field
 
 from app.core.agent import (
@@ -83,9 +84,19 @@ from app.core.agent import (
 from app.core.branch_manager import get_branch_manager
 from app.core.config import get_settings
 from app.core.cost_tracker import set_cost_identity, with_cost_identity
+from app.core.experiments import (
+    Assignment,
+    assign,
+    assignment_for_variant,
+    default_experiment,
+    record_event,
+    set_feedback,
+)
 from app.core.graph import default_run_config
 from app.core.llm.cost_router import ModelSelection, resolve_turn_model
+from app.core.observability.spans import current_turn_trace_id, get_span_buffer
 from app.core.permissions import PermissionPolicy, build_policy
+from app.core.prompt import build_system_prompt
 from app.core.tenants import with_current_tenant
 from app.core.workspace import open_workspace, set_workspace, workspace_scope
 from app.db.session_log import (
@@ -127,6 +138,7 @@ _SSE_HEADERS = {
 class SessionCreate(BaseModel):
     """Request body for ``POST /sessions``."""
 
+    experiment_id: str | None = None
     title: str | None = None
     provider: str | None = None
     model: str | None = None
@@ -373,6 +385,7 @@ async def _sse_turn(
     events: AsyncIterator[Any],
     degraded: bool,
     budget: ModelSelection | None = None,
+    on_done: Callable[[str], Awaitable[None]] | None = None,
 ) -> AsyncIterator[str]:
     """Forward a turn stream as SSE frames and log the assistant reply.
 
@@ -430,13 +443,19 @@ async def _sse_turn(
         else:
             detail = str(exc)
 
+        if on_done is not None:
+            await on_done("error")
         yield _sse("error", {"detail": detail})
         yield _sse("done", _done_payload({}, "error"))
         return
 
     if not finished:
         yield _sse("error", {"detail": "turn stream ended without a done event"})
+        if on_done is not None:
+            await on_done("error")
         return
+    if on_done is not None:
+        await on_done(status)
     if status == "ok" and reply:
         await _soft_db(log_message(session_id, "assistant", reply))
 
@@ -471,6 +490,102 @@ def _tenant_id(request: Request) -> str | None:
     return getattr(request.state, "tenant_id", None)
 
 
+def _sticky_key(request: Request) -> str:
+    """Stable P-07 assignment key (JWT user, else client IP / anonymous).
+
+    Namespaced by tenant when RLS is on so two tenants never share an
+    assignment. The raw key is hashed inside the experiments seam — only the
+    hash reaches spans and events.
+    """
+    user_id = getattr(request.state, "user_id", None)
+    counterpart = f"user:{user_id}" if user_id else "ip:anonymous"
+    if not user_id:
+        client = getattr(request, "client", None)
+        if client is not None and getattr(client, "host", None):
+            counterpart = f"ip:{client.host}"
+    tenant_id = _tenant_id(request)
+    if get_settings().rls_enabled and tenant_id:
+        return f"tenant:{tenant_id}:{counterpart}"
+    return counterpart
+
+
+async def _assign_session(
+    request: Request, experiment_id: str | None
+) -> Assignment | None:
+    """Sticky assignment for a new session (no-op when the kill-switch is off)."""
+    if not get_settings().experiments_enabled:
+        return None
+    if not experiment_id:
+        default = await default_experiment()
+        experiment_id = default.experiment_id if default else None
+    if not experiment_id:
+        return None
+    return await assign(experiment_id, _sticky_key(request))
+
+
+async def _assignment_for_turn(
+    request: Request, session_row: dict | None
+) -> Assignment | None:
+    """Restore the sticky assignment stored on the session row (P-07)."""
+    if not session_row or not get_settings().experiments_enabled:
+        return None
+    experiment_id = session_row.get("experiment_id")
+    variant_name = session_row.get("experiment_variant")
+    if not experiment_id or not variant_name:
+        return None
+    return await assignment_for_variant(
+        experiment_id, str(variant_name), _sticky_key(request)
+    )
+
+
+def _versioned_prompt_fn(version: str):
+    """Wrap the injected system-prompt seam with a variant version marker."""
+
+    def build(state: Any, tools: Any) -> list[Any]:
+        return [
+            *build_system_prompt(state, tools),
+            SystemMessage(content=f"Experiment prompt version: {version}"),
+        ]
+
+    return build
+
+
+def _turn_usage() -> tuple[float, int]:
+    """Cost and tool-step count of the current turn from its span buffer."""
+    trace_id = current_turn_trace_id()
+    cost = 0.0
+    steps = 0
+    for span in get_span_buffer():
+        if trace_id is not None and span.trace_id != trace_id:
+            continue
+        if span.span_type == "tool.call":
+            steps += 1
+        try:
+            cost += float((span.attributes or {}).get("cost.usd") or 0.0)
+        except (TypeError, ValueError):
+            continue
+    return cost, steps
+
+
+async def _record_experiment_outcome(
+    session_id: str, assignment: Assignment | None, status: str
+) -> None:
+    """Best-effort P-07 event for a finished turn (never affects the reply)."""
+    if assignment is None:
+        return
+    cost, steps = _turn_usage()
+    try:
+        await record_event(
+            session_id=session_id,
+            assignment=assignment,
+            success=status == "ok",
+            cost_usd=cost,
+            steps=steps,
+        )
+    except Exception as exc:
+        logger.warning("experiment outcome skipped: %s", exc)
+
+
 async def _resolve_turn_model_or_raise(
     identity: str,
     requested_model: str | None,
@@ -502,6 +617,7 @@ def _build_graph_or_raise(
     model: Any = None,
     provider: str | None = None,
     policy: Any | None = None,
+    system_prompt_fn: Callable[..., Any] | None = None,
 ) -> Any:
     """Assemble the session graph, mapping failures to HTTP errors.
 
@@ -510,14 +626,15 @@ def _build_graph_or_raise(
     reported as 400 so the client sees the reason instead of a bare 500;
     anything else is a 502, matching the run/resume failure contract.
     """
+    kwargs: dict[str, Any] = {
+        "model": model,
+        "provider": provider,
+        "policy": policy,
+    }
+    if system_prompt_fn is not None:
+        kwargs["system_prompt_fn"] = system_prompt_fn
     try:
-        return build_session_graph(
-            session_id,
-            checkpointer,
-            model=model,
-            provider=provider,
-            policy=policy,
-        )
+        return build_session_graph(session_id, checkpointer, **kwargs)
     except ValueError as exc:
         logger.exception("graph configuration failed (session_id=%s)", session_id)
         raise HTTPException(
@@ -531,9 +648,17 @@ def _build_graph_or_raise(
 
 
 @router.post("")
-async def create_new_session(body: SessionCreate | None = None) -> dict:
-    """Create a new session (M-20): server generates the ``session_id``."""
+async def create_new_session(
+    request: Request, body: SessionCreate | None = None
+) -> dict:
+    """Create a new session (M-20): server generates the ``session_id``.
+
+    P-07: when the framework is enabled, a sticky variant is assigned before
+    the INSERT so ``experiment_id`` / ``experiment_variant`` are part of the
+    returned row. Assignment failures never block session creation.
+    """
     body = body or SessionCreate()
+    assignment = await _assign_session(request, body.experiment_id)
     session = await _db(
         create_session(
             title=body.title,
@@ -541,6 +666,8 @@ async def create_new_session(body: SessionCreate | None = None) -> dict:
             model=body.model,
             working_dir=body.working_dir,
             metadata=body.metadata,
+            experiment_id=assignment.experiment_id if assignment else None,
+            experiment_variant=assignment.variant_name if assignment else None,
         )
     )
     logger.info("session created: %s", session["session_id"])
@@ -614,13 +741,23 @@ async def post_message(
     checkpointer, ck_degraded = await resolve_checkpointer()
     degraded = bool(degraded or ck_degraded)
     identity = _cost_identity(request, session_id)
-    selection = await _resolve_turn_model_or_raise(identity, body.model, body.provider)
+    assignment = await _assignment_for_turn(request, session_row)
+    overrides = assignment.overrides() if assignment else {}
+    selection = await _resolve_turn_model_or_raise(
+        identity,
+        overrides.get("model") or body.model,
+        overrides.get("provider") or body.provider,
+    )
+    prompt_version = overrides.get("prompt_version")
     graph = _build_graph_or_raise(
         session_id,
         checkpointer,
         model=selection.model,
-        provider=body.provider,
+        provider=overrides.get("provider") or body.provider,
         policy=_policy_for(session_id, body.permission_mode, body.allow_list),
+        system_prompt_fn=(
+            _versioned_prompt_fn(prompt_version) if prompt_version else None
+        ),
     )
     config = default_run_config(session_id)
 
@@ -630,8 +767,14 @@ async def post_message(
             identity,
             _tenant_id(request),
         )
+
+        async def record_stream(status: str) -> None:
+            await _record_experiment_outcome(session_id, assignment, status)
+
         return StreamingResponse(
-            _sse_turn(session_id, events, degraded, budget=selection),
+            _sse_turn(
+                session_id, events, degraded, budget=selection, on_done=record_stream
+            ),
             media_type="text/event-stream",
             headers=_SSE_HEADERS,
         )
@@ -647,6 +790,7 @@ async def post_message(
         logger.exception("API run failed (session_id=%s)", session_id)
         raise HTTPException(status_code=502, detail=f"run failed: {exc}") from exc
 
+    await _record_experiment_outcome(session_id, assignment, result.status)
     if result.status == "ok" and result.reply:
         await _db(log_message(session_id, "assistant", result.reply))
 
@@ -679,13 +823,23 @@ async def post_resume(
     checkpointer, ck_degraded = await resolve_checkpointer()
     degraded = bool(ws_degraded or ck_degraded)
     identity = _cost_identity(request, session_id)
-    selection = await _resolve_turn_model_or_raise(identity, body.model, body.provider)
+    assignment = await _assignment_for_turn(request, session_row)
+    overrides = assignment.overrides() if assignment else {}
+    selection = await _resolve_turn_model_or_raise(
+        identity,
+        overrides.get("model") or body.model,
+        overrides.get("provider") or body.provider,
+    )
+    prompt_version = overrides.get("prompt_version")
     graph = _build_graph_or_raise(
         session_id,
         checkpointer,
         model=selection.model,
-        provider=body.provider,
+        provider=overrides.get("provider") or body.provider,
         policy=_policy_for(session_id, body.permission_mode, body.allow_list),
+        system_prompt_fn=(
+            _versioned_prompt_fn(prompt_version) if prompt_version else None
+        ),
     )
     config = default_run_config(session_id)
 
@@ -707,8 +861,14 @@ async def post_resume(
             identity,
             _tenant_id(request),
         )
+
+        async def record_stream(status: str) -> None:
+            await _record_experiment_outcome(session_id, assignment, status)
+
         return StreamingResponse(
-            _sse_turn(session_id, events, degraded, budget=selection),
+            _sse_turn(
+                session_id, events, degraded, budget=selection, on_done=record_stream
+            ),
             media_type="text/event-stream",
             headers=_SSE_HEADERS,
         )
@@ -724,11 +884,35 @@ async def post_resume(
         logger.exception("API resume failed (session_id=%s)", session_id)
         raise HTTPException(status_code=502, detail=f"resume failed: {exc}") from exc
 
+    await _record_experiment_outcome(session_id, assignment, result.status)
     await _db(log_message(session_id, "system", permission_log))
     if result.status == "ok" and result.reply:
         await _db(log_message(session_id, "assistant", result.reply))
 
     return _result_dict(session_id, result, degraded, budget=selection)
+
+
+class ExperimentFeedback(BaseModel):
+    """Thumbs rating for the latest experiment event of a session (P-07)."""
+
+    rating: Literal[-1, 1]
+
+
+@router.post("/{session_id}/experiment/feedback")
+async def post_experiment_feedback(session_id: str, body: ExperimentFeedback) -> dict:
+    """Stamp user satisfaction on the session's latest A/B event (P-07).
+
+    Best-effort: with the framework disabled or no database row to update the
+    response is ``{"recorded": false}`` — never an error banner in the UI.
+    """
+    if not get_settings().experiments_enabled:
+        return {"session_id": session_id, "recorded": False}
+    try:
+        recorded = await set_feedback(session_id, body.rating)
+    except Exception as exc:
+        logger.warning("experiment feedback skipped: %s", exc)
+        recorded = False
+    return {"session_id": session_id, "recorded": recorded}
 
 
 @router.patch("/{session_id}")

@@ -25,6 +25,9 @@ A-20 adds ``orya_llm_pool_size`` / ``orya_llm_pool_hit_rate`` /
 ``orya_llm_pool_unhealthy_total`` — the keepalive connection pool of the
 LLM seam (``app.core.llm.connection_pool``): current clients per
 provider, cumulative reuse ratio and killed-connection counter.
+P-07 adds ``orya_experiment_assignment_total`` / ``orya_experiment_outcome_total`` /
+``orya_experiment_cost_usd`` / ``orya_experiment_feedback_total`` — sticky A/B
+assignment and per-variant outcome counters from ``app.core.experiments``.
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ from fastapi import APIRouter, Response
 
 from app.core.cache import get_cache_stats
 from app.core.cost_tracker import get_cost_totals
+from app.core.experiments import get_experiment_stats
 from app.core.llm.connection_pool import get_pool_stats
 from app.core.llm.cost_router import get_switch_stats
 from app.core.observability.langfuse import get_export_stats
@@ -156,9 +160,61 @@ def _render_pool_metrics() -> list[str]:
     return lines
 
 
+def _render_experiment_metrics() -> list[str]:
+    """Render P-07 sticky A/B counters (HELP/TYPE always present)."""
+    stats = get_experiment_stats()
+    assignment_metric = "orya_experiment_assignment_total"
+    outcome_metric = "orya_experiment_outcome_total"
+    cost_metric = "orya_experiment_cost_usd"
+    feedback_metric = "orya_experiment_feedback_total"
+    lines = [
+        f"# HELP {assignment_metric} Sticky A/B variant assignments (P-07).",
+        f"# TYPE {assignment_metric} counter",
+        f"# HELP {outcome_metric} Scored A/B turns by outcome (P-07).",
+        f"# TYPE {outcome_metric} counter",
+        f"# HELP {cost_metric} USD spend attributed to A/B variants (P-07).",
+        f"# TYPE {cost_metric} counter",
+        f"# HELP {feedback_metric} Thumbs feedback by A/B variant (P-07).",
+        f"# TYPE {feedback_metric} counter",
+    ]
+    for (experiment_id, variant), count in sorted(
+        stats["assignments"].items(), key=lambda item: (item[0][0], item[0][1])
+    ):
+        labels = (
+            f'experiment_id="{_escape_label(experiment_id)}",'
+            f'variant="{_escape_label(variant)}"'
+        )
+        lines.append(f"{assignment_metric}{{{labels}}} {count}")
+    for (experiment_id, variant, status), count in sorted(
+        stats["outcomes"].items(), key=lambda item: tuple(map(str, item[0]))
+    ):
+        labels = (
+            f'experiment_id="{_escape_label(experiment_id)}",'
+            f'variant="{_escape_label(variant)}",status="{_escape_label(status)}"'
+        )
+        lines.append(f"{outcome_metric}{{{labels}}} {count}")
+    for (experiment_id, variant), total in sorted(
+        stats["cost_usd"].items(), key=lambda item: (item[0][0], item[0][1])
+    ):
+        labels = (
+            f'experiment_id="{_escape_label(experiment_id)}",'
+            f'variant="{_escape_label(variant)}"'
+        )
+        lines.append(f"{cost_metric}{{{labels}}} {total:.6f}")
+    for (experiment_id, variant, rating), count in sorted(
+        stats["feedback"].items(), key=lambda item: tuple(map(str, item[0]))
+    ):
+        labels = (
+            f'experiment_id="{_escape_label(experiment_id)}",'
+            f'variant="{_escape_label(variant)}",rating="{_escape_label(rating)}"'
+        )
+        lines.append(f"{feedback_metric}{{{labels}}} {count}")
+    return lines
+
+
 @router.get("/metrics")
 async def metrics() -> Response:
-    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20)."""
+    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07)."""
     lines = (
         _render_prometheus(get_cache_stats())
         + _render_injection_counters()
@@ -166,6 +222,7 @@ async def metrics() -> Response:
         + _render_cost_totals()
         + _render_langfuse_export_counters()
         + _render_pool_metrics()
+        + _render_experiment_metrics()
     )
     return Response(content="\n".join(lines) + "\n", media_type=PROMETHEUS_MEDIA_TYPE)
 

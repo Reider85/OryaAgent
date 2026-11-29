@@ -383,6 +383,7 @@ def build_session_graph(
     model: Any = None,
     provider: str | None = None,
     policy: Any | None = None,
+    system_prompt_fn: Any | None = None,
 ) -> CompiledStateGraph:
     """Assemble the per-session graph through the architectural seams.
 
@@ -407,7 +408,7 @@ def build_session_graph(
         llm,
         checkpointer,
         policy if policy else get_policy(),
-        system_prompt_fn=build_system_prompt,
+        system_prompt_fn=system_prompt_fn or build_system_prompt,
         trim_fn=trim_messages,
     )
 

@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { WebSocketProvider } from '../components/WebSocketContext';
 import { ChatInterface } from '../components/ChatInterface';
+import { ExperimentFeedback } from '../components/ExperimentFeedback';
 import { SessionSidebar } from '../components/SessionSidebar';
 import { ToolCallVisualization } from '../components/ToolCallVisualization';
 import { SettingsPanel } from '../components/SettingsPanel';
@@ -33,7 +34,10 @@ export const ChatPage: React.FC<ChatPageProps> = ({ session_id }) => {
             onConnectionChange={handleConnectionChange}
             onMessage={handleMessage}
           >
-            <ChatInterface session_id={currentSessionId} />
+            <div className="flex-1 flex flex-col min-h-0">
+              <ChatInterface session_id={currentSessionId} />
+              <ExperimentFeedback sessionId={currentSessionId} />
+            </div>
           </WebSocketProvider>
         );
       

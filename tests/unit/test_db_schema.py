@@ -9,7 +9,14 @@ from app.db.migrate import MIGRATIONS_DIR, load_migrations
 
 SCHEMA_PATH = Path(__file__).parents[2] / "app" / "db" / "schema.sql"
 
-REQUIRED_TABLES = ("sessions", "messages", "tool_calls", "memory_audit_log")
+REQUIRED_TABLES = (
+    "sessions",
+    "messages",
+    "tool_calls",
+    "memory_audit_log",
+    "experiments",
+    "experiment_events",
+)
 
 
 def _schema_sql() -> str:
@@ -95,7 +102,20 @@ TENANT_TABLES = (
     "session_branches",
     "branch_turns",
     "merge_history",
+    "experiments",
+    "experiment_events",
 )
+
+
+def test_p07_schema_has_experiment_assignment_columns():
+    sql = _schema_sql()
+    assert "experiment_id" in sql
+    assert "experiment_variant" in sql
+    combined = _migration_sql()
+    assert "alter table sessions add column if not exists experiment_id" in combined
+    assert (
+        "alter table sessions add column if not exists experiment_variant" in combined
+    )
 
 
 def _migration_sql() -> str:
@@ -116,8 +136,12 @@ def test_every_app_table_has_tenant_id_column():
     for sql in (_schema_sql(), _migration_sql()):
         for table in TENANT_TABLES:
             assert "tenant_id" in sql, table
-    for table in TENANT_TABLES:
+    # P-07 tables are created with tenant_id inline; P-06 tables gained it via
+    # an ALTER in the 0004 migration.
+    for table in TENANT_TABLES[:7]:
         assert (
             f"alter table {table} add column if not exists tenant_id"
             in _migration_sql()
         ), table
+    for table in TENANT_TABLES[7:]:
+        assert f"create table if not exists {table}" in _migration_sql(), table

@@ -530,6 +530,27 @@ class Settings(BaseSettings):
             "the tenants: block in the user config"
         ),
     )
+    # PROD: sticky A/B experiments (P-07)
+    experiments_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "EXPERIMENTS_ENABLED", "ORYA_EXPERIMENTS_ENABLED"
+        ),
+        description=(
+            "Kill-switch for the A/B framework (P-07): sticky per-user variant "
+            "assignment, per-variant daily metrics and sequential testing; off "
+            "by default so dev/tests/UI keep working unchanged"
+        ),
+    )
+    experiments_config_json: str = Field(
+        default="",
+        validation_alias=AliasChoices("EXPERIMENTS_CONFIG", "ORYA_EXPERIMENTS_CONFIG"),
+        description=(
+            "JSON object of experiment definitions keyed by experiment_id "
+            "(variants, sequential_config, sticky_salt); wins over the "
+            "experiments: block in the user config"
+        ),
+    )
     # ALPHA: session-log encryption at rest (A-05)
     session_log_encryption_enabled: bool = Field(
         default=False,
@@ -1137,6 +1158,14 @@ def tenants_block(config: dict | None = None) -> dict:
     if config is None:
         config = load_expanded_user_config()
     block = config.get("tenants")
+    return block if isinstance(block, dict) else {}
+
+
+def experiments_block(config: dict | None = None) -> dict:
+    """Return the ``experiments:`` section of the user config (expanded)."""
+    if config is None:
+        config = load_expanded_user_config()
+    block = config.get("experiments")
     return block if isinstance(block, dict) else {}
 
 

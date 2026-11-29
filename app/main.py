@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 
+from app.api.experiments import router as experiments_router
 from app.api.github_actions import router as github_actions_router
 from app.api.health import router as health_router
 from app.api.learn import router as learn_router
@@ -180,6 +181,7 @@ install_middleware(app)
 
 app.include_router(github_actions_router)
 app.include_router(llm_router)
+app.include_router(experiments_router)
 app.include_router(sessions_router)
 app.include_router(learn_router)
 app.include_router(memory_router)

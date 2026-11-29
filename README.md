@@ -952,6 +952,23 @@ anthropic SDK gets its vendored `httpx2` fork), stamps `tcp.pool_hit` /
 | `RLS_ENABLED` / `ORYA_RLS_ENABLED` | Kill-switch (default off); validates `X-Tenant-ID` and scopes DB rows, rate limits, budgets and model aliases |
 | `TENANT_POLICIES` / `ORYA_TENANT_POLICIES` | JSON object of per-tenant `rate_limit_rpm`, `rate_limit_learn_rpm`, `daily_budget_usd`, `allowed_models` overrides |
 
+### A/B framework (P-07)
+
+| Var | Effect |
+| --- | --- |
+| `EXPERIMENTS_ENABLED` / `ORYA_EXPERIMENTS_ENABLED` | Kill-switch (default off): sticky per-user variant assignment, per-variant metrics, sequential testing |
+| `EXPERIMENTS_CONFIG` / `ORYA_EXPERIMENTS_CONFIG` | JSON object of experiment definitions keyed by id (`variants`, `sequential_config`, `sticky_salt`); overrides the `experiments:` block in `~/.orya/config.yaml` |
+
+Experiments are persisted in the `experiments` / `experiment_events` tables
+(migration `0005_ab_framework`, tenant-isolated like P-06) and can be created
+via `POST /experiments` or the Next.js admin page at `/admin/experiments`.
+Assignment is a deterministic SHA-256 bucket of the JWT user id, so it is
+sticky; variants may override the model alias, provider and prompt version.
+Daily success-rate / avg-cost / avg-steps / satisfaction metrics are exposed
+by `GET /experiments/{id}/metrics` and a sequential z-test verdict by
+`GET /experiments/{id}`. Feedback comes from
+`POST /sessions/{id}/experiment/feedback` (`rating: -1 | 1`).
+
 ### Permissions & recovery
 
 | Var | Effect |
@@ -1229,6 +1246,7 @@ uv run pytest tests/unit/test_llm_providers_yaml.py
 | --- | --- | --- |
 | **MVP** | ✅ done | `M-00` (bootstrap) → `M-28` (failure recovery) + `MVP-POLISH` |
 | **ALPHA** | ✅ done | `A-00` auth · `A-01` rate-limit · `A-02` LLM trace · `A-03` perm audit · `A-04` health · `A-05` session-log encryption · `A-06` JSONL span cross-link · `A-07` cache LRU+Redis · `A-08` smoke v2 · `A-09` README v2 · `A-10` compose v2 · `A-11` Alembic · `A-12` Settings v2 + `orya config` · `A-13` CostAwareRouter · `A-14` cost spans · `A-15` Langfuse OTLP · `A-16` OryaObs SDK + PII · `A-17` sampler-proxy · `A-18` TieredModelRouter · `A-19` prompt cache · `A-20` connection pool |
+| **PROD (v6 baseline)** | 🔄 in progress | `P-00` OriaHS bootstrap · `P-01` search · `P-02` index · `P-03` chunker · `P-04` wait/delete · `P-05` reindex · `P-06` multi-tenant RLS · `P-07` A/B framework · `P-08`…`P-19` pending |
 | **BETA (v7)** | 📋 designed | see `analytics/ARCHITECT7.md`, `analytics/ROADMAP7.md`, `analytics/BACKLOG7.md` |
 
 Design docs live in `analytics/` (`ARCHITECT.md` → `ARCHITECT7.md`, `ROADMAP4` → `ROADMAP7`, `BACKLOG4` → `BACKLOG7`, `MVP-POLISH.md`, `PROMPT_MVP.md` / `PROMPT_ALPHA.md` / `PROMPT_BETA.md`) plus 15 v0.1 ADRs in `analytics/adr/` and 10 v0.2 ADRs in `analytics/orya-architect2/adr/`.

@@ -26,12 +26,15 @@ APP_TABLES = (
     "session_branches",
     "branch_turns",
     "merge_history",
+    "experiments",
+    "experiment_events",
 )
 _APPLIED = [
     "0001_init",
     "0002_session_log_encryption",
     "0003_branch_schema",
     "0004_multi_tenant_rls",
+    "0005_ab_framework",
 ]
 CHECKPOINT_TABLES = (
     "checkpoints",
@@ -275,7 +278,7 @@ async def test_downgrade_base_and_reupgrade_roundtrip(pool: asyncpg.Pool):
         applied = await apply_migrations(rt_url)
         assert applied == _APPLIED
         assert await _tables_in_schema(pool, schema) == set(APP_TABLES)
-        assert await current_revision(rt_url) == "0004_multi_tenant_rls"
+        assert await current_revision(rt_url) == "0005_ab_framework"
 
         reverted = await downgrade("base", rt_url)
         assert reverted == _APPLIED

@@ -203,27 +203,33 @@ async def create_session(
     model: str | None = None,
     working_dir: str | None = None,
     metadata: dict | None = None,
+    experiment_id: str | None = None,
+    experiment_variant: str | None = None,
     pool: asyncpg.Pool | None = None,
 ) -> dict:
     """Insert a new ``sessions`` row (M-20) and return it.
 
     ``session_id`` is generated (uuid4) when not provided. The row is
     inserted with ``status='active'``; ``metadata`` is stored as JSONB.
+    ``experiment_id`` / ``experiment_variant`` carry the sticky P-07
+    assignment and are returned by ``RETURNING *``.
     """
     if pool is None:
         pool = await get_asyncpg_pool()
     sid = session_id or str(uuid.uuid4())
     payload = json.dumps(metadata) if metadata is not None else None
+    args: list[Any] = [sid, title, provider, model, working_dir, payload]
+    columns = "session_id, title, provider, model, working_dir, metadata"
+    values = "$1, $2, $3, $4, $5, COALESCE($6::jsonb, '{}'::jsonb)"
+    # P-07: reference the new columns only for an assigned session so an
+    # unmigrated database keeps serving the default (experiments-off) path.
+    if experiment_id is not None or experiment_variant is not None:
+        columns += ", experiment_id, experiment_variant"
+        values += ", $7, $8"
+        args.extend([experiment_id, experiment_variant])
     row = await pool.fetchrow(
-        "INSERT INTO sessions (session_id, title, provider, model, working_dir, metadata) "
-        "VALUES ($1, $2, $3, $4, $5, COALESCE($6::jsonb, '{}'::jsonb)) "
-        "RETURNING *",
-        sid,
-        title,
-        provider,
-        model,
-        working_dir,
-        payload,
+        f"INSERT INTO sessions ({columns}) VALUES ({values}) RETURNING *",
+        *args,
     )
     result = _session_row(row)
     if result is None:  # pragma: no cover - INSERT..RETURNING always returns a row
