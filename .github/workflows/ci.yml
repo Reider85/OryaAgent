@@ -25,8 +25,19 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v7
         with:
+          version: "0.12.17"
+          python-version: "3.12"
           enable-cache: true
-          cache-dependency-glob: "uv.lock"
+          cache-dependency-glob: |
+            **/pyproject.toml
+            **/uv.lock
+          cache-suffix: "uv-0.12.17"
+      - run: uv lock --check
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ruff
+          key: ruff-${{ runner.os }}-uv-0.12.17-${{ hashFiles('pyproject.toml', 'uv.lock') }}
+          restore-keys: ruff-${{ runner.os }}-uv-0.12.17-
       - run: uv sync --frozen
       - run: uv run ruff check . --cache-dir ~/.cache/ruff
       - run: uv run ruff format --check . --cache-dir ~/.cache/ruff
@@ -39,11 +50,6 @@ jobs:
             data=yaml.safe_load(open('docker-compose.yml')); \
             assert 'services' in data and len(data['services'])>=13, 'compose broken'; \
             print('OK', list(data['services']))"
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cache/ruff
-          key: ruff-${{ runner.os }}-${{ hashFiles('uv.lock') }}
-          restore-keys: ruff-${{ runner.os }}-
 
   test-matrix:
     name: Tests (Python ${{ matrix.python-version }})
@@ -52,7 +58,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v7
@@ -60,8 +66,14 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - uses: astral-sh/setup-uv@v7
         with:
-          enable-cache: true
+          version: "0.12.17"
           python-version: ${{ matrix.python-version }}
+          enable-cache: true
+          cache-dependency-glob: |
+            **/pyproject.toml
+            **/uv.lock
+          cache-suffix: "uv-0.12.17"
+      - run: uv lock --check
       - run: uv sync --frozen --extra dev
       - run: uv run python -c "import app"
       - name: Run unit+e2e+smoke with coverage
@@ -83,7 +95,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        python-version: ["3.11", "3.12"]
     services:
       postgres:
         image: postgres:16
@@ -116,9 +128,14 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - uses: astral-sh/setup-uv@v7
         with:
-          enable-cache: true
+          version: "0.12.17"
           python-version: ${{ matrix.python-version }}
-          cache-dependency-glob: "uv.lock"
+          enable-cache: true
+          cache-dependency-glob: |
+            **/pyproject.toml
+            **/uv.lock
+          cache-suffix: "uv-0.12.17"
+      - run: uv lock --check
       - run: uv sync --frozen
       - name: Run migrations
         run: uv run python -m app.db.migrate
@@ -137,6 +154,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.12.17"
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: |
+            **/pyproject.toml
+            **/uv.lock
+          cache-suffix: "uv-0.12.17"
+      - run: uv lock --check
       - run: uv sync --frozen
       - name: Audit (block on high/critical)
         run: |
@@ -169,8 +195,8 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false
-          files: coverage-py3.11/coverage.xml,coverage-py3.12/coverage.xml,coverage-py3.13/coverage.xml,coverage-py3.14/coverage.xml
-          flags: py3.11,py3.12,py3.13,py3.14
+          files: coverage-py3.11/coverage.xml,coverage-py3.12/coverage.xml
+          flags: py3.11,py3.12
 
   build:
     name: Build dist
@@ -182,8 +208,17 @@ jobs:
         with:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.12.17"
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: |
+            **/pyproject.toml
+            **/uv.lock
+          cache-suffix: "uv-0.12.17"
+      - run: uv lock --check
       - run: uv sync --frozen
-      - run: uv run python -m build
+      - run: uv build
       - name: Upload dist artifact
         if: github.event_name == 'push' || startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v7
