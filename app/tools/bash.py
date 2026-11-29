@@ -31,7 +31,12 @@ Behaviour:
   publishes the Popen handle from the worker thread to the event loop).
 * **Environment filtering**: subprocess env is an allowlist (PATH, HOME,
   USER, LANG, LC_ALL, TERM, COLUMNS, LINES + Windows essentials + the
-  explicit ``env`` argument).
+  explicit ``env`` argument). With sandbox enabled (P-08) proxy variables
+  are injected to filter egress through a domain allowlist.
+* **Sandbox (P-08)**: when ``ORYA_SANDBOX_ENABLED=true`` the command runs
+  inside bwrap (Linux), sandbox-exec (macOS) or an attached Job Object
+  (Windows) with memory/process/CPU limits; on timeout/cancel the whole
+  process group is terminated.
 * **Permission gating**: under strict policy this tool is gated by
   ``interrupt_before`` (M-13) - the graph pauses for user approval.
 * **Output framing**: the JSON payload is wrapped with untrusted-content
@@ -69,6 +74,7 @@ from typing import Annotated
 from langchain_core.tools import InjectedToolArg, ToolException, tool
 from langgraph.prebuilt import ToolRuntime
 
+from app.core.observability.spans import emit_span
 from app.core.security import (
     check_injection,
     injection_warning,
@@ -77,6 +83,13 @@ from app.core.security import (
 )
 from app.core.workspace import current_workspace
 from app.tools._validators import validate_path
+from app.tools.sandbox import (
+    SandboxSpec,
+    WindowsJobObject,
+    build_sandbox_argv,
+    egress_env,
+    get_sandbox_spec,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -152,6 +165,7 @@ def _resolve_shell() -> list[str]:
 
 def _build_allowlist_env(
     explicit_env: dict[str, str] | None,
+    spec: SandboxSpec | None = None,
 ) -> dict[str, str]:
     """Build subprocess env from allowlist + explicit env.
 
@@ -188,6 +202,10 @@ def _build_allowlist_env(
     # Merge explicit env (takes precedence)
     if explicit_env:
         allowlist.update(explicit_env)
+
+    # Sandbox egress proxy wins: an explicit env must not bypass the filter.
+    if spec is not None:
+        allowlist.update(egress_env(spec))
 
     return allowlist
 
@@ -282,11 +300,12 @@ class _ProcHandle:
     module docstring).
     """
 
-    __slots__ = ("_lock", "_proc", "_cancelled")
+    __slots__ = ("_job", "_lock", "_proc", "_cancelled")
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._proc: subprocess.Popen[str] | None = None
+        self._job: WindowsJobObject | None = None
         self._cancelled = False
 
     @property
@@ -302,12 +321,23 @@ class _ProcHandle:
         if cancelled:
             _terminate_process(proc)
 
+    def attach_job(self, job: WindowsJobObject) -> None:
+        """Register the sandbox job so cancellation kills the whole group."""
+        with self._lock:
+            self._job = job
+            cancelled = self._cancelled
+        if cancelled:
+            job.terminate()
+
     def cancel(self) -> None:
         """Mark the handle cancelled and kill the process if it is running."""
         with self._lock:
             self._cancelled = True
             proc = self._proc
+            job = self._job
         _terminate_process(proc)
+        if job is not None:
+            job.terminate()
 
 
 async def _execute_subprocess(
@@ -317,6 +347,7 @@ async def _execute_subprocess(
     cwd: Path | None,
     env: dict[str, str],
     handle: _ProcHandle,
+    spec: SandboxSpec | None = None,
 ) -> tuple[str, str, int, float]:
     """Execute command in a worker thread; return stdout, stderr, exit_code, ms.
 
@@ -331,6 +362,9 @@ async def _execute_subprocess(
     else:
         cmd_args = shell + [command]
 
+    if spec is not None:
+        cmd_args = build_sandbox_argv(cmd_args, cwd, spec)
+
     try:
         # Run in worker thread to avoid blocking event loop
         stdout, stderr, returncode = await asyncio.to_thread(
@@ -340,6 +374,7 @@ async def _execute_subprocess(
             cwd,
             env,
             handle,
+            spec,
         )
     except TimeoutError:
         raise
@@ -357,6 +392,7 @@ def _run_sync_subprocess(
     cwd: Path | None,
     env: dict[str, str],
     handle: _ProcHandle,
+    spec: SandboxSpec | None = None,
 ) -> tuple[str, str, int]:
     """Synchronous subprocess execution (runs in a worker thread).
 
@@ -378,12 +414,24 @@ def _run_sync_subprocess(
     )
     handle.attach(proc)
 
+    job: WindowsJobObject | None = None
+    if spec is not None and spec.capability == "job-objects":
+        job = WindowsJobObject(spec)
+        if job.active:
+            job.attach(proc.pid)
+            handle.attach_job(job)
+
     try:
         stdout, stderr = proc.communicate(timeout=timeout)
         return stdout, stderr, proc.returncode or 0
     except subprocess.TimeoutExpired:
         _terminate_process(proc)
+        if job is not None:
+            job.terminate()
         raise TimeoutError(f"Command timed out after {timeout}s")
+    finally:
+        if job is not None:
+            job.close()
 
 
 @tool
@@ -431,8 +479,22 @@ async def bash(
     if cwd:
         resolved_cwd = validate_path(cwd)
 
-    # Build subprocess environment
-    subprocess_env = _build_allowlist_env(env)
+    # Sandbox (P-08): None when disabled — default behaviour is untouched.
+    spec = get_sandbox_spec()
+    if spec is not None:
+        emit_span(
+            span_type="tool.sandbox",
+            name=f"tool.sandbox:{spec.capability}",
+            attributes={
+                "sandbox.capability": spec.capability,
+                "sandbox.egress_domains": ",".join(spec.egress_domains),
+                "sandbox.memory_mb": spec.memory_mb,
+                "sandbox.cpu_seconds": spec.cpu_seconds,
+            },
+        )
+
+    # Build subprocess environment (sandbox proxy env wins over explicit env)
+    subprocess_env = _build_allowlist_env(env, spec)
 
     # Resolve shell for platform
     shell = _resolve_shell()
@@ -447,6 +509,7 @@ async def bash(
             resolved_cwd,
             subprocess_env,
             handle,
+            spec,
         )
     except TimeoutError:
         raise ToolException(f"Command timed out after {timeout}s")

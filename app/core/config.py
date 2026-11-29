@@ -69,6 +69,19 @@ _YAML_FALLBACKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("ORYA_PERMISSIONS_PATH", "PERMISSIONS_PATH"),
         ("permissions_path",),
     ),
+    "sandbox_enabled": (("ORYA_SANDBOX_ENABLED",), ("sandbox", "enabled")),
+    "sandbox_egress_domains": (
+        ("ORYA_SANDBOX_EGRESS_DOMAINS",),
+        ("sandbox", "egress_domains"),
+    ),
+    "sandbox_proxy_url": (("ORYA_SANDBOX_PROXY_URL",), ("sandbox", "proxy_url")),
+    "sandbox_memory_mb": (("ORYA_SANDBOX_MEMORY_MB",), ("sandbox", "memory_mb")),
+    "sandbox_cpu_seconds": (("ORYA_SANDBOX_CPU_SECONDS",), ("sandbox", "cpu_seconds")),
+    "sandbox_max_processes": (
+        ("ORYA_SANDBOX_MAX_PROCESSES",),
+        ("sandbox", "max_processes"),
+    ),
+    "sandbox_tmp_dir": (("ORYA_SANDBOX_TMP_DIR",), ("sandbox", "tmp_dir")),
     "recursion_limit": (
         ("ORYA_RECURSION_LIMIT", "RECURSION_LIMIT"),
         ("recursion_limit",),
@@ -296,8 +309,8 @@ class Settings(BaseSettings):
         description="Settings-panel state: model, permission mode, allow-list (M-17)",
     )
 
-    # --- Security (M-13) -------------------------------------------------
-    permission_policy: Literal["strict", "permissive"] = Field(
+    # --- Security (M-13, P-08) --------------------------------------------
+    permission_policy: Literal["strict", "permissive", "auto"] = Field(
         default="strict",
         validation_alias=AliasChoices("ORYA_PERMISSION_POLICY", "PERMISSION_POLICY"),
     )
@@ -305,6 +318,41 @@ class Settings(BaseSettings):
         default=Path.home() / ".orya" / "permissions.yml",
         validation_alias=AliasChoices("ORYA_PERMISSIONS_PATH", "PERMISSIONS_PATH"),
         description="User allow/deny rule overrides (ADR-004); absent -> defaults",
+    )
+    sandbox_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("ORYA_SANDBOX_ENABLED"),
+        description="Enable sandbox for bash commands (P-08). Requires sandbox capability.",
+    )
+    sandbox_egress_domains: list[str] = Field(
+        default_factory=list,
+        validation_alias=AliasChoices("ORYA_SANDBOX_EGRESS_DOMAINS"),
+        description="Allowed network domains for sandbox egress (empty = network denied).",
+    )
+    sandbox_proxy_url: str = Field(
+        default="http://127.0.0.1:8899",
+        validation_alias=AliasChoices("ORYA_SANDBOX_PROXY_URL"),
+        description="HTTP(S) proxy URL for sandbox egress.",
+    )
+    sandbox_memory_mb: int = Field(
+        default=2048,
+        validation_alias=AliasChoices("ORYA_SANDBOX_MEMORY_MB"),
+        description="Memory limit in MB for sandbox processes.",
+    )
+    sandbox_cpu_seconds: int = Field(
+        default=300,
+        validation_alias=AliasChoices("ORYA_SANDBOX_CPU_SECONDS"),
+        description="CPU time limit in seconds for sandbox processes.",
+    )
+    sandbox_max_processes: int = Field(
+        default=10,
+        validation_alias=AliasChoices("ORYA_SANDBOX_MAX_PROCESSES"),
+        description="Maximum concurrent processes in sandbox.",
+    )
+    sandbox_tmp_dir: Path = Field(
+        default=Path.home() / ".orya" / "sandbox",
+        validation_alias=AliasChoices("ORYA_SANDBOX_TMP_DIR"),
+        description="Temporary directory for sandbox processes (P-08).",
     )
 
     # --- Agent loop (M-04) ------------------------------------------------
@@ -1053,6 +1101,11 @@ class Settings(BaseSettings):
             warnings.append(
                 "ORYA_SESSION_LOG_ENCRYPTION_ENABLED is off — session-log "
                 "messages.content/tool_calls are stored in plaintext (A-05)"
+            )
+        if self.permission_policy == "auto" and not self.sandbox_enabled:
+            warnings.append(
+                "ORYA_PERMISSION_POLICY=auto requires ORYA_SANDBOX_ENABLED=true — "
+                "auto mode is only allowed inside a sandbox (P-08)"
             )
         for name, url in (
             ("DATABASE_URL", self.database_url),

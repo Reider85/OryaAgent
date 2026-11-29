@@ -1106,6 +1106,37 @@ async def test_bash_path_outside_roots_raises(tmp_path: Path):
         outside.unlink(missing_ok=True)
 
 
+async def test_bash_wraps_argv_and_injects_egress_when_sandboxed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """P-08: sandbox argv/egress env reach the subprocess seam."""
+    bash_module = importlib.import_module("app.tools.bash")
+    spec = importlib.import_module("app.tools.sandbox").SandboxSpec(
+        workspace=tmp_path,
+        temp_dir=tmp_path / "tmp",
+        capability="bwrap",
+        egress_domains=("api.example.com",),
+    )
+    captured: dict[str, object] = {}
+
+    def fake_run(cmd_args, timeout, cwd, env, handle, spec_arg=None):
+        captured["argv"] = cmd_args
+        captured["env"] = env
+        captured["spec"] = spec_arg
+        return "ok", "", 0
+
+    monkeypatch.setattr(bash_module, "get_sandbox_spec", lambda: spec)
+    monkeypatch.setattr(bash_module, "_run_sync_subprocess", fake_run)
+
+    result = await bash.ainvoke({"command": "echo hello"})
+
+    assert _parse_bash_json(result)["stdout"] == "ok"
+    assert captured["spec"] is spec
+    assert captured["argv"][0] == "bwrap"
+    assert captured["argv"][-1] == "echo hello"
+    assert captured["env"]["HTTP_PROXY"] == "http://127.0.0.1:8899"
+
+
 async def test_graph_executes_bash_tool_end_to_end(tmp_path: Path):
     model = FakeMessagesListChatModel(
         responses=[

@@ -1041,7 +1041,7 @@ async def _show_settings_panel(settings: UISettings) -> None:
         Select(
             id="Permission Mode",
             label="Permission Mode",
-            values=["strict", "permissive"],
+            values=["strict", "permissive", "auto"],
             initial_value=settings.permission_mode or "strict",
         ),
         TextInput(

@@ -4,6 +4,7 @@ OryaAgent v7.0 — FastAPI entry point.
 
 import asyncio
 import logging
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 
@@ -213,6 +214,11 @@ def main() -> None:
     import argparse
 
     parser = argparse.ArgumentParser(prog="orya", description="OryaAgent CLI")
+    parser.add_argument(
+        "--sandbox",
+        action="store_true",
+        help="Run bash commands inside the OS sandbox (P-08); sets ORYA_SANDBOX_ENABLED=1",
+    )
     sub = parser.add_subparsers(dest="command")
 
     import_parser = sub.add_parser(
@@ -260,6 +266,8 @@ def main() -> None:
     )
 
     args = parser.parse_args()
+    if args.sandbox:
+        os.environ["ORYA_SANDBOX_ENABLED"] = "1"
     if not args.command:
         parser.print_help()
         return

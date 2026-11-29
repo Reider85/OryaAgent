@@ -39,7 +39,7 @@ class UISettings:
 
     model: str | None = None
     provider: str | None = None  # None = «Auto» (config/env default)
-    permission_mode: str | None = None  # "strict" or "permissive"
+    permission_mode: str | None = None  # "strict", "permissive" or "auto" (P-08)
     allow_list: list[str] = field(default_factory=list)
     working_dir: str | None = None  # the project the session has open
 

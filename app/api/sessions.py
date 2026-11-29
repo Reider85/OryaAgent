@@ -157,7 +157,7 @@ class TurnSettings(BaseModel):
         ),
     )
     model: str | None = None
-    permission_mode: Literal["strict", "permissive"] | None = None
+    permission_mode: Literal["strict", "permissive", "auto"] | None = None
     allow_list: list[str] = Field(default_factory=list)
     working_dir: str | None = Field(
         default=None,

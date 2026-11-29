@@ -510,7 +510,7 @@ ToolCall → deny-list          → DENY   (always, wins over everything)
                                otherwise    ALLOW
 ```
 
-- **Modes**: `strict` (default), `permissive`. Override per-user via `~/.orya/permissions.yml` (`ORYA_PERMISSIONS_PATH`).
+- **Modes**: `strict` (default), `permissive`, `auto` (sandbox-only — P-08). Override per-user via `~/.orya/permissions.yml` (`ORYA_PERMISSIONS_PATH`).
 - **Fail-closed**: no checkpointer ⇒ `ask` = `deny`; unknown resume answer = `deny`; a mixed approve/refuse batch is wholly refused.
 - **Explicit user commands** (`/learn`, `/memory/*`) never interrupt — the user asked for them on purpose.
 - **Batch semantics**: all-or-nothing (one `ToolMessage` per tool-call id).
@@ -973,12 +973,31 @@ by `GET /experiments/{id}/metrics` and a sequential z-test verdict by
 
 | Var | Effect |
 | --- | --- |
-| `ORYA_PERMISSION_POLICY` | `strict` / `permissive` |
+| `ORYA_PERMISSION_POLICY` | `strict` / `permissive` / `auto` (`auto` requires sandbox — P-08) |
 | `ORYA_PERMISSIONS_PATH` | Override rules file (`~/.orya/permissions.yml`) |
 | `ORYA_PERMISSION_AUDIT_ENABLED` | A-03 spans |
 | `ORYA_RECOVERY_MAX_ROUNDS` | M-28 recover rounds |
 | `ORYA_RECOVERY_VARIANTS` | M-28 variants per round |
 | `ORYA_RECURSION_LIMIT` | LangGraph recursion cap |
+
+### Sandbox (P-08)
+
+`ORYA_SANDBOX_ENABLED=true` isolates bash commands: bwrap on Linux,
+`sandbox-exec` on macOS, a Job Object on Windows (memory/process/CPU limits,
+kill-on-close). Egress is forced through a proxy: `HTTP(S)_PROXY` /
+`ALL_PROXY` point at `ORYA_SANDBOX_PROXY_URL` when a domain allowlist is
+set, or at a black-hole address when it is empty. Credential paths still
+require approval in `auto` mode; the deny-list is always enforced.
+
+| Var | Effect |
+| --- | --- |
+| `ORYA_SANDBOX_ENABLED` | Enable bash sandbox (`orya --sandbox` sets it at startup) |
+| `ORYA_SANDBOX_EGRESS_DOMAINS` | Comma-separated domain allowlist (empty = network denied) |
+| `ORYA_SANDBOX_PROXY_URL` | Local egress-filter proxy URL (default `http://127.0.0.1:8899`) |
+| `ORYA_SANDBOX_MEMORY_MB` | Memory cap (default 2048) |
+| `ORYA_SANDBOX_CPU_SECONDS` | CPU-time limit (default 300) |
+| `ORYA_SANDBOX_MAX_PROCESSES` | Max processes in the job (default 10) |
+| `ORYA_SANDBOX_TMP_DIR` | Sandbox temp dir (default `~/.orya/sandbox`) |
 
 ### Database & Redis
 

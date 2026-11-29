@@ -333,3 +333,58 @@ def test_session_allowed_tools_roundtrip():
     policy.record_session_allow("bash")
     policy.record_session_allow("bash")
     assert policy.session_allowed_tools() == {"bash"}
+
+
+# --- auto mode (P-08) -------------------------------------------------------
+
+
+def test_auto_mode_allows_regular_commands():
+    policy = _policy("auto")
+    assert (
+        policy.check({"name": "bash", "args": {"command": "npm test"}}).action
+        == "allow"
+    )
+    assert policy.check({"name": "write", "args": {"path": "a.py"}}).action == "allow"
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["cat ~/.ssh/id_rsa", "cat config/.env", "cat /etc/shadow"],
+)
+def test_auto_mode_asks_sensitive_paths(command: str):
+    decision = _policy("auto").check({"name": "bash", "args": {"command": command}})
+    assert decision.action == "ask"
+
+
+def test_auto_mode_deny_list_still_wins():
+    decision = _policy("auto").check({"name": "bash", "args": {"command": "rm -rf /"}})
+    assert decision.action == "deny"
+
+
+def test_policy_rejects_unknown_mode():
+    with pytest.raises(ValueError, match="Unknown permission mode"):
+        PermissionPolicy("bogus", config=PermissionConfig.default())
+
+
+def test_build_policy_downgrades_auto_without_sandbox():
+    with (
+        patch.object(PermissionConfig, "load", return_value=PermissionConfig.default()),
+        patch("app.core.permissions.get_settings") as mock_settings,
+        patch("app.core.permissions.sandbox_capability", return_value=None),
+    ):
+        mock_settings.return_value.permission_policy = "auto"
+        mock_settings.return_value.sandbox_enabled = False
+        policy = build_policy("auto")
+    assert policy.mode == "strict"
+
+
+def test_build_policy_keeps_auto_when_sandbox_available():
+    with (
+        patch.object(PermissionConfig, "load", return_value=PermissionConfig.default()),
+        patch("app.core.permissions.get_settings") as mock_settings,
+        patch("app.core.permissions.sandbox_capability", return_value="bwrap"),
+    ):
+        mock_settings.return_value.permission_policy = "auto"
+        mock_settings.return_value.sandbox_enabled = True
+        policy = build_policy("auto")
+    assert policy.mode == "auto"

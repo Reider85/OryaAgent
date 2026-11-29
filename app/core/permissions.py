@@ -12,9 +12,13 @@ Decision tree (ADR-004, `analytics/spec/ADR-004-permissions-default-ask.md`)::
     ToolCall -> deny-list          -> DENY   (always, wins over everything)
              -> session allowlist  -> ALLOW  ("don't ask again" this session)
              -> allow-list         -> ALLOW  (bypasses the mode)
-             -> mode               -> strict:    ask on write/edit/bash
-                                     permissive: ask on bash with rm/mv/sudo
-                                     otherwise  ALLOW
+              -> mode               -> strict:    ask on write/edit/bash
+                                      permissive: ask on bash with rm/mv/sudo
+                                      auto:       allow, except sensitive paths
+                                      otherwise  ALLOW
+
+``auto`` is only reachable when the bash sandbox is enabled and available
+(P-08): production entry points downgrade it to ``strict`` otherwise.
 
 Explicit user commands (``/learn``, ``/memory/*``) never interrupt — the
 user asked for them on purpose (PROMPT_MVP M-13).
@@ -50,10 +54,14 @@ from typing import Any, Literal
 
 import yaml
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.observability.spans import emit_span
+from app.tools.sandbox import is_sensitive_path, sandbox_capability
 
 logger = logging.getLogger(__name__)
+
+#: All permission modes accepted by the policy (P-08 adds ``auto``).
+PERMISSION_MODES = ("strict", "permissive", "auto")
 
 #: Tools that require approval under the ``strict`` policy (PROMPT_MVP M-13).
 STRICT_INTERRUPT_TOOLS = frozenset({"write", "edit", "bash"})
@@ -339,9 +347,9 @@ class PermissionPolicy:
     ) -> None:
         if mode is None:
             mode = get_settings().permission_policy
-        if mode not in {"strict", "permissive"}:
+        if mode not in PERMISSION_MODES:
             raise ValueError(
-                f"Unknown permission mode {mode!r}; expected 'strict' or 'permissive'"
+                f"Unknown permission mode {mode!r}; expected one of {PERMISSION_MODES}"
             )
         self.mode = mode
         if config is None:
@@ -383,6 +391,13 @@ class PermissionPolicy:
                 self._emit_permission_span(name, decision, text)
                 return decision
 
+        # auto (P-08): credentials always require approval (ADR-004), even
+        # when an allow-list rule or a session approval would bypass the mode.
+        if self.mode == "auto" and is_sensitive_path(text):
+            decision = Decision("ask", "sensitive path requires approval (auto mode)")
+            self._emit_permission_span(name, decision, text)
+            return decision
+
         # 3. Session allowlist ("Approve & don't ask again for this tool").
         if name in self._session_allowed | _session_allowed_tools(session_state):
             decision = Decision("allow", "session allowlist")
@@ -407,6 +422,12 @@ class PermissionPolicy:
                 return decision
             decision = Decision("allow")
             # A-03: Emit permission audit span for allow in strict mode
+            self._emit_permission_span(name, decision, text)
+            return decision
+
+        # auto (P-08): everything not matched above is allowed inside sandbox.
+        if self.mode == "auto":
+            decision = Decision("allow", "sandbox auto mode")
             self._emit_permission_span(name, decision, text)
             return decision
 
@@ -484,6 +505,20 @@ class PermissionPolicy:
         return set(self._session_allowed)
 
 
+def _resolve_mode(mode: str | None, settings: Settings) -> str:
+    """Validate a requested mode and enforce "auto only inside a sandbox" (P-08)."""
+    resolved = mode or settings.permission_policy
+    if resolved not in PERMISSION_MODES:
+        logger.warning("Unknown permission mode %r; using 'strict'", resolved)
+        return "strict"
+    if resolved == "auto" and (
+        not settings.sandbox_enabled or sandbox_capability() is None
+    ):
+        logger.warning("auto mode requires an available sandbox (P-08); using 'strict'")
+        return "strict"
+    return resolved
+
+
 def get_policy(
     mode: str | None = None,
     *,
@@ -492,7 +527,7 @@ def get_policy(
     """Build the permission policy from the settings (M-13 entry point)."""
     settings = get_settings()
     config = PermissionConfig.load(config_path or settings.permissions_path)
-    return PermissionPolicy(mode or settings.permission_policy, config=config)
+    return PermissionPolicy(_resolve_mode(mode, settings), config=config)
 
 
 def build_policy(
@@ -504,9 +539,10 @@ def build_policy(
     """Build a policy from settings plus per-client overrides (M-17/M-24).
 
     The API accepts the UI's settings panel state (model aside) with each
-    request: ``mode`` selects ``strict``/``permissive`` (``None`` or an
-    unknown value falls back to the configured default / ``strict``, the
-    rule the M-17 panel applied) and ``allow_patterns`` adds extra
+    request: ``mode`` selects ``strict``/``permissive``/``auto`` (``None`` or an
+    unknown value falls back to the configured default / ``strict``; ``auto``
+    falls back to ``strict`` unless a sandbox is enabled and available — P-08)
+    and ``allow_patterns`` adds extra
     ``tool="*"`` allow rules on top of ``~/.orya/permissions.yml`` — the
     «Allow List» textarea of the settings panel.
 
@@ -514,10 +550,7 @@ def build_policy(
     graph consumes).
     """
     settings = get_settings()
-    resolved = mode or settings.permission_policy
-    if resolved not in {"strict", "permissive"}:
-        logger.warning("Unknown permission mode %r; using 'strict'", resolved)
-        resolved = "strict"
+    resolved = _resolve_mode(mode, settings)
 
     config = PermissionConfig.load(config_path or settings.permissions_path)
     extra = [
