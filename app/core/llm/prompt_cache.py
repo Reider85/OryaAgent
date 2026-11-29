@@ -30,13 +30,20 @@ from pydantic import BaseModel
 
 from app.core.cache import get_cache
 from app.core.config import get_settings
-from app.core.memory import get_md_store
+from app.core.epoch import (
+    TurnEpoch,
+    epoch_index_path,
+    get_epoch_manager,
+    prompt_prefix_key,
+)
+from app.core.memory import FILES, get_md_store
 from app.core.observability.spans import get_span_buffer
 from app.core.prompt import (
     behavior_rules_block,
+    dynamic_context_block,
     format_memory_block,
     identity_block,
-    project_context_block,
+    stable_project_context_block,
     tool_descriptions,
     untrusted_content_policy_block,
 )
@@ -147,14 +154,16 @@ class PromptCacheLayout:
             logger.warning("Failed to get cached prefix: %s", e)
             return None
 
-    async def _set_cached_prefix(self, cache_key: str, prefix_content: str) -> None:
-        """Set cached prefix in Redis with TTL."""
+    async def _set_cached_prefix(
+        self, cache_key: str, prefix_content: str, *, path: str | None = None
+    ) -> None:
+        """Set cached prefix in Redis with TTL (optionally indexed by path)."""
         if not self.config.enabled:
             return
 
         try:
             cache = get_cache()
-            await cache.set(cache_key, prefix_content, ttl=self.config.ttl)
+            await cache.set(cache_key, prefix_content, ttl=self.config.ttl, path=path)
         except Exception as e:
             logger.warning("Failed to set cached prefix: %s", e)
 
@@ -165,7 +174,7 @@ class PromptCacheLayout:
         sections = [
             identity_block(),
             tool_descriptions(tools),
-            project_context_block(memory_dir),
+            stable_project_context_block(memory_dir),
             format_memory_block(memory_dir),
             behavior_rules_block(),
             untrusted_content_policy_block(),
@@ -209,6 +218,7 @@ class PromptCacheLayout:
         model: str,
         thread_id: str,
         memory_dir: Path | None = None,
+        epoch: TurnEpoch | None = None,
     ) -> list[BaseMessage]:
         """Assemble messages with provider-specific prompt caching.
 
@@ -219,6 +229,8 @@ class PromptCacheLayout:
             model: Model name/alias
             thread_id: Thread identifier for cache invalidation
             memory_dir: Memory directory path
+            epoch: P-09 turn epoch; when given, the prefix is cached under
+                its id and old prefixes are invalidated on epoch change
 
         Returns:
             List of LangChain messages with cache markers applied
@@ -228,21 +240,24 @@ class PromptCacheLayout:
             sections = [
                 identity_block(),
                 tool_descriptions(tools),
-                project_context_block(memory_dir),
+                stable_project_context_block(memory_dir),
                 format_memory_block(memory_dir),
                 behavior_rules_block(),
                 untrusted_content_policy_block(),
             ]
-            content = "\n\n".join(sections)
+            content = "\n\n".join(sections) + "\n\n" + dynamic_context_block()
             if conversation_history:
                 content += "\n\n" + self._build_dynamic_suffix(conversation_history)
             return [SystemMessage(content=content)]
 
-        # Build cacheable prefix
+        # Build cacheable prefix (P-09: epoch-scoped key when provided)
         prefix_content = self._build_cacheable_prefix(tools, memory_dir)
-
-        # Check Redis for cached prefix
-        cache_key = self._get_cache_key(prefix_content, provider, model)
+        if epoch is not None:
+            cache_key = prompt_prefix_key(
+                prefix_content, provider, model, epoch.epoch.id
+            )
+        else:
+            cache_key = self._get_cache_key(prefix_content, provider, model)
         cached_prefix = await self._get_cached_prefix(cache_key)
 
         # Track cache hit/miss
@@ -263,13 +278,16 @@ class PromptCacheLayout:
                     current_span.attributes["llm.call.cache_age_seconds"] = 0
                 else:
                     current_span.attributes["llm.call.cache_hit"] = False
+                if epoch is not None:
+                    current_span.attributes["context.epoch"] = epoch.epoch.id
+                    current_span.attributes["context.epoch_reason"] = epoch.epoch.reason
 
         # Use cached prefix if available
         if cached_prefix:
             prefix_content = cached_prefix
 
-        # Build full system message
-        full_content = prefix_content
+        # Build full system message (dynamic git tail never enters the prefix)
+        full_content = prefix_content + "\n\n" + dynamic_context_block()
         if conversation_history:
             dynamic_suffix = self._build_dynamic_suffix(conversation_history)
             full_content += "\n\n" + dynamic_suffix
@@ -282,9 +300,13 @@ class PromptCacheLayout:
         else:
             system_message = SystemMessage(content=full_content)
 
-        # Cache the prefix if it wasn't cached
+        # Cache the prefix if it wasn't cached (registered for epoch invalidation)
         if not cached_prefix:
-            await self._set_cached_prefix(cache_key, prefix_content)
+            await self._set_cached_prefix(
+                cache_key,
+                prefix_content,
+                path=epoch_index_path(epoch.epoch.thread_id) if epoch else None,
+            )
 
         return [system_message]
 
@@ -301,34 +323,18 @@ class PromptCacheLayout:
             return
 
         try:
-            # Get memory store to check which memory files changed
-            memory_store = get_md_store()
-
-            # Check if any memory files changed
-            memory_files = ["LEARNED.md", "PREFERENCES.md", "FACTS.md", "DECISIONS.md"]
-            memory_changed = any(
-                str(memory_store.memory_dir / file) in str(changed_files)
-                for file in memory_files
+            watched = {str(get_md_store().memory_dir / name) for name in FILES}
+            changed_names = {Path(path).name for path in changed_files}
+            reason = (
+                "memory"
+                if changed_names & set(FILES)
+                or any(str(path) in watched for path in changed_files)
+                else "manual"
             )
-
-            # Check if project context changed
-            project_md = str(memory_store.memory_dir / "PROJECT.md")
-            project_changed = project_md in str(changed_files)
-
-            # Check if tool schemas changed (would be handled by tool registry)
-
-            if memory_changed or project_changed:
-                # Clear all cached prefixes for this thread
-                # In a real implementation, we'd track per-thread prefixes
-                # For now, we'll log the invalidation
-                logger.info(
-                    "Prompt cache invalidated for thread %s due to file changes",
-                    thread_id,
-                )
-
-                # TODO: Implement per-thread prefix tracking and invalidation
-                # This would require storing prefix hashes per thread in Redis
-
+            await get_epoch_manager().invalidate(thread_id, reason=reason)
+            logger.info(
+                "Prompt cache epoch bumped for thread %s (reason=%s)", thread_id, reason
+            )
         except Exception as e:
             logger.warning("Failed to invalidate prompt cache: %s", e)
 
@@ -377,11 +383,13 @@ class PromptCacheLayoutWrapper:
         provider: str,
         model_name: str,
         prompt_cache: PromptCacheLayout,
+        epoch: TurnEpoch | None = None,
     ):
         self.inner = inner
         self.provider = provider
         self.model_name = model_name
         self.prompt_cache = prompt_cache
+        self.epoch = epoch
 
     def __getattr__(self, name: str) -> Any:
         # Forward all attributes to the inner model
@@ -399,6 +407,7 @@ class PromptCacheLayoutWrapper:
             provider=self.provider,
             model_name=self.model_name,
             prompt_cache=self.prompt_cache,
+            epoch=self.epoch,
         )
 
     async def ainvoke(
@@ -433,6 +442,7 @@ class PromptCacheLayoutWrapper:
                 model=self.model_name,
                 thread_id=kwargs.get("thread_id", "default"),
                 memory_dir=memory_dir,
+                epoch=self.epoch,
             )
 
             # Replace the system message

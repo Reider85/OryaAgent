@@ -146,6 +146,24 @@ def test_invoke_sync_emits_span():
     assert spans[0].status == "ok"
 
 
+async def test_epoch_attributes_are_stamped_on_llm_span():
+    """P-09: the epoch staged before the turn lands on every llm.call span."""
+    from app.core.epoch import ContextEpoch, epoch_span_context
+
+    wrapped = wrap_with_tracing(
+        FakeChatModel(), provider="fakeprov", model_name="fakemodel"
+    )
+    epoch = ContextEpoch("thread-1", 2, "abcdef", "memory", {})
+    with epoch_span_context(epoch, cache_hit=True):
+        await wrapped.ainvoke([AIMessage(content="ping")])
+
+    span = list(get_span_buffer())[0]
+    assert span.attributes["context.epoch"] == "000002-abcdef"
+    assert span.attributes["context.epoch_reason"] == "memory"
+    assert span.attributes["context.epoch_generation"] == 2
+    assert span.attributes["llm.call.cache_hit"] is True
+
+
 async def test_ainvoke_error_sets_status_and_propagates():
     wrapped = wrap_with_tracing(
         FakeChatModel(fail=True), provider="fakeprov", model_name="fakemodel"

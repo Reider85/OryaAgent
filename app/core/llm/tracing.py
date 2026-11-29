@@ -30,6 +30,11 @@ acquisition staged by ``get_llm()`` — ``tcp.pool_hit`` (warm reuse vs
 cold spawn) and ``tcp.connect_duration_ms`` — when the pool kill-switch
 is on.
 
+P-09 (context epoch): spans inside a turn carry the staged
+``context.epoch`` / ``context.epoch_reason`` / ``context.epoch_generation``
+and ``llm.call.cache_hit`` attributes from the epoch resolved before the
+graph run.
+
 Design notes (A-02 scope):
 - No message content is recorded — PII stays out of spans by omission
   (guardrail/content capture arrives with A-16/A-14).
@@ -60,6 +65,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 
 from app.core.config import get_settings
 from app.core.cost_tracker import add_cost_total, price_usd, record_usage
+from app.core.epoch import peek_epoch_attrs
 from app.core.llm.connection_pool import peek_tcp_attrs
 from app.core.observability.spans import (
     ORYA_SPAN_KEY,
@@ -149,6 +155,13 @@ def _attach_tcp(record: SpanRecord, provider: str) -> None:
     record.attributes["tcp.connect_duration_ms"] = connect_ms
 
 
+def _attach_epoch(record: SpanRecord) -> None:
+    """Stamp the P-09 epoch attributes staged for the turn (best-effort)."""
+    staged = peek_epoch_attrs()
+    if staged:
+        record.attributes.update(staged)
+
+
 def _stamp_span(message: Any, record: SpanRecord) -> None:
     """Attach the span ids to a LangChain message (A-06), best-effort.
 
@@ -185,6 +198,7 @@ def _llm_span_sync(provider: str, model: str) -> Iterator[SpanRecord]:
         span_id=span_id,
         start_time=time.time(),
     )
+    _attach_epoch(record)
     try:
         yield record
         record.status = "ok"
@@ -209,6 +223,7 @@ async def _llm_span_async(provider: str, model: str) -> AsyncIterator[SpanRecord
         span_id=span_id,
         start_time=time.time(),
     )
+    _attach_epoch(record)
     try:
         yield record
         record.status = "ok"

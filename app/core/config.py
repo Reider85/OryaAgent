@@ -661,6 +661,26 @@ class Settings(BaseSettings):
         ),
         description="Maximum number of cached prompt prefixes",
     )
+    # PROD: context epoch (P-09)
+    context_epoch_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices(
+            "ORYA_CONTEXT_EPOCH_ENABLED",
+            "CONTEXT_EPOCH_ENABLED",
+        ),
+        description=(
+            "P-09: epoch-scoped invalidation of the stable prompt prefix "
+            "(false = original build_system_prompt path)"
+        ),
+    )
+    context_epoch_prompt_version: str = Field(
+        default="v1",
+        validation_alias=AliasChoices(
+            "ORYA_CONTEXT_EPOCH_PROMPT_VERSION",
+            "CONTEXT_EPOCH_PROMPT_VERSION",
+        ),
+        description="P-09: bump to force a new context epoch (prompt version)",
+    )
     # ALPHA: connection pool (A-20)
     llm_pool_enabled: bool = Field(
         default=True,

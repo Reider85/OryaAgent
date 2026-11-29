@@ -1165,3 +1165,33 @@ def test_patch_session_db_down_is_503(
     response = client.patch("/sessions/s-1", json={"working_dir": str(project)})
 
     assert response.status_code == 503
+
+
+def test_post_message_binds_the_resolved_epoch_for_the_turn(
+    client: TestClient, fake_pool: FakePool, fake_graph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P-09: live turns resolve an epoch and bind it while the graph runs."""
+    from app.core.epoch import ContextEpoch, TurnEpoch, peek_turn_epoch
+
+    epoch = TurnEpoch(
+        epoch=ContextEpoch("s-1", 1, "abc123", "initial", {}),
+        stable_prefix="cached stable prefix",
+        cache_key="key",
+        cache_hit=False,
+    )
+    observed: list[object] = []
+    original_run_turn = api_sessions.run_turn
+
+    async def prepare(*args, **kwargs):
+        return epoch
+
+    async def captured(graph, content, config):
+        observed.append(peek_turn_epoch())
+        return await original_run_turn(graph, content, config)
+
+    monkeypatch.setattr(api_sessions, "prepare_turn_epoch", prepare)
+    monkeypatch.setattr(api_sessions, "run_turn", captured)
+
+    response = client.post("/sessions/s-1/messages", json={"content": "hello"})
+    assert response.status_code == 200
+    assert observed == [epoch]

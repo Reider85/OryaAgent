@@ -77,6 +77,35 @@ def test_metrics_is_prometheus_text(client: TestClient):
     assert "# TYPE orya_llm_pool_size gauge" in body
     assert "# TYPE orya_llm_pool_hit_rate gauge" in body
     assert "# TYPE orya_llm_pool_unhealthy_total counter" in body
+    # P-09: epoch invalidation and prefix-cache reuse
+    assert "# TYPE orya_context_epoch_total counter" in body
+    assert "# TYPE orya_prompt_cache_hits_total counter" in body
+    assert "# TYPE orya_prompt_cache_misses_total counter" in body
+    assert "# TYPE orya_prompt_cache_hit_rate gauge" in body
+
+
+def test_metrics_reports_epoch_counters(client: TestClient):
+    """P-09: bump counters and the derived hit-rate reach Prometheus text."""
+    import asyncio
+
+    from app.core.epoch import get_epoch_manager, reset_epoch_manager
+
+    reset_epoch_manager()
+    manager = get_epoch_manager()
+    try:
+        asyncio.run(manager.ensure("metrics-thread", {"prompt": "v1"}))
+        asyncio.run(manager.ensure("metrics-thread", {"prompt": "v2"}))
+        manager.record_hit()
+        manager.record_miss()
+
+        body = client.get("/metrics").text
+        assert 'orya_context_epoch_total{reason="initial"} 1' in body
+        assert 'orya_context_epoch_total{reason="prompt_version"} 1' in body
+        assert "orya_prompt_cache_hits_total 1" in body
+        assert "orya_prompt_cache_misses_total 1" in body
+        assert "orya_prompt_cache_hit_rate 0.5000" in body
+    finally:
+        reset_epoch_manager()
 
 
 def test_metrics_reports_cost_aware_switches(client: TestClient):

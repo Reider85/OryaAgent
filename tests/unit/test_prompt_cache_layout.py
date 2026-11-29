@@ -209,20 +209,62 @@ class TestPromptCacheLayout:
 
     @patch("app.core.llm.prompt_cache.get_cache")
     async def test_invalidate_prefix(self, mock_get_cache):
-        """Test cache invalidation."""
-        mock_cache = AsyncMock()
-        mock_get_cache.return_value = mock_cache
+        """P-09: a memory-file change bumps the thread's epoch."""
+        from app.core.epoch import get_epoch_manager, reset_epoch_manager
 
-        changed_files = [Path("LEARNED.md"), Path("test.py")]
+        reset_epoch_manager()
+        mock_cache = AsyncMock()
+        mock_cache.get.return_value = None
+        mock_get_cache.return_value = mock_cache
 
         await self.cache_layout.invalidate_prefix(
             thread_id="test-thread",
-            changed_files=changed_files,
+            changed_files=[Path("LEARNED.md"), Path("test.py")],
         )
 
-        # Should log invalidation (in real implementation, would clear cache)
-        # For now, just verify it doesn't raise an exception
-        assert True
+        stats = get_epoch_manager().get_stats()["epochs_total"]
+        assert stats["memory"] == 1
+        reset_epoch_manager()
+
+    @patch("app.core.llm.prompt_cache.get_cache")
+    async def test_assemble_with_epoch_uses_epoch_scoped_key(self, mock_get_cache):
+        """P-09: the epoch id participates in the prefix cache key."""
+        from app.core.epoch import (
+            ContextEpoch,
+            TurnEpoch,
+            prompt_prefix_key,
+        )
+
+        epoch = TurnEpoch(
+            epoch=ContextEpoch("test-thread", 1, "abc", "initial", {}),
+            stable_prefix="stable",
+            cache_key="key",
+            cache_hit=False,
+        )
+        mock_cache = AsyncMock()
+        mock_cache.get.return_value = None
+        mock_get_cache.return_value = mock_cache
+
+        messages = await self.cache_layout.assemble(
+            tools=self.tools,
+            conversation_history=[],
+            provider=self.provider,
+            model=self.model,
+            thread_id=self.thread_id,
+            epoch=epoch,
+        )
+
+        assert messages and messages[0].type == "system"
+        expected = prompt_prefix_key(
+            self.cache_layout._build_cacheable_prefix(self.tools),
+            self.provider,
+            self.model,
+            epoch.epoch.id,
+        )
+        assert mock_cache.get.call_args.args[0] == expected
+        assert mock_cache.set.call_args.kwargs.get("path") == (
+            f"orya:epoch:{self.thread_id}"
+        )
 
 
 class TestPromptCacheLayoutWrapper:

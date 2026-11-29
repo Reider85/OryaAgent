@@ -911,6 +911,19 @@ tiered_router:
 | `LLM_PROMPT_CACHE_TTL` | Prefix-cache TTL in seconds (default `300`) |
 | `LLM_PROMPT_CACHE_MAX_SIZE` | Max cached prefixes (default `1000`) |
 
+### Context Epoch (P-09)
+
+The stable prefix (identity, tools, project summary, L0 memory, rules) is
+cached per epoch; git status stays in a dynamic tail. Changing the prompt
+version, tool/skill set or L0 files bumps the epoch and invalidates the old
+prefixes. `/metrics` exposes `orya_context_epoch_total{reason}` and
+`orya_prompt_cache_hit_rate`.
+
+| Var | Effect |
+| --- | --- |
+| `ORYA_CONTEXT_EPOCH_ENABLED` | Epoch-scoped prompt cache kill-switch (default on; `false` = original prompt path) |
+| `ORYA_CONTEXT_EPOCH_PROMPT_VERSION` | Prompt version in the epoch fingerprint (default `v1`) |
+
 ### Connection pool (A-20)
 
 | Var | Effect |
@@ -1265,7 +1278,7 @@ uv run pytest tests/unit/test_llm_providers_yaml.py
 | --- | --- | --- |
 | **MVP** | ✅ done | `M-00` (bootstrap) → `M-28` (failure recovery) + `MVP-POLISH` |
 | **ALPHA** | ✅ done | `A-00` auth · `A-01` rate-limit · `A-02` LLM trace · `A-03` perm audit · `A-04` health · `A-05` session-log encryption · `A-06` JSONL span cross-link · `A-07` cache LRU+Redis · `A-08` smoke v2 · `A-09` README v2 · `A-10` compose v2 · `A-11` Alembic · `A-12` Settings v2 + `orya config` · `A-13` CostAwareRouter · `A-14` cost spans · `A-15` Langfuse OTLP · `A-16` OryaObs SDK + PII · `A-17` sampler-proxy · `A-18` TieredModelRouter · `A-19` prompt cache · `A-20` connection pool |
-| **PROD (v6 baseline)** | 🔄 in progress | `P-00` OriaHS bootstrap · `P-01` search · `P-02` index · `P-03` chunker · `P-04` wait/delete · `P-05` reindex · `P-06` multi-tenant RLS · `P-07` A/B framework · `P-08`…`P-19` pending |
+| **PROD (v6 baseline)** | 🔄 in progress | `P-00` OriaHS bootstrap · `P-01` search · `P-02` index · `P-03` chunker · `P-04` wait/delete · `P-05` reindex · `P-06` multi-tenant RLS · `P-07` A/B framework · `P-08` sandbox · `P-09` context epoch · `P-10`…`P-19` pending |
 | **BETA (v7)** | 📋 designed | see `analytics/ARCHITECT7.md`, `analytics/ROADMAP7.md`, `analytics/BACKLOG7.md` |
 
 Design docs live in `analytics/` (`ARCHITECT.md` → `ARCHITECT7.md`, `ROADMAP4` → `ROADMAP7`, `BACKLOG4` → `BACKLOG7`, `MVP-POLISH.md`, `PROMPT_MVP.md` / `PROMPT_ALPHA.md` / `PROMPT_BETA.md`) plus 15 v0.1 ADRs in `analytics/adr/` and 10 v0.2 ADRs in `analytics/orya-architect2/adr/`.

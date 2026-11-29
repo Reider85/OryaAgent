@@ -28,6 +28,9 @@ provider, cumulative reuse ratio and killed-connection counter.
 P-07 adds ``orya_experiment_assignment_total`` / ``orya_experiment_outcome_total`` /
 ``orya_experiment_cost_usd`` / ``orya_experiment_feedback_total`` — sticky A/B
 assignment and per-variant outcome counters from ``app.core.experiments``.
+P-09 adds ``orya_context_epoch_total{reason}`` / ``orya_prompt_cache_hits_total`` /
+``orya_prompt_cache_misses_total`` / ``orya_prompt_cache_hit_rate`` — epoch bumps
+and stable-prefix cache reuse from ``app.core.epoch``.
 """
 
 from __future__ import annotations
@@ -38,6 +41,7 @@ from fastapi import APIRouter, Response
 
 from app.core.cache import get_cache_stats
 from app.core.cost_tracker import get_cost_totals
+from app.core.epoch import get_epoch_stats
 from app.core.experiments import get_experiment_stats
 from app.core.llm.connection_pool import get_pool_stats
 from app.core.llm.cost_router import get_switch_stats
@@ -212,9 +216,38 @@ def _render_experiment_metrics() -> list[str]:
     return lines
 
 
+def _render_epoch_metrics() -> list[str]:
+    """Render P-09 epoch/prompt-cache counters (HELP/TYPE always present)."""
+    stats = get_epoch_stats()
+    bumps = "orya_context_epoch_total"
+    hits = "orya_prompt_cache_hits_total"
+    misses = "orya_prompt_cache_misses_total"
+    rate = "orya_prompt_cache_hit_rate"
+    lines = [
+        f"# HELP {bumps} Context-epoch bumps by reason (P-09).",
+        f"# TYPE {bumps} counter",
+        f"# HELP {hits} Stable-prefix cache hits (P-09).",
+        f"# TYPE {hits} counter",
+        f"{hits} {stats['cache_hits']}",
+        f"# HELP {misses} Stable-prefix cache misses (P-09).",
+        f"# TYPE {misses} counter",
+        f"{misses} {stats['cache_misses']}",
+        f"# HELP {rate} Stable-prefix cache hit ratio (P-09).",
+        f"# TYPE {rate} gauge",
+    ]
+    for reason in sorted(stats["epochs_total"]):
+        labels = f'reason="{_escape_label(reason)}"'
+        lines.append(f"{bumps}{{{labels}}} {stats['epochs_total'][reason]}")
+    total = stats["cache_hits"] + stats["cache_misses"]
+    lines.append(
+        f"{rate} {stats['cache_hits'] / total:.4f}" if total else f"{rate} 0.0"
+    )
+    return lines
+
+
 @router.get("/metrics")
 async def metrics() -> Response:
-    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07)."""
+    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09)."""
     lines = (
         _render_prometheus(get_cache_stats())
         + _render_injection_counters()
@@ -223,6 +256,7 @@ async def metrics() -> Response:
         + _render_langfuse_export_counters()
         + _render_pool_metrics()
         + _render_experiment_metrics()
+        + _render_epoch_metrics()
     )
     return Response(content="\n".join(lines) + "\n", media_type=PROMETHEUS_MEDIA_TYPE)
 

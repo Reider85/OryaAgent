@@ -47,6 +47,9 @@ logger = logging.getLogger(__name__)
 #: L0 memory token-budget guard (ARCHITECT6 §3.1.2): ~2000 tokens ≈ 8 KB.
 MEMORY_BLOCK_MAX_CHARS = 8192
 
+#: P-09: bump when the stable section layout changes — it starts a new epoch.
+PROMPT_SCHEMA_VERSION = "v1"
+
 _IDENTITY_BLOCK = """\
 You are OryaAgent, a senior code-agent that helps with software engineering
 tasks: reading and explaining code, editing files, running commands, and
@@ -190,6 +193,25 @@ def format_memory_block(memory_dir: Path | None = None) -> str:
     return block
 
 
+def stable_project_context_block(memory_dir: Path | None = None) -> str:
+    """P-09: the cacheable part of project context (no per-turn git status)."""
+    store = _memory_store(memory_dir)
+    workspace = current_workspace()
+    project_md = store.read("PROJECT.md")
+    if not project_md.strip():
+        project_md = f"(no PROJECT.md — create {store.memory_dir / 'PROJECT.md'})"
+    return (
+        "# Project Context\n"
+        f"Working directory: {workspace}\n\n"
+        f"## PROJECT.md\n{project_md}"
+    )
+
+
+def dynamic_context_block(workspace: Path | None = None) -> str:
+    """P-09: dynamic tail — re-rendered on every turn, never cached."""
+    return f"# Workspace State\nGit status:\n{_git_status_line(workspace)}"
+
+
 def behavior_rules_block() -> str:
     """Static behavior rules — part of the cacheable prefix."""
     return _BEHAVIOR_RULES_BLOCK
@@ -198,6 +220,21 @@ def behavior_rules_block() -> str:
 def untrusted_content_policy_block() -> str:
     """Prompt-injection defense (M-22, prompt side; TRIZ #9/#11)."""
     return _UNTRUSTED_POLICY_BLOCK
+
+
+def build_stable_prefix(
+    tools: Sequence[BaseTool] | None, memory_dir: Path | None = None
+) -> str:
+    """P-09 / ADR-0007 zones A+B: the exact prefix cached per epoch."""
+    sections = [
+        identity_block(),
+        tool_descriptions(tools),
+        stable_project_context_block(memory_dir),
+        format_memory_block(memory_dir),
+        behavior_rules_block(),
+        untrusted_content_policy_block(),
+    ]
+    return "\n\n".join(sections)
 
 
 def build_system_prompt(
@@ -214,14 +251,15 @@ def build_system_prompt(
         ``[SystemMessage(...)]`` — the system part only; the graph prepends
         it to the conversation history itself.
     """
-    sections = [
-        identity_block(),
-        tool_descriptions(tools),
-        project_context_block(),
-        format_memory_block(),
-        behavior_rules_block(),
-        untrusted_content_policy_block(),
-    ]
-    content = "\n\n".join(sections)
+    # P-09: when a turn bound an epoch, reuse its cached stable prefix and
+    # re-render only the dynamic tail. Import is local to avoid a cycle with
+    # epoch.py, which consumes this module's builders.
+    from app.core.epoch import peek_turn_epoch
+
+    turn_epoch = peek_turn_epoch()
+    if turn_epoch is not None:
+        content = turn_epoch.stable_prefix + "\n\n" + dynamic_context_block()
+    else:
+        content = build_stable_prefix(tools) + "\n\n" + dynamic_context_block()
     logger.debug("System prompt built: %d chars", len(content))
     return [SystemMessage(content=content)]

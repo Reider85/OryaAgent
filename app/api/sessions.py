@@ -60,6 +60,7 @@ import json
 import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -84,6 +85,7 @@ from app.core.agent import (
 from app.core.branch_manager import get_branch_manager
 from app.core.config import get_settings
 from app.core.cost_tracker import set_cost_identity, with_cost_identity
+from app.core.epoch import TurnEpoch, epoch_span_context, prepare_turn_epoch
 from app.core.experiments import (
     Assignment,
     assign,
@@ -98,6 +100,7 @@ from app.core.observability.spans import current_turn_trace_id, get_span_buffer
 from app.core.permissions import PermissionPolicy, build_policy
 from app.core.prompt import build_system_prompt
 from app.core.tenants import with_current_tenant
+from app.core.tools import get_tools
 from app.core.workspace import open_workspace, set_workspace, workspace_scope
 from app.db.session_log import (
     create_session,
@@ -298,7 +301,10 @@ async def _stream_in_workspace(
 
 
 async def _stream_with_cost_identity(
-    events: AsyncIterator[Any], identity: str, tenant_id: str | None = None
+    events: AsyncIterator[Any],
+    identity: str,
+    tenant_id: str | None = None,
+    epoch: TurnEpoch | None = None,
 ) -> AsyncIterator[Any]:
     """Bind the A-13 cost identity (and P-06 tenant) for the whole stream.
 
@@ -306,14 +312,17 @@ async def _stream_with_cost_identity(
     SSE body is iterated *after* the endpoint returned, so the contextvars
     must be bound inside the stream. LLM calls during the turn then bill
     the identity's daily budget counter and write to the right tenant.
+    P-09 adds the epoch span attributes for the turn.
     """
     with with_current_tenant(tenant_id):
         set_cost_identity(identity)
-        try:
-            async for event in events:
-                yield event
-        finally:
-            set_cost_identity(None)
+        epoch_scope = epoch_span_context(epoch) if epoch is not None else nullcontext()
+        with epoch_scope:
+            try:
+                async for event in events:
+                    yield event
+            finally:
+                set_cost_identity(None)
 
 
 def _pending_dict(pending: PendingInterrupt | None) -> dict[str, Any] | None:
@@ -550,6 +559,26 @@ def _versioned_prompt_fn(version: str):
     return build
 
 
+async def _prepare_turn_epoch(
+    session_id: str,
+    prompt_version: str | None,
+    provider: str | None,
+    model: str,
+    workspace: Path | None = None,
+) -> TurnEpoch | None:
+    """Resolve the P-09 epoch once per turn (no graph-seam changes)."""
+    if not get_settings().context_epoch_enabled:
+        return None
+    with workspace_scope(workspace):
+        return await prepare_turn_epoch(
+            thread_id=session_id,
+            tools=get_tools(session_id),
+            prompt_version=prompt_version,
+            provider=provider,
+            model=model,
+        )
+
+
 def _turn_usage() -> tuple[float, int]:
     """Cost and tool-step count of the current turn from its span buffer."""
     trace_id = current_turn_trace_id()
@@ -749,11 +778,15 @@ async def post_message(
         overrides.get("provider") or body.provider,
     )
     prompt_version = overrides.get("prompt_version")
+    effective_provider = overrides.get("provider") or body.provider
+    turn_epoch = await _prepare_turn_epoch(
+        session_id, prompt_version, effective_provider, selection.model, workspace
+    )
     graph = _build_graph_or_raise(
         session_id,
         checkpointer,
         model=selection.model,
-        provider=overrides.get("provider") or body.provider,
+        provider=effective_provider,
         policy=_policy_for(session_id, body.permission_mode, body.allow_list),
         system_prompt_fn=(
             _versioned_prompt_fn(prompt_version) if prompt_version else None
@@ -766,6 +799,7 @@ async def post_message(
             _stream_in_workspace(stream_turn(graph, body.content, config), workspace),
             identity,
             _tenant_id(request),
+            epoch=turn_epoch,
         )
 
         async def record_stream(status: str) -> None:
@@ -784,6 +818,7 @@ async def post_message(
             workspace_scope(workspace),
             with_cost_identity(identity),
             with_current_tenant(_tenant_id(request)),
+            epoch_span_context(turn_epoch) if turn_epoch else nullcontext(),
         ):
             result = await run_turn(graph, body.content, config)
     except Exception as exc:
@@ -831,11 +866,15 @@ async def post_resume(
         overrides.get("provider") or body.provider,
     )
     prompt_version = overrides.get("prompt_version")
+    effective_provider = overrides.get("provider") or body.provider
+    turn_epoch = await _prepare_turn_epoch(
+        session_id, prompt_version, effective_provider, selection.model, workspace
+    )
     graph = _build_graph_or_raise(
         session_id,
         checkpointer,
         model=selection.model,
-        provider=overrides.get("provider") or body.provider,
+        provider=effective_provider,
         policy=_policy_for(session_id, body.permission_mode, body.allow_list),
         system_prompt_fn=(
             _versioned_prompt_fn(prompt_version) if prompt_version else None
@@ -860,6 +899,7 @@ async def post_resume(
             _stream_in_workspace(stream_resume(graph, answer, config), workspace),
             identity,
             _tenant_id(request),
+            epoch=turn_epoch,
         )
 
         async def record_stream(status: str) -> None:
@@ -878,6 +918,7 @@ async def post_resume(
             workspace_scope(workspace),
             with_cost_identity(identity),
             with_current_tenant(_tenant_id(request)),
+            epoch_span_context(turn_epoch) if turn_epoch else nullcontext(),
         ):
             result = await run_resume(graph, answer, config)
     except Exception as exc:
