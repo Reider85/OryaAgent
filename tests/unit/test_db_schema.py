@@ -16,6 +16,8 @@ REQUIRED_TABLES = (
     "memory_audit_log",
     "experiments",
     "experiment_events",
+    "llm_migrations",
+    "llm_migration_snapshots",
 )
 
 
@@ -104,6 +106,8 @@ TENANT_TABLES = (
     "merge_history",
     "experiments",
     "experiment_events",
+    "llm_migrations",
+    "llm_migration_snapshots",
 )
 
 
@@ -116,6 +120,17 @@ def test_p07_schema_has_experiment_assignment_columns():
     assert (
         "alter table sessions add column if not exists experiment_variant" in combined
     )
+
+
+def test_p10_schema_has_migration_tables_and_snapshot_columns():
+    sql = _schema_sql()
+    for column in ("old_model", "new_model", "phase_pct", "sticky_salt", "in_canary"):
+        assert column in sql, column
+    assert "create table if not exists llm_migrations" in sql
+    assert "create table if not exists llm_migration_snapshots" in sql
+    combined = _migration_sql()
+    assert "create table if not exists llm_migrations" in combined
+    assert "create table if not exists llm_migration_snapshots" in combined
 
 
 def _migration_sql() -> str:

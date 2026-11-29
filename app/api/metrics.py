@@ -31,6 +31,10 @@ assignment and per-variant outcome counters from ``app.core.experiments``.
 P-09 adds ``orya_context_epoch_total{reason}`` / ``orya_prompt_cache_hits_total`` /
 ``orya_prompt_cache_misses_total`` / ``orya_prompt_cache_hit_rate`` — epoch bumps
 and stable-prefix cache reuse from ``app.core.epoch``.
+P-10 adds ``orya_llm_migration_assignment_total`` / ``orya_llm_migration_outcome_total`` /
+``orya_llm_migration_rollback_total`` / ``orya_llm_migration_phase`` — sticky
+canary assignment, scored outcomes, rollbacks and the active ramp from
+``app.core.llm_migration``.
 """
 
 from __future__ import annotations
@@ -45,6 +49,7 @@ from app.core.epoch import get_epoch_stats
 from app.core.experiments import get_experiment_stats
 from app.core.llm.connection_pool import get_pool_stats
 from app.core.llm.cost_router import get_switch_stats
+from app.core.llm_migration import get_migration_stats
 from app.core.observability.langfuse import get_export_stats
 from app.core.security import get_injection_stats
 
@@ -245,9 +250,56 @@ def _render_epoch_metrics() -> list[str]:
     return lines
 
 
+def _render_llm_migration_metrics() -> list[str]:
+    """Render P-10 canary counters (HELP/TYPE always present)."""
+    stats = get_migration_stats()
+    assignment_metric = "orya_llm_migration_assignment_total"
+    outcome_metric = "orya_llm_migration_outcome_total"
+    rollback_metric = "orya_llm_migration_rollback_total"
+    phase_metric = "orya_llm_migration_phase"
+    lines = [
+        f"# HELP {assignment_metric} Sticky LLM canary assignments (P-10).",
+        f"# TYPE {assignment_metric} counter",
+        f"# HELP {outcome_metric} Scored LLM canary turns by outcome (P-10).",
+        f"# TYPE {outcome_metric} counter",
+        f"# HELP {rollback_metric} LLM migration rollbacks by reason (P-10).",
+        f"# TYPE {rollback_metric} counter",
+        f"# HELP {phase_metric} Active canary ramp percentage (P-10).",
+        f"# TYPE {phase_metric} gauge",
+    ]
+    for (migration_id, phase, arm), count in sorted(
+        stats["assignments"].items(), key=lambda item: tuple(map(str, item[0]))
+    ):
+        labels = (
+            f'migration_id="{_escape_label(migration_id)}",'
+            f'phase="{phase}",arm="{_escape_label(arm)}"'
+        )
+        lines.append(f"{assignment_metric}{{{labels}}} {count}")
+    for (migration_id, arm, status), count in sorted(
+        stats["outcomes"].items(), key=lambda item: tuple(map(str, item[0]))
+    ):
+        labels = (
+            f'migration_id="{_escape_label(migration_id)}",'
+            f'arm="{_escape_label(arm)}",status="{_escape_label(status)}"'
+        )
+        lines.append(f"{outcome_metric}{{{labels}}} {count}")
+    for (migration_id, reason), count in sorted(
+        stats["rollbacks"].items(), key=lambda item: tuple(map(str, item[0]))
+    ):
+        labels = (
+            f'migration_id="{_escape_label(migration_id)}",'
+            f'reason="{_escape_label(reason)}"'
+        )
+        lines.append(f"{rollback_metric}{{{labels}}} {count}")
+    for migration_id, phase in sorted(stats["phase"].items()):
+        labels = f'migration_id="{_escape_label(migration_id)}"'
+        lines.append(f"{phase_metric}{{{labels}}} {phase}")
+    return lines
+
+
 @router.get("/metrics")
 async def metrics() -> Response:
-    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09)."""
+    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10)."""
     lines = (
         _render_prometheus(get_cache_stats())
         + _render_injection_counters()
@@ -257,6 +309,7 @@ async def metrics() -> Response:
         + _render_pool_metrics()
         + _render_experiment_metrics()
         + _render_epoch_metrics()
+        + _render_llm_migration_metrics()
     )
     return Response(content="\n".join(lines) + "\n", media_type=PROMETHEUS_MEDIA_TYPE)
 

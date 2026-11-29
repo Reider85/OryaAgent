@@ -982,6 +982,26 @@ by `GET /experiments/{id}/metrics` and a sequential z-test verdict by
 `GET /experiments/{id}`. Feedback comes from
 `POST /sessions/{id}/experiment/feedback` (`rating: -1 | 1`).
 
+### LLM migration (P-10)
+
+| Var | Effect |
+| --- | --- |
+| `LLM_MIGRATION_ENABLED` / `ORYA_LLM_MIGRATION_ENABLED` | Kill-switch (default off): sticky canary ramp 1/5/25/50/100%, session snapshots and rollback |
+| `LLM_MIGRATION_CONFIG` / `ORYA_LLM_MIGRATION_CONFIG` | JSON object of rollouts keyed by id (`old_model`, `new_model`, `old_provider`, `new_provider`, `sticky_salt`, `config`); overrides the `llm_migration:` block in `~/.orya/config.yaml` |
+
+Rollouts are persisted in the tenant-isolated `llm_migrations` /
+`llm_migration_snapshots` tables (migration `0006_llm_migration_framework`).
+Create one with `POST /llm-migrations`, advance it with `POST
+/llm-migrations/{id}/ramp` (body `phase_pct`), inspect state/statistics with
+`GET /llm-migrations/{id}` and stop it with `POST /llm-migrations/{id}/rollback`.
+Canary bucketing is a deterministic SHA-256 hash of the migration salt, id and
+tenant-scoped user key; the first canary turn of each session stores a snapshot
+of its original model/provider before switching. Rollback is automatic when
+the canary's error-rate or average cost regresses beyond the configured
+thresholds (manual rollback is always available). `GET /metrics` exposes
+`orya_llm_migration_*` series. Explicit `model`/`provider` overrides and
+A-13/A-18 budget decisions always win over the canary.
+
 ### Permissions & recovery
 
 | Var | Effect |

@@ -599,6 +599,29 @@ class Settings(BaseSettings):
             "experiments: block in the user config"
         ),
     )
+    # PROD: sticky LLM model migrations (P-10)
+    llm_migration_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "LLM_MIGRATION_ENABLED", "ORYA_LLM_MIGRATION_ENABLED"
+        ),
+        description=(
+            "Kill-switch for the LLM-migration framework (P-10): sticky canary "
+            "ramp 1/5/25/50/100%, pre-switch session snapshots and rollback; "
+            "off by default so dev/tests/UI keep the unchanged selection path"
+        ),
+    )
+    llm_migration_config_json: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "LLM_MIGRATION_CONFIG", "ORYA_LLM_MIGRATION_CONFIG"
+        ),
+        description=(
+            "JSON object of LLM migrations keyed by migration_id (old_model, "
+            "new_model, old_provider, new_provider, sticky_salt, config); wins "
+            "over the llm_migration: block in the user config"
+        ),
+    )
     # ALPHA: session-log encryption at rest (A-05)
     session_log_encryption_enabled: bool = Field(
         default=False,
@@ -1239,6 +1262,14 @@ def experiments_block(config: dict | None = None) -> dict:
     if config is None:
         config = load_expanded_user_config()
     block = config.get("experiments")
+    return block if isinstance(block, dict) else {}
+
+
+def llm_migration_block(config: dict | None = None) -> dict:
+    """Return the ``llm_migration:`` section of the user config (expanded)."""
+    if config is None:
+        config = load_expanded_user_config()
+    block = config.get("llm_migration")
     return block if isinstance(block, dict) else {}
 
 

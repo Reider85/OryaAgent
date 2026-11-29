@@ -15,6 +15,7 @@ from app.api.github_actions import router as github_actions_router
 from app.api.health import router as health_router
 from app.api.learn import router as learn_router
 from app.api.llm import router as llm_router
+from app.api.llm_migration import router as llm_migration_router
 from app.api.memory import router as memory_router
 from app.api.metrics import router as metrics_router
 from app.api.middleware import install_middleware
@@ -183,6 +184,7 @@ install_middleware(app)
 app.include_router(github_actions_router)
 app.include_router(llm_router)
 app.include_router(experiments_router)
+app.include_router(llm_migration_router)
 app.include_router(sessions_router)
 app.include_router(learn_router)
 app.include_router(memory_router)

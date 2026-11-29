@@ -96,6 +96,12 @@ from app.core.experiments import (
 )
 from app.core.graph import default_run_config
 from app.core.llm.cost_router import ModelSelection, resolve_turn_model
+from app.core.llm_migration import (
+    MigrationSelection,
+    migration_span_context,
+    record_outcome,
+    resolve_migration,
+)
 from app.core.observability.spans import current_turn_trace_id, get_span_buffer
 from app.core.permissions import PermissionPolicy, build_policy
 from app.core.prompt import build_system_prompt
@@ -305,6 +311,7 @@ async def _stream_with_cost_identity(
     identity: str,
     tenant_id: str | None = None,
     epoch: TurnEpoch | None = None,
+    migration: MigrationSelection | None = None,
 ) -> AsyncIterator[Any]:
     """Bind the A-13 cost identity (and P-06 tenant) for the whole stream.
 
@@ -312,12 +319,13 @@ async def _stream_with_cost_identity(
     SSE body is iterated *after* the endpoint returned, so the contextvars
     must be bound inside the stream. LLM calls during the turn then bill
     the identity's daily budget counter and write to the right tenant.
-    P-09 adds the epoch span attributes for the turn.
+    P-09/P-10 add the epoch and canary span attributes for the turn.
     """
     with with_current_tenant(tenant_id):
         set_cost_identity(identity)
         epoch_scope = epoch_span_context(epoch) if epoch is not None else nullcontext()
-        with epoch_scope:
+        migration_scope = migration_span_context(migration)
+        with epoch_scope, migration_scope:
             try:
                 async for event in events:
                     yield event
@@ -619,15 +627,32 @@ async def _resolve_turn_model_or_raise(
     identity: str,
     requested_model: str | None,
     requested_provider: str | None,
-) -> ModelSelection:
-    """A-13 budget check for one turn; 429 when the daily budget is spent.
+    *,
+    sticky_key: str = "",
+    session_id: str | None = None,
+    prompt_version: str | None = None,
+    assignment: dict[str, Any] | None = None,
+) -> tuple[ModelSelection, MigrationSelection]:
+    """P-10 canary selection followed by the A-13 budget check (429 when spent).
 
-    The selection's ``model`` alias is what the graph is built with —
-    switching therefore happens only between turns. With the
-    ``ORYA_COST_ROUTER_ENABLED`` kill-switch off this is a pass-through
-    (``model`` echoes the request, no counter reads).
+    The migration runs first so an explicit model/provider override still
+    wins, while budget degradation and the 100% block stay authoritative.
+    Switching happens only between turns — the graph is built from the
+    returned ``ModelSelection``.
     """
-    selection = await resolve_turn_model(identity, requested_model, requested_provider)
+    migration = await resolve_migration(
+        requested_model,
+        requested_provider,
+        sticky_key=sticky_key,
+        session_id=session_id,
+        prompt_version=prompt_version,
+        assignment=assignment,
+    )
+    selection = await resolve_turn_model(
+        identity,
+        migration.model or requested_model,
+        migration.provider or requested_provider,
+    )
     if selection.blocked:
         raise HTTPException(
             status_code=429,
@@ -636,7 +661,25 @@ async def _resolve_turn_model_or_raise(
                 "retry after the counter resets or raise the limit"
             ),
         )
-    return selection
+    return selection, migration
+
+
+async def _record_migration_outcome(
+    session_id: str, migration: MigrationSelection, status: str
+) -> None:
+    """Best-effort P-10 outcome for both canary and control turns."""
+    if not migration.migration_id or migration.rolled_back:
+        return
+    cost, _ = _turn_usage()
+    try:
+        await record_outcome(
+            migration.migration_id,
+            in_canary=migration.in_canary,
+            success=status == "ok",
+            cost_usd=cost,
+        )
+    except Exception as exc:
+        logger.warning("LLM migration outcome skipped: %s", exc)
 
 
 def _build_graph_or_raise(
@@ -772,13 +815,19 @@ async def post_message(
     identity = _cost_identity(request, session_id)
     assignment = await _assignment_for_turn(request, session_row)
     overrides = assignment.overrides() if assignment else {}
-    selection = await _resolve_turn_model_or_raise(
+    prompt_version = overrides.get("prompt_version")
+    selection, migration = await _resolve_turn_model_or_raise(
         identity,
         overrides.get("model") or body.model,
         overrides.get("provider") or body.provider,
+        sticky_key=_sticky_key(request),
+        session_id=session_id,
+        prompt_version=prompt_version,
+        assignment=overrides or None,
     )
-    prompt_version = overrides.get("prompt_version")
-    effective_provider = overrides.get("provider") or body.provider
+    effective_provider = (
+        migration.provider or overrides.get("provider") or body.provider
+    )
     turn_epoch = await _prepare_turn_epoch(
         session_id, prompt_version, effective_provider, selection.model, workspace
     )
@@ -800,10 +849,12 @@ async def post_message(
             identity,
             _tenant_id(request),
             epoch=turn_epoch,
+            migration=migration,
         )
 
         async def record_stream(status: str) -> None:
             await _record_experiment_outcome(session_id, assignment, status)
+            await _record_migration_outcome(session_id, migration, status)
 
         return StreamingResponse(
             _sse_turn(
@@ -819,6 +870,7 @@ async def post_message(
             with_cost_identity(identity),
             with_current_tenant(_tenant_id(request)),
             epoch_span_context(turn_epoch) if turn_epoch else nullcontext(),
+            migration_span_context(migration),
         ):
             result = await run_turn(graph, body.content, config)
     except Exception as exc:
@@ -826,6 +878,7 @@ async def post_message(
         raise HTTPException(status_code=502, detail=f"run failed: {exc}") from exc
 
     await _record_experiment_outcome(session_id, assignment, result.status)
+    await _record_migration_outcome(session_id, migration, result.status)
     if result.status == "ok" and result.reply:
         await _db(log_message(session_id, "assistant", result.reply))
 
@@ -860,13 +913,19 @@ async def post_resume(
     identity = _cost_identity(request, session_id)
     assignment = await _assignment_for_turn(request, session_row)
     overrides = assignment.overrides() if assignment else {}
-    selection = await _resolve_turn_model_or_raise(
+    prompt_version = overrides.get("prompt_version")
+    selection, migration = await _resolve_turn_model_or_raise(
         identity,
         overrides.get("model") or body.model,
         overrides.get("provider") or body.provider,
+        sticky_key=_sticky_key(request),
+        session_id=session_id,
+        prompt_version=prompt_version,
+        assignment=overrides or None,
     )
-    prompt_version = overrides.get("prompt_version")
-    effective_provider = overrides.get("provider") or body.provider
+    effective_provider = (
+        migration.provider or overrides.get("provider") or body.provider
+    )
     turn_epoch = await _prepare_turn_epoch(
         session_id, prompt_version, effective_provider, selection.model, workspace
     )
@@ -900,10 +959,12 @@ async def post_resume(
             identity,
             _tenant_id(request),
             epoch=turn_epoch,
+            migration=migration,
         )
 
         async def record_stream(status: str) -> None:
             await _record_experiment_outcome(session_id, assignment, status)
+            await _record_migration_outcome(session_id, migration, status)
 
         return StreamingResponse(
             _sse_turn(
@@ -919,6 +980,7 @@ async def post_resume(
             with_cost_identity(identity),
             with_current_tenant(_tenant_id(request)),
             epoch_span_context(turn_epoch) if turn_epoch else nullcontext(),
+            migration_span_context(migration),
         ):
             result = await run_resume(graph, answer, config)
     except Exception as exc:
@@ -926,6 +988,7 @@ async def post_resume(
         raise HTTPException(status_code=502, detail=f"resume failed: {exc}") from exc
 
     await _record_experiment_outcome(session_id, assignment, result.status)
+    await _record_migration_outcome(session_id, migration, result.status)
     await _db(log_message(session_id, "system", permission_log))
     if result.status == "ok" and result.reply:
         await _db(log_message(session_id, "assistant", result.reply))

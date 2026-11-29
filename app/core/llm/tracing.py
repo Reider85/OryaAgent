@@ -35,6 +35,10 @@ P-09 (context epoch): spans inside a turn carry the staged
 and ``llm.call.cache_hit`` attributes from the epoch resolved before the
 graph run.
 
+P-10 (LLM migration): spans inside a turn carry the staged
+``llm.migration.*`` attributes (id, phase, canary, bucket hash, rollback)
+from the canary selection resolved before the graph run.
+
 Design notes (A-02 scope):
 - No message content is recorded — PII stays out of spans by omission
   (guardrail/content capture arrives with A-16/A-14).
@@ -67,6 +71,7 @@ from app.core.config import get_settings
 from app.core.cost_tracker import add_cost_total, price_usd, record_usage
 from app.core.epoch import peek_epoch_attrs
 from app.core.llm.connection_pool import peek_tcp_attrs
+from app.core.llm_migration import peek_migration_attrs
 from app.core.observability.spans import (
     ORYA_SPAN_KEY,
     SpanRecord,
@@ -162,6 +167,13 @@ def _attach_epoch(record: SpanRecord) -> None:
         record.attributes.update(staged)
 
 
+def _attach_migration(record: SpanRecord) -> None:
+    """Stamp the P-10 canary attributes staged for the turn (best-effort)."""
+    staged = peek_migration_attrs()
+    if staged:
+        record.attributes.update(staged)
+
+
 def _stamp_span(message: Any, record: SpanRecord) -> None:
     """Attach the span ids to a LangChain message (A-06), best-effort.
 
@@ -199,6 +211,7 @@ def _llm_span_sync(provider: str, model: str) -> Iterator[SpanRecord]:
         start_time=time.time(),
     )
     _attach_epoch(record)
+    _attach_migration(record)
     try:
         yield record
         record.status = "ok"
@@ -224,6 +237,7 @@ async def _llm_span_async(provider: str, model: str) -> AsyncIterator[SpanRecord
         start_time=time.time(),
     )
     _attach_epoch(record)
+    _attach_migration(record)
     try:
         yield record
         record.status = "ok"
