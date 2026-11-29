@@ -90,7 +90,7 @@ async def test_get_asyncpg_pool_uses_settings(monkeypatch: pytest.MonkeyPatch):
 
     pool = await db.get_asyncpg_pool()
 
-    assert pool is fake_pool
+    assert pool._pool is fake_pool  # P-06: tenant-aware wrapper
     assert captured["dsn"] == "postgresql://u:p@host:5432/db"
     assert captured["min_size"] == 3
     assert captured["max_size"] == 10  # pool_size + max_overflow

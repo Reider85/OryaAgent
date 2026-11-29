@@ -45,6 +45,8 @@ _MANAGED_ENV_VARS = frozenset(
         "RATE_LIMIT_BACKEND",
         "RATE_LIMIT_TRUSTED_CLIENTS",
         "ORYA_TRUSTED_CLIENTS",
+        "RLS_ENABLED",
+        "TENANT_POLICIES",
     }
 )
 

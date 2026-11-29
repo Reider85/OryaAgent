@@ -511,6 +511,25 @@ class Settings(BaseSettings):
             "and ignores this value)"
         ),
     )
+    # PROD: multi-tenant row-level security (P-06)
+    rls_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("RLS_ENABLED", "ORYA_RLS_ENABLED"),
+        description=(
+            "Kill-switch for tenant isolation (P-06): validate X-Tenant-ID and "
+            "scope rate-limits, budgets and model policies per tenant; off by "
+            "default so v7 stays single-tenant"
+        ),
+    )
+    tenant_policies_json: str = Field(
+        default="",
+        validation_alias=AliasChoices("TENANT_POLICIES", "ORYA_TENANT_POLICIES"),
+        description=(
+            "JSON object of per-tenant overrides (rate_limit_rpm, "
+            "rate_limit_learn_rpm, daily_budget_usd, allowed_models); wins over "
+            "the tenants: block in the user config"
+        ),
+    )
     # ALPHA: session-log encryption at rest (A-05)
     session_log_encryption_enabled: bool = Field(
         default=False,
@@ -1110,6 +1129,14 @@ def tiered_router_block(config: dict | None = None) -> dict:
     if config is None:
         config = load_expanded_user_config()
     block = config.get("tiered_router")
+    return block if isinstance(block, dict) else {}
+
+
+def tenants_block(config: dict | None = None) -> dict:
+    """Return the ``tenants:`` section of the user config (expanded)."""
+    if config is None:
+        config = load_expanded_user_config()
+    block = config.get("tenants")
     return block if isinstance(block, dict) else {}
 
 

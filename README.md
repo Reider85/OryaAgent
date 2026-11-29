@@ -538,6 +538,15 @@ curl -H "Authorization: Bearer $TOKEN" http://localhost:8000/sessions
 
 Redis-backed, per-identity RPM + a separate `learn` RPM. Kill-switch `ORYA_RATE_LIMIT_ENABLED` (default off — zero-cost startup). `ORYA_ENV=prod` requires it on.
 
+### Tenant isolation (P-06)
+
+`ORYA_RLS_ENABLED=true` enables row-level security on all seven app tables (`tenant_id` + fail-closed `app.current_tenant` policy, applied per pooled connection with `SET LOCAL`). Requests send `X-Tenant-ID: <uuid>`; a missing header uses the default tenant `00000000-0000-0000-0000-000000000001`, an invalid UUID gets 400. Rate-limit buckets, daily budgets and allowed model aliases are tenant-scoped; per-tenant overrides come from `ORYA_TENANT_POLICIES` (JSON) or the `tenants:` block in `~/.orya/config.yaml`. Migration `0004_multi_tenant_rls` backfills existing rows with the default tenant. LangGraph checkpoint tables (separate psycopg pool) and process-local L0 memory are **not** covered by RLS.
+
+```bash
+curl -H "X-Tenant-ID: 11111111-1111-1111-1111-111111111111" \
+     -H "Authorization: Bearer $TOKEN" http://localhost:8000/sessions
+```
+
 ### Untrusted-output & injection detection
 
 `app/core/security.py`:
@@ -935,6 +944,13 @@ anthropic SDK gets its vendored `httpx2` fork), stamps `tcp.pool_hit` /
 | `ORYA_RATE_LIMIT_RPM` | Per-identity RPM |
 | `ORYA_RATE_LIMIT_LEARN_RPM` | Separate `/learn` RPM |
 | `ORYA_RATE_LIMIT_BACKEND` | `auto` / `memory` / `redis` |
+
+### Multi-tenant RLS (P-06)
+
+| Var | Effect |
+| --- | --- |
+| `RLS_ENABLED` / `ORYA_RLS_ENABLED` | Kill-switch (default off); validates `X-Tenant-ID` and scopes DB rows, rate limits, budgets and model aliases |
+| `TENANT_POLICIES` / `ORYA_TENANT_POLICIES` | JSON object of per-tenant `rate_limit_rpm`, `rate_limit_learn_rpm`, `daily_budget_usd`, `allowed_models` overrides |
 
 ### Permissions & recovery
 

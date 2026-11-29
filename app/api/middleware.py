@@ -1,4 +1,4 @@
-"""Middleware: request-id, Bearer-JWT auth, CORS, rate-limit (A-00 + A-01).
+"""Middleware: request-id, tenant, auth, CORS, rate-limit (A-00/A-01/P-06).
 
 Pure-ASGI wrappers (not ``BaseHTTPMiddleware``) so the SSE endpoints
 (`/sessions/{id}/messages?stream=true`) stream through unbuffered.
@@ -8,10 +8,10 @@ rebuilding the app.
 
 Registration order in ``install_middleware`` matters: Starlette's
 ``add_middleware`` makes the *last* added the outermost layer, so the
-execution order is request-id → CORS → auth → rate-limit → routes:
-auth is added before rate-limit (rate-limit reads the ``user_id`` auth
-stamps into scope state), and request-id/CORS stay outermost so even
-401/429 rejections carry the trace headers.
+execution order is request-id → tenant → CORS → auth → rate-limit →
+routes: tenant binds the RLS context before auth/rate-limit, auth stamps
+``user_id`` for rate-limit, and request-id/CORS wrap rejections so even
+400/401/429 carry the trace headers.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app.core.auth import AuthError, decode_token
 from app.core.auth.rate_limit import RateDecision, get_rate_limiter
 from app.core.config import get_settings
+from app.core.tenants import DEFAULT_TENANT_ID, get_tenant_policy, with_current_tenant
 
 if TYPE_CHECKING:  # pragma: no cover
     from fastapi import FastAPI
@@ -38,6 +39,7 @@ __all__ = [
     "RateLimitMiddleware",
     "RequestIdMiddleware",
     "SettingsCorsMiddleware",
+    "TenantMiddleware",
     "install_middleware",
 ]
 
@@ -124,6 +126,53 @@ class RequestIdMiddleware:
         await self.app(scope, receive, send_with_request_id)
 
 
+async def _reject_bad_tenant(send: Send, detail: str) -> None:
+    """Send a minimal 400 JSON body for an invalid ``X-Tenant-ID`` (P-06)."""
+    body = json.dumps({"detail": detail}).encode("utf-8")
+    await send(
+        {
+            "type": "http.response.start",
+            "status": 400,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode("latin-1")),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": body})
+
+
+class TenantMiddleware:
+    """Resolve ``X-Tenant-ID`` and bind it for the request (P-06).
+
+    With ``ORYA_RLS_ENABLED=false`` every request uses the default tenant —
+    no header is read, so dev/existing clients are unaffected. When RLS is
+    on, a header must be a valid UUID (400 otherwise); a missing header
+    falls back to the default tenant. The binding lives in a ContextVar so
+    the DB pool can apply it via ``SET LOCAL``; no SQL is issued here.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        tenant_id = DEFAULT_TENANT_ID
+        if get_settings().rls_enabled:
+            raw = Headers(scope=scope).get("x-tenant-id")
+            if raw:
+                try:
+                    tenant_id = str(uuid.UUID(raw))
+                except ValueError:
+                    await _reject_bad_tenant(send, "invalid X-Tenant-ID")
+                    return
+        scope.setdefault("state", {})["tenant_id"] = tenant_id
+        with with_current_tenant(tenant_id):
+            await self.app(scope, receive, send)
+
+
 class AuthMiddleware:
     """Enforce ``Authorization: Bearer <JWT>`` unless the path is public (A-00).
 
@@ -168,7 +217,7 @@ class AuthMiddleware:
 
 
 class RateLimitMiddleware:
-    """Per-user (60 rpm) + per-endpoint (/learn 10 rpm) limits (A-01).
+    """Per-user (60 rpm) + per-endpoint (/learn 10 rpm) limits (A-01/P-06).
 
     ``ORYA_RATE_LIMIT_ENABLED=false`` (default) passes everything through —
     the same kill-switch stance as A-00 auth. Innermost layer: auth has
@@ -179,7 +228,9 @@ class RateLimitMiddleware:
 
     Counters come from the ``get_rate_limiter()`` seam — Redis-backed in
     production, in-memory when Redis is unreachable (fail-open on Redis
-    mid-flight errors, logged as warnings by the backend).
+    mid-flight errors, logged as warnings by the backend). With RLS enabled
+    (P-06) the keys are tenant-scoped and per-tenant overrides from
+    ``ORYA_TENANT_POLICIES`` replace the global rpm values.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -209,11 +260,21 @@ class RateLimitMiddleware:
             return
 
         limiter = get_rate_limiter()
-        decision = await limiter.hit(f"user:{identity}", settings.rate_limit_rpm)
+        tenant_id = scope.get("state", {}).get("tenant_id")
+        if settings.rls_enabled and tenant_id:
+            policy = get_tenant_policy(tenant_id)
+            user_key = f"tenant:{tenant_id}:user:{identity}"
+            learn_key = f"ep:tenant:{tenant_id}:{identity}:learn"
+            rpm = policy.rate_limit_rpm or settings.rate_limit_rpm
+            learn_rpm = policy.rate_limit_learn_rpm or settings.rate_limit_learn_rpm
+        else:
+            user_key = f"user:{identity}"
+            learn_key = f"ep:{identity}:learn"
+            rpm = settings.rate_limit_rpm
+            learn_rpm = settings.rate_limit_learn_rpm
+        decision = await limiter.hit(user_key, rpm)
         if decision.allowed and _LEARN_PATH.match(path):
-            decision = await limiter.hit(
-                f"ep:{identity}:learn", settings.rate_limit_learn_rpm
-            )
+            decision = await limiter.hit(learn_key, learn_rpm)
         if decision.allowed:
             await self.app(scope, receive, send)
             return
@@ -252,13 +313,15 @@ class SettingsCorsMiddleware:
 
 
 def install_middleware(app: FastAPI) -> None:
-    """Wire the A-00/A-01 middleware stack: rate-limit, auth, CORS, request-id.
+    """Wire the A-00/A-01/P-06 stack: rate-limit, auth, CORS, tenant, request-id.
 
-    Last added is outermost, so requests execute request-id → CORS → auth →
-    rate-limit → routes: rate-limit needs the ``user_id`` auth resolves, and
-    401/429 rejections still pass back through CORS and get the trace header.
+    Last added is outermost, so requests execute request-id → tenant → CORS →
+    auth → rate-limit → routes: tenant binds the RLS context before everything
+    else, rate-limit needs the ``user_id`` auth resolves, and rejections still
+    pass back through CORS and get the trace header.
     """
     app.add_middleware(RateLimitMiddleware)
     app.add_middleware(AuthMiddleware)
     app.add_middleware(SettingsCorsMiddleware)
+    app.add_middleware(TenantMiddleware)
     app.add_middleware(RequestIdMiddleware)

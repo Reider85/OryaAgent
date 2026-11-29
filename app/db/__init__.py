@@ -23,6 +23,7 @@ from typing import Any
 import asyncpg
 
 from app.core.config import get_settings
+from app.db.rls import TenantPool, wrap_pool
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,7 @@ __all__ = [
 
 _pool: asyncpg.Pool | None = None
 _pool_loop: asyncio.AbstractEventLoop | None = None
+_tenant_pool: TenantPool | None = None
 
 
 def __getattr__(name: str) -> Any:
@@ -51,13 +53,13 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-async def get_asyncpg_pool() -> asyncpg.Pool:
-    """Return the shared asyncpg pool (created on first use)."""
-    global _pool, _pool_loop
+async def get_asyncpg_pool() -> TenantPool:
+    """Return the shared, tenant-aware asyncpg pool (created on first use)."""
+    global _pool, _pool_loop, _tenant_pool
     settings = get_settings()
     loop = asyncio.get_running_loop()
     if _pool is not None and _pool_loop is loop:
-        return _pool
+        return _tenant_pool
     if _pool is not None:
         # The pool is bound to the loop that created it — awaiting close()
         # from another (usually dead) loop raises "attached to a different
@@ -65,16 +67,18 @@ async def get_asyncpg_pool() -> asyncpg.Pool:
         # loop (per-function test loops hit this path).
         logger.debug("Replacing asyncpg pool created on a different event loop")
         _pool = None
+        _tenant_pool = None
     _pool = await asyncpg.create_pool(
         dsn=settings.database_url,
         min_size=settings.database_pool_size,
         max_size=settings.database_pool_size + settings.database_max_overflow,
     )
     _pool_loop = loop
-    return _pool
+    _tenant_pool = wrap_pool(_pool)
+    return _tenant_pool
 
 
-def get_pool_if_created() -> asyncpg.Pool | None:
+def get_pool_if_created() -> TenantPool | None:
     """Return the shared pool when it already exists on this loop.
 
     Unlike :func:`get_asyncpg_pool` this never connects: callers that
@@ -89,14 +93,15 @@ def get_pool_if_created() -> asyncpg.Pool | None:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return None
-    return _pool if _pool_loop is loop else None
+    return _tenant_pool if _pool_loop is loop else None
 
 
 async def close_pool() -> None:
     """Close the shared asyncpg pool and drop the singleton (safe to call twice)."""
-    global _pool, _pool_loop
+    global _pool, _pool_loop, _tenant_pool
     if _pool is not None and _pool_loop is asyncio.get_running_loop():
         await _pool.close()
     # Foreign-loop pools are dropped without close (cross-loop await raises).
     _pool = None
     _pool_loop = None
+    _tenant_pool = None

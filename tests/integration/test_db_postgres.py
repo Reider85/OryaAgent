@@ -27,7 +27,12 @@ APP_TABLES = (
     "branch_turns",
     "merge_history",
 )
-_APPLIED = ["0001_init", "0002_session_log_encryption", "0003_branch_schema"]
+_APPLIED = [
+    "0001_init",
+    "0002_session_log_encryption",
+    "0003_branch_schema",
+    "0004_multi_tenant_rls",
+]
 CHECKPOINT_TABLES = (
     "checkpoints",
     "checkpoint_blobs",
@@ -270,7 +275,7 @@ async def test_downgrade_base_and_reupgrade_roundtrip(pool: asyncpg.Pool):
         applied = await apply_migrations(rt_url)
         assert applied == _APPLIED
         assert await _tables_in_schema(pool, schema) == set(APP_TABLES)
-        assert await current_revision(rt_url) == "0003_branch_schema"
+        assert await current_revision(rt_url) == "0004_multi_tenant_rls"
 
         reverted = await downgrade("base", rt_url)
         assert reverted == _APPLIED
@@ -287,3 +292,55 @@ async def test_downgrade_base_and_reupgrade_roundtrip(pool: asyncpg.Pool):
         # copy in public for the rest of the suite (A-05).
         await pool.execute("DROP EXTENSION IF EXISTS pgcrypto CASCADE")
         await pool.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto")
+
+
+async def test_tenant_rls_isolates_rows(pool: asyncpg.Pool):
+    """P-06: a tenant sees only its own rows; cross-tenant writes are refused."""
+    from app.core.tenants import with_current_tenant
+
+    await apply_migrations()
+    raw = getattr(pool, "_pool", pool)
+    tenant_a = "44444444-4444-4444-4444-444444444444"
+    tenant_b = "55555555-5555-5555-5555-555555555555"
+    sid_a = f"rls-a-{uuid.uuid4().hex}"
+    sid_b = f"rls-b-{uuid.uuid4().hex}"
+
+    async def as_tenant(tenant_id: str, sql: str, *args):
+        async with raw.acquire() as conn:
+            await conn.execute(
+                "SELECT set_config('app.current_tenant', $1, false)", tenant_id
+            )
+            return await conn.execute(sql, *args)
+
+    try:
+        await as_tenant(
+            tenant_a,
+            "INSERT INTO sessions (session_id, title) VALUES ($1, 'a')",
+            sid_a,
+        )
+        await as_tenant(
+            tenant_b,
+            "INSERT INTO sessions (session_id, title) VALUES ($1, 'b')",
+            sid_b,
+        )
+        ids = [sid_a, sid_b]
+        with with_current_tenant(tenant_a):
+            visible = await pool.fetch(
+                "SELECT session_id FROM sessions WHERE session_id = ANY($1)", ids
+            )
+            assert [row["session_id"] for row in visible] == [sid_a]
+        with with_current_tenant(tenant_b):
+            visible = await pool.fetch(
+                "SELECT session_id FROM sessions WHERE session_id = ANY($1)", ids
+            )
+            assert [row["session_id"] for row in visible] == [sid_b]
+        with pytest.raises(asyncpg.PostgresError):
+            await as_tenant(
+                tenant_a,
+                "INSERT INTO sessions (session_id, tenant_id) VALUES ($1, $2)",
+                f"rls-bad-{uuid.uuid4().hex}",
+                tenant_b,
+            )
+    finally:
+        await as_tenant(tenant_a, "DELETE FROM sessions WHERE session_id = $1", sid_a)
+        await as_tenant(tenant_b, "DELETE FROM sessions WHERE session_id = $1", sid_b)

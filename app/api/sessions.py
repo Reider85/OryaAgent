@@ -81,10 +81,12 @@ from app.core.agent import (
     stream_turn,
 )
 from app.core.branch_manager import get_branch_manager
+from app.core.config import get_settings
 from app.core.cost_tracker import set_cost_identity, with_cost_identity
 from app.core.graph import default_run_config
 from app.core.llm.cost_router import ModelSelection, resolve_turn_model
 from app.core.permissions import PermissionPolicy, build_policy
+from app.core.tenants import with_current_tenant
 from app.core.workspace import open_workspace, set_workspace, workspace_scope
 from app.db.session_log import (
     create_session,
@@ -284,21 +286,22 @@ async def _stream_in_workspace(
 
 
 async def _stream_with_cost_identity(
-    events: AsyncIterator[Any], identity: str
+    events: AsyncIterator[Any], identity: str, tenant_id: str | None = None
 ) -> AsyncIterator[Any]:
-    """Bind the A-13 cost identity for the whole stream.
+    """Bind the A-13 cost identity (and P-06 tenant) for the whole stream.
 
     Same reason and reset contract as :func:`_stream_in_workspace`: the
-    SSE body is iterated *after* the endpoint returned, so the contextvar
+    SSE body is iterated *after* the endpoint returned, so the contextvars
     must be bound inside the stream. LLM calls during the turn then bill
-    the identity's daily budget counter.
+    the identity's daily budget counter and write to the right tenant.
     """
-    set_cost_identity(identity)
-    try:
-        async for event in events:
-            yield event
-    finally:
-        set_cost_identity(None)
+    with with_current_tenant(tenant_id):
+        set_cost_identity(identity)
+        try:
+            async for event in events:
+                yield event
+        finally:
+            set_cost_identity(None)
 
 
 def _pending_dict(pending: PendingInterrupt | None) -> dict[str, Any] | None:
@@ -450,12 +453,22 @@ def _cost_identity(request: Request, session_id: str) -> str:
 
     AuthMiddleware (A-00) stamps ``user_id`` into the ASGI scope state;
     with auth off (the default) every session budgets independently,
-    matching PROMPT_ALPHA's «budget tracking per session».
+    matching PROMPT_ALPHA's «budget tracking per session». With RLS on
+    (P-06) the counterpart is namespaced by tenant so two tenants never
+    share a cost bucket.
     """
     user_id = getattr(request.state, "user_id", None)
-    if user_id:
-        return f"user:{user_id}"
-    return f"session:{session_id}"
+    counterpart = f"user:{user_id}" if user_id else f"session:{session_id}"
+    if get_settings().rls_enabled:
+        tenant_id = _tenant_id(request)
+        if tenant_id:
+            return f"tenant:{tenant_id}:{counterpart}"
+    return counterpart
+
+
+def _tenant_id(request: Request) -> str | None:
+    """Tenant resolved by TenantMiddleware (P-06); ``None`` = system default."""
+    return getattr(request.state, "tenant_id", None)
 
 
 async def _resolve_turn_model_or_raise(
@@ -615,6 +628,7 @@ async def post_message(
         events = _stream_with_cost_identity(
             _stream_in_workspace(stream_turn(graph, body.content, config), workspace),
             identity,
+            _tenant_id(request),
         )
         return StreamingResponse(
             _sse_turn(session_id, events, degraded, budget=selection),
@@ -623,7 +637,11 @@ async def post_message(
         )
 
     try:
-        with workspace_scope(workspace), with_cost_identity(identity):
+        with (
+            workspace_scope(workspace),
+            with_cost_identity(identity),
+            with_current_tenant(_tenant_id(request)),
+        ):
             result = await run_turn(graph, body.content, config)
     except Exception as exc:
         logger.exception("API run failed (session_id=%s)", session_id)
@@ -687,6 +705,7 @@ async def post_resume(
         events = _stream_with_cost_identity(
             _stream_in_workspace(stream_resume(graph, answer, config), workspace),
             identity,
+            _tenant_id(request),
         )
         return StreamingResponse(
             _sse_turn(session_id, events, degraded, budget=selection),
@@ -695,7 +714,11 @@ async def post_resume(
         )
 
     try:
-        with workspace_scope(workspace), with_cost_identity(identity):
+        with (
+            workspace_scope(workspace),
+            with_cost_identity(identity),
+            with_current_tenant(_tenant_id(request)),
+        ):
             result = await run_resume(graph, answer, config)
     except Exception as exc:
         logger.exception("API resume failed (session_id=%s)", session_id)

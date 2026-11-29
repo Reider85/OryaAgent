@@ -85,3 +85,39 @@ def test_pgcrypto_declared_in_schema_and_migrations():
     assert "create extension if not exists pgcrypto" in _schema_sql()
     combined = "\n".join(sql for _, sql in load_migrations()).lower()
     assert "create extension if not exists pgcrypto" in combined
+
+
+TENANT_TABLES = (
+    "sessions",
+    "messages",
+    "tool_calls",
+    "memory_audit_log",
+    "session_branches",
+    "branch_turns",
+    "merge_history",
+)
+
+
+def _migration_sql() -> str:
+    return "\n".join(sql for _, sql in load_migrations()).lower()
+
+
+def test_every_app_table_has_tenant_rls_policy():
+    """P-06: no app table may be left outside tenant isolation."""
+    for sql in (_schema_sql(), _migration_sql()):
+        for table in TENANT_TABLES:
+            assert f"alter table {table} enable row level security" in sql, table
+            assert f"alter table {table} force row level security" in sql, table
+            assert f"create policy tenant_isolation_{table} on {table}" in sql, table
+        assert "current_setting('app.current_tenant', true)" in sql
+
+
+def test_every_app_table_has_tenant_id_column():
+    for sql in (_schema_sql(), _migration_sql()):
+        for table in TENANT_TABLES:
+            assert "tenant_id" in sql, table
+    for table in TENANT_TABLES:
+        assert (
+            f"alter table {table} add column if not exists tenant_id"
+            in _migration_sql()
+        ), table

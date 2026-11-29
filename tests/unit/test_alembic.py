@@ -109,13 +109,15 @@ def test_revision_chain_is_linear_with_single_head():
         "0001_init",
         "0002_session_log_encryption",
         "0003_branch_schema",
+        "0004_multi_tenant_rls",
     }
-    assert script.get_heads() == ["0003_branch_schema"]
+    assert script.get_heads() == ["0004_multi_tenant_rls"]
     assert revisions["0001_init"].down_revision is None
     assert revisions["0002_session_log_encryption"].down_revision == "0001_init"
     assert (
         revisions["0003_branch_schema"].down_revision == "0002_session_log_encryption"
     )
+    assert revisions["0004_multi_tenant_rls"].down_revision == "0003_branch_schema"
 
 
 def test_sql_files_revisions_and_version_modules_match_1to1():

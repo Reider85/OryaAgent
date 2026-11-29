@@ -37,12 +37,14 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
 from typing import Any
 
 from app.core.config import get_settings
 from app.core.cost_tracker import get_cost_store
 from app.core.observability.spans import set_pending_span_attributes
+from app.core.tenants import get_current_tenant, get_tenant_policy
 
 __all__ = [
     "BLOCK_RATIO",
@@ -134,19 +136,29 @@ class CostAwareRouter:
         primary_model: str,
         fallback_model: str,
         store: Any | None = None,
+        limit_resolver: Callable[[], Awaitable[float | None]] | None = None,
     ) -> None:
         self.primary = primary_model
         self.fallback = fallback_model
         self._store = store
+        self._limit_resolver = limit_resolver
 
     @property
     def store(self) -> Any:
         return self._store if self._store is not None else get_cost_store()
 
     async def get_budget_ratio(self, identity: str) -> float:
-        """``today's spend / daily limit`` (inf when the limit is <= 0)."""
+        """``today's spend / daily limit`` (inf when the limit is <= 0).
+
+        P-06: a tenant policy may supply the limit without overwriting an
+        admin-set cost-store limit; ``None`` keeps the existing lookup.
+        """
         spend = await self.store.get_spend(identity)
-        limit = await self.store.get_limit(identity)
+        limit: float | None = None
+        if self._limit_resolver is not None:
+            limit = await self._limit_resolver()
+        if limit is None:
+            limit = await self.store.get_limit(identity)
         if limit <= 0:
             return float("inf")
         return float(spend) / float(limit)
@@ -226,9 +238,33 @@ async def resolve_turn_model(
     ALPHA (no planner) this branch is only reachable from direct calls.
     The tiered path ignores ``requested_model`` (the tier decides) but
     keeps the 429-at-100% contract.
+
+    P-06: with ``ORYA_RLS_ENABLED=true`` a tenant policy may restrict the
+    allowed model aliases and supply the daily budget. With RLS off this
+    function is unchanged, including the ``tier=None`` v6 path.
     """
     settings = get_settings()
     primary = requested_model or settings.llm_model
+    limit_resolver: Callable[[], Awaitable[float | None]] | None = None
+    allowed: tuple[str, ...] = ()
+    if settings.rls_enabled:
+        tenant_id = get_current_tenant()
+        if tenant_id:
+            policy = get_tenant_policy(tenant_id)
+            allowed = policy.allowed_models
+            if policy.daily_budget_usd is not None:
+
+                async def _tenant_limit() -> float | None:
+                    return get_tenant_policy(tenant_id).daily_budget_usd
+
+                limit_resolver = _tenant_limit
+
+    if allowed:
+        if primary not in allowed or (
+            requested_model is not None and requested_model not in allowed
+        ):
+            requested_model = primary = allowed[0]
+
     if tier is not None:
         from app.core.llm.tiered_router import TieredModelRouter
 
@@ -236,9 +272,17 @@ async def resolve_turn_model(
             cost_aware=CostAwareRouter(
                 primary_model=primary,
                 fallback_model=settings.cost_router_fallback_model,
+                limit_resolver=limit_resolver,
             )
         )
         selection = await router.select(tier, identity)
+        if allowed and selection.model not in allowed:
+            selection = replace(
+                selection,
+                model=allowed[0],
+                fallback=allowed[0],
+                degraded=True,
+            )
         if selection.blocked:
             logger.warning(
                 "tiered budget blocked (identity=%s ratio=%.2f%% model=%s)",
@@ -256,10 +300,19 @@ async def resolve_turn_model(
     router = CostAwareRouter(
         primary_model=primary,
         fallback_model=settings.cost_router_fallback_model,
+        limit_resolver=limit_resolver,
     )
     selection = await router.get_model_for_user(
         identity, requested_model=requested_model
     )
+    if allowed and selection.model not in allowed:
+        selection = replace(
+            selection,
+            model=allowed[0],
+            fallback=allowed[0],
+            primary=allowed[0],
+            degraded=True,
+        )
     if selection.degraded:
         logger.warning(
             "cost budget degrade (identity=%s ratio=%.2f%% model=%s->%s%s)",

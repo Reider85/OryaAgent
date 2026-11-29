@@ -19,7 +19,11 @@ CREATE TABLE IF NOT EXISTS sessions (
     working_dir      TEXT,
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     last_activity_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    metadata         JSONB NOT NULL DEFAULT '{}'::jsonb
+    metadata         JSONB NOT NULL DEFAULT '{}'::jsonb,
+    tenant_id        UUID NOT NULL DEFAULT COALESCE(
+        NULLIF(current_setting('app.current_tenant', true), '')::uuid,
+        '00000000-0000-0000-0000-000000000001'::uuid
+    )
 );
 
 -- Messages: typed, query-friendly log of every model-visible message (M-14).
@@ -33,6 +37,10 @@ CREATE TABLE IF NOT EXISTS messages (
     tool_calls   JSONB,
     tool_call_id TEXT,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    tenant_id    UUID NOT NULL DEFAULT COALESCE(
+        NULLIF(current_setting('app.current_tenant', true), '')::uuid,
+        '00000000-0000-0000-0000-000000000001'::uuid
+    ),
     UNIQUE (session_id, seq)
 );
 
@@ -49,7 +57,11 @@ CREATE TABLE IF NOT EXISTS tool_calls (
                 CHECK (outcome IN ('success', 'error', 'denied', 'aborted', 'timeout')),
     approved_by TEXT,
     duration_ms INTEGER,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    tenant_id   UUID NOT NULL DEFAULT COALESCE(
+        NULLIF(current_setting('app.current_tenant', true), '')::uuid,
+        '00000000-0000-0000-0000-000000000001'::uuid
+    )
 );
 
 -- Memory audit log: every L0 memory operation (append/read/compact), M-22/M-25/M-27.
@@ -61,7 +73,11 @@ CREATE TABLE IF NOT EXISTS memory_audit_log (
     file            TEXT NOT NULL,
     content_preview TEXT,
     reason          TEXT,
-    session_id      TEXT
+    session_id      TEXT,
+    tenant_id       UUID NOT NULL DEFAULT COALESCE(
+        NULLIF(current_setting('app.current_tenant', true), '')::uuid,
+        '00000000-0000-0000-0000-000000000001'::uuid
+    )
 );
 
 CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages (session_id);
@@ -80,6 +96,10 @@ CREATE TABLE IF NOT EXISTS session_branches (
     status             TEXT NOT NULL DEFAULT 'active'
                      CHECK (status IN ('active', 'merged', 'closed', 'archived')),
     metadata           JSONB NOT NULL DEFAULT '{}'::jsonb,
+    tenant_id          UUID NOT NULL DEFAULT COALESCE(
+        NULLIF(current_setting('app.current_tenant', true), '')::uuid,
+        '00000000-0000-0000-0000-000000000001'::uuid
+    ),
     INDEX idx_session_branches_parent_session_id (parent_session_id),
     INDEX idx_session_branches_status (status),
     INDEX idx_session_branches_created_at (created_at)
@@ -96,6 +116,10 @@ CREATE TABLE IF NOT EXISTS branch_turns (
     created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
     metadata          JSONB NOT NULL DEFAULT '{}'::jsonb,
     UNIQUE (branch_id, turn_number),
+    tenant_id         UUID NOT NULL DEFAULT COALESCE(
+        NULLIF(current_setting('app.current_tenant', true), '')::uuid,
+        '00000000-0000-0000-0000-000000000001'::uuid
+    ),
     INDEX idx_branch_turns_branch_id (branch_id),
     INDEX idx_branch_turns_turn_number (branch_id, turn_number)
 );
@@ -110,6 +134,10 @@ CREATE TABLE IF NOT EXISTS merge_history (
     merged_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
     merged_turns_count INTEGER NOT NULL DEFAULT 0,
     metadata          JSONB NOT NULL DEFAULT '{}'::jsonb,
+    tenant_id         UUID NOT NULL DEFAULT COALESCE(
+        NULLIF(current_setting('app.current_tenant', true), '')::uuid,
+        '00000000-0000-0000-0000-000000000001'::uuid
+    ),
     INDEX idx_merge_history_target_session_id (target_session_id),
     INDEX idx_merge_history_source_session_id (source_session_id),
     INDEX idx_merge_history_merged_at (merged_at)
@@ -119,3 +147,52 @@ CREATE TABLE IF NOT EXISTS merge_history (
 CREATE INDEX IF NOT EXISTS idx_session_branches_parent_turn_id ON session_branches (parent_turn_id);
 CREATE INDEX IF NOT EXISTS idx_branch_turns_original_turn_id ON branch_turns (original_turn_id);
 CREATE INDEX IF NOT EXISTS idx_merge_history_merge_strategy ON merge_history (merge_strategy);
+
+-- P-06: tenant isolation. FORCE is required because the app connects as the
+-- table owner, which otherwise bypasses RLS. An unset/empty GUC matches no
+-- row (fail-closed); INSERTs take the current tenant from the column default.
+CREATE INDEX IF NOT EXISTS idx_sessions_tenant_id ON sessions (tenant_id);
+CREATE INDEX IF NOT EXISTS idx_messages_tenant_id ON messages (tenant_id);
+CREATE INDEX IF NOT EXISTS idx_tool_calls_tenant_id ON tool_calls (tenant_id);
+
+ALTER TABLE sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sessions FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_isolation_sessions ON sessions
+    USING (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid)
+    WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid);
+
+ALTER TABLE messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE messages FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_isolation_messages ON messages
+    USING (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid)
+    WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid);
+
+ALTER TABLE tool_calls ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tool_calls FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_isolation_tool_calls ON tool_calls
+    USING (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid)
+    WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid);
+
+ALTER TABLE memory_audit_log ENABLE ROW LEVEL SECURITY;
+ALTER TABLE memory_audit_log FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_isolation_memory_audit_log ON memory_audit_log
+    USING (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid)
+    WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid);
+
+ALTER TABLE session_branches ENABLE ROW LEVEL SECURITY;
+ALTER TABLE session_branches FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_isolation_session_branches ON session_branches
+    USING (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid)
+    WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid);
+
+ALTER TABLE branch_turns ENABLE ROW LEVEL SECURITY;
+ALTER TABLE branch_turns FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_isolation_branch_turns ON branch_turns
+    USING (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid)
+    WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid);
+
+ALTER TABLE merge_history ENABLE ROW LEVEL SECURITY;
+ALTER TABLE merge_history FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_isolation_merge_history ON merge_history
+    USING (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid)
+    WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid);

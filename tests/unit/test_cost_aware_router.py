@@ -31,6 +31,8 @@ _MANAGED_ENV_VARS = frozenset(
         "COST_ROUTER_FALLBACK_MODEL",
         "COST_BUDGET_DEFAULT_USD",
         "COST_BACKEND",
+        "RLS_ENABLED",
+        "TENANT_POLICIES",
     }
 )
 

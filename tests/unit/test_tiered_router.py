@@ -45,6 +45,8 @@ _MANAGED_ENV_VARS = frozenset(
         "TIERED_ROUTER_SMALL_MODEL",
         "TIERED_ROUTER_LARGE_MODEL",
         "TIERED_ROUTER_TOURNAMENT_MODEL",
+        "RLS_ENABLED",
+        "TENANT_POLICIES",
     }
 )
 
