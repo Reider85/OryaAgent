@@ -196,6 +196,12 @@ DEFAULT_ALLOW_RULES = (
         action="allow",
         description="incremental project indexing (P-02)",
     ),
+    Rule(
+        tool="code_chunker",
+        pattern=r".*",
+        action="allow",
+        description="read-only AST-aware code chunking (P-03)",
+    ),
 )
 
 

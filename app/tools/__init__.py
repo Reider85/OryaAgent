@@ -9,6 +9,7 @@ list - never hardcode tools elsewhere (PROMPT_MVP 9).
 from __future__ import annotations
 
 from app.tools.bash import bash
+from app.tools.code_chunker import code_chunker
 from app.tools.edit import edit
 from app.tools.glob import glob
 from app.tools.grep import grep
@@ -20,6 +21,7 @@ from app.tools.write import write
 
 __all__ = [
     "bash",
+    "code_chunker",
     "edit",
     "glob",
     "grep",

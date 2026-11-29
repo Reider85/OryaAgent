@@ -29,6 +29,7 @@ from __future__ import annotations
 from langchain_core.tools import BaseTool
 
 from app.tools.bash import bash
+from app.tools.code_chunker import code_chunker
 from app.tools.edit import edit
 from app.tools.glob import glob
 from app.tools.grep import grep
@@ -77,6 +78,7 @@ def get_tools(session_id: str | None = None) -> list[BaseTool]:
         ukb_lookup,
         retrieval_orchestrate,
         oriahs_health,
+        code_chunker,
     ]
 
     # Apply CapabilityRegistry filtering if session_id is provided

@@ -144,6 +144,19 @@ def test_oriahs_index_p02_defaults_and_aliases(monkeypatch: pytest.MonkeyPatch):
     assert s.oriahs_index_cache_ttl_s == 120
 
 
+def test_code_chunker_p03_defaults_and_aliases(monkeypatch: pytest.MonkeyPatch):
+    s = get_settings()
+    assert s.code_chunker_enabled is True
+    assert s.code_chunker_cache_ttl_s == 3600
+
+    monkeypatch.setenv("ORYA_CODE_CHUNKER_ENABLED", "false")
+    monkeypatch.setenv("ORYA_CODE_CHUNKER_CACHE_TTL_S", "120")
+    clear_settings_cache()
+    s = get_settings()
+    assert s.code_chunker_enabled is False
+    assert s.code_chunker_cache_ttl_s == 120
+
+
 def test_get_settings_is_singleton():
     assert get_settings() is get_settings()
 

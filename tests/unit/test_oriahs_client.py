@@ -168,7 +168,11 @@ async def test_search_accepts_legacy_results_shape():
     assert results[0]["type"] == "function"
 
 
-async def test_index_file_sends_required_fields(tmp_path: Path):
+async def test_index_file_sends_required_fields(
+    isolated_config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("ORYA_CODE_CHUNKER_ENABLED", "false")
+    clear_settings_cache()
     path = tmp_path / "sample.py"
     path.write_text("print('ok')\n", encoding="utf-8")
     captured: dict = {}
@@ -194,7 +198,11 @@ async def test_index_file_sends_required_fields(tmp_path: Path):
     assert result["doc_id"] == "d1"
 
 
-async def test_index_file_uses_git_blob_sha_and_updates_on_edit(tmp_path: Path):
+async def test_index_file_uses_git_blob_sha_and_updates_on_edit(
+    isolated_config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("ORYA_CODE_CHUNKER_ENABLED", "false")
+    clear_settings_cache()
     path = tmp_path / "sample.py"
     path.write_text("x = 1\n", encoding="utf-8")
     refs: list[str] = []
@@ -223,8 +231,10 @@ async def test_index_file_uses_git_blob_sha_and_updates_on_edit(tmp_path: Path):
 
 
 async def test_index_file_falls_back_to_content_digest(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    isolated_config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
+    monkeypatch.setenv("ORYA_CODE_CHUNKER_ENABLED", "false")
+    clear_settings_cache()
     path = tmp_path / "sample.py"
     path.write_text("x = 1\n", encoding="utf-8")
     captured: dict = {}
@@ -243,6 +253,57 @@ async def test_index_file_falls_back_to_content_digest(
 
     digest = hashlib.sha256(b"x = 1\n").hexdigest()[:16]
     assert captured["body"]["external_ref"] == f"{path}:{digest}"
+
+
+async def test_index_file_posts_one_document_per_chunk(isolated_config, tmp_path: Path):
+    path = tmp_path / "service.py"
+    path.write_text(
+        "class Foo:\n    def bar(self):\n        return 1\n", encoding="utf-8"
+    )
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(
+            201, json={"status": "success", "doc_id": f"d{len(bodies)}"}
+        )
+
+    http, client = _client(handler)
+    async with http:
+        result = await client.index_file(path)
+
+    assert result["chunks"] == 2
+    assert len(bodies) == 2
+    assert bodies[0]["external_ref"] == f"{path}::Foo"
+    assert bodies[1]["external_ref"] == f"{path}::Foo::bar"
+    assert bodies[0]["title"] == "service.py::Foo"
+    assert bodies[0]["attributes"]["symbol_type"] == "class"
+    assert bodies[0]["attributes"]["start_line"] == 1
+    assert bodies[1]["attributes"]["symbol_type"] == "function"
+    assert result["doc_ids"] == ["d1", "d2"]
+
+
+async def test_index_file_keeps_single_document_when_chunker_disabled(
+    isolated_config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("ORYA_CODE_CHUNKER_ENABLED", "false")
+    clear_settings_cache()
+    path = tmp_path / "service.py"
+    path.write_text("class Foo:\n    pass\n", encoding="utf-8")
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(201, json={"status": "success"})
+
+    http, client = _client(handler)
+    async with http:
+        result = await client.index_file(path)
+
+    assert len(bodies) == 1
+    assert bodies[0]["external_ref"].startswith(f"{path}:")
+    assert "::" not in bodies[0]["external_ref"]
+    assert result["chunks"] == 0
 
 
 async def test_post_retries_transient_5xx():

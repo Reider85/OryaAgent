@@ -387,6 +387,7 @@ def test_get_tools_returns_read_write_edit_bash_grep_glob():
         "oriahs_health",
         "oriahs_search",
         "oriahs_index",
+        "code_chunker",
     ]
 
 
@@ -415,6 +416,7 @@ def test_build_graph_binds_tools_when_supported():
         "oriahs_health",
         "oriahs_search",
         "oriahs_index",
+        "code_chunker",
     ]
 
 

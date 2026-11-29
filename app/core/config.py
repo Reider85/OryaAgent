@@ -743,6 +743,16 @@ class Settings(BaseSettings):
             "ORYA_ORIAHS_INDEX_CACHE_TTL_S", "ORIAHS_INDEX_CACHE_TTL"
         ),
     )
+    # PROD: code chunker knobs (P-03) — AST-aware chunks for OriaHS indexing.
+    code_chunker_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("ORYA_CODE_CHUNKER_ENABLED"),
+    )
+    code_chunker_cache_ttl_s: int = Field(
+        default=3600,
+        ge=0,
+        validation_alias=AliasChoices("ORYA_CODE_CHUNKER_CACHE_TTL_S"),
+    )
     # PROD: oriahs-mcp facade client (P-00) — env names are the historical ones.
     mcp_server_url: str = Field(
         default="http://localhost:8765",

@@ -1044,8 +1044,18 @@ anthropic SDK gets its vendored `httpx2` fork), stamps `tcp.pool_hit` /
 | `ORYA_ORIAHS_INDEX_DEBOUNCE_S` | Debounce for automatic reindexing after `write`/`edit` (default 5 s; 0 disables the wait) |
 | `ORYA_ORIAHS_INDEX_CACHE_TTL_S` / `ORIAHS_INDEX_CACHE_TTL` | Index result cache TTL in seconds (3600) |
 
-Indexed documents use `external_ref = <path>:<git blob sha>` (falling back to a
-content digest when git is unavailable). Post-write reindexing is debounced per
+### Code chunker (P-03)
+
+| Var | Effect |
+| --- | --- |
+| `ORYA_CODE_CHUNKER_ENABLED` | AST-aware chunking kill-switch (default true; disabled keeps one document per file) |
+| `ORYA_CODE_CHUNKER_CACHE_TTL_S` | Chunk tool result cache TTL in seconds (3600) |
+
+Python, JS/TS, Go and Rust files are split into function/class/top-level-statement
+chunks. Each chunk is indexed as a separate OriaHS document with
+`external_ref = <path>::<symbol_name>` and `symbol_name`, `symbol_type`,
+`start_line`, `end_line` attributes; other files keep the P-02
+`<path>:<git blob sha>` reference. Post-write reindexing is debounced per
 file and never fails a write.
 
 The sibling `C:\projects\OriaHS` is a **REST-only** service: readiness is

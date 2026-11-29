@@ -42,7 +42,8 @@ lsp_module = importlib.import_module("app.tools.lsp")
 
 # Canonical registry (AGENTS.md architectural invariant #3): the six MVP
 # tools keep their order; P-00 appends ``oriahs_health``, P-01 appends
-# ``oriahs_search`` and P-02 appends ``oriahs_index`` at the end.
+# ``oriahs_search``, P-02 appends ``oriahs_index`` and P-03 appends
+# ``code_chunker`` at the end.
 EXPECTED_NAMES = [
     "read",
     "write",
@@ -53,6 +54,7 @@ EXPECTED_NAMES = [
     "oriahs_health",
     "oriahs_search",
     "oriahs_index",
+    "code_chunker",
 ]
 
 EXPECTED_REQUIRED_ARGS = {
@@ -65,6 +67,7 @@ EXPECTED_REQUIRED_ARGS = {
     "oriahs_health": set(),
     "oriahs_search": {"query"},
     "oriahs_index": {"path"},
+    "code_chunker": {"path"},
 }
 
 

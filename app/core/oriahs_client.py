@@ -265,41 +265,94 @@ class OriaHSClient:
         content: str,
         tenant_id: str,
         external_ref: str | None = None,
+        attributes: dict[str, Any] | None = None,
+        title: str | None = None,
+        language: str | None = None,
     ) -> dict[str, Any]:
-        """Build the required ``IndexRequest`` for one file (P-02)."""
+        """Build the required ``IndexRequest`` for one file or chunk (P-03)."""
         digest = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
+        payload_attributes: dict[str, Any] = {
+            "path": str(path),
+            "source": "oriahs_index",
+        }
+        if attributes:
+            payload_attributes.update(attributes)
         return {
             "tenant_id": tenant_id,
             "external_ref": external_ref or f"{path}:{digest}",
-            "title": path.name,
+            "title": title or path.name,
             "content": content,
-            "language": path.suffix.lstrip(".") or None,
-            "attributes": {"path": str(path), "source": "oriahs_index"},
+            "language": language or path.suffix.lstrip(".") or None,
+            "attributes": payload_attributes,
         }
 
     async def index_file(self, file_path: str | Path) -> dict[str, Any]:
-        """Index a single file through ``POST /index``."""
+        """Index a single file — AST-aware chunks for code (P-03)."""
         path = Path(file_path).resolve()
         if not path.is_file():
             raise ValueError(f"File does not exist: {file_path}")
         content = await asyncio.to_thread(
             path.read_text, encoding="utf-8", errors="replace"
         )
-        blob_sha = await asyncio.to_thread(_git_blob_sha, path)
-        payload = self._build_index_payload(
-            path,
-            content,
-            self.tenant_id,
-            external_ref=f"{path}:{blob_sha}" if blob_sha else None,
-        )
-        body = await self._post("/index", payload)
+        settings = get_settings()
+        chunks: list[Any] = []
+        if settings.code_chunker_enabled:
+            from app.tools.code_chunker import chunk_code
+
+            chunks = await asyncio.to_thread(chunk_code, content, path=str(path))
+        if not chunks:
+            blob_sha = await asyncio.to_thread(_git_blob_sha, path)
+            payload = self._build_index_payload(
+                path,
+                content,
+                self.tenant_id,
+                external_ref=f"{path}:{blob_sha}" if blob_sha else None,
+            )
+            body = await self._post("/index", payload)
+            return {
+                "path": str(path),
+                "status": body.get("status", "success"),
+                "message": "File indexed successfully",
+                "doc_id": body.get("doc_id"),
+                "wait_for_index_token": body.get("wait_for_index_token"),
+                "indexed_at": body.get("indexed_at"),
+                "chunks": 0,
+            }
+
+        doc_ids: list[Any] = []
+        wait_token: Any = None
+        indexed_at: Any = None
+        for chunk in chunks:
+            payload = self._build_index_payload(
+                path,
+                chunk.content,
+                self.tenant_id,
+                external_ref=chunk.external_ref,
+                title=f"{path.name}::{chunk.symbol_name}",
+                language=chunk.language,
+                attributes={
+                    "source": "oriahs_chunk",
+                    "symbol_name": chunk.symbol_name,
+                    "symbol_type": chunk.symbol_type,
+                    "type": chunk.symbol_type,
+                    "start_line": chunk.start_line,
+                    "end_line": chunk.end_line,
+                    "line": chunk.start_line,
+                },
+            )
+            body = await self._post("/index", payload)
+            doc_ids.append(body.get("doc_id"))
+            wait_token = body.get("wait_for_index_token") or wait_token
+            indexed_at = body.get("indexed_at") or indexed_at
         return {
             "path": str(path),
-            "status": body.get("status", "success"),
-            "message": "File indexed successfully",
-            "doc_id": body.get("doc_id"),
-            "wait_for_index_token": body.get("wait_for_index_token"),
-            "indexed_at": body.get("indexed_at"),
+            "status": "success",
+            "message": f"{len(chunks)} code chunks indexed successfully",
+            "doc_id": doc_ids[0] if doc_ids else None,
+            "doc_ids": doc_ids,
+            "chunks": len(chunks),
+            "wait_for_index_token": wait_token,
+            "indexed_at": indexed_at,
         }
 
     async def index_directory(
