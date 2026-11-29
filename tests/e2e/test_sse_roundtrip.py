@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -214,6 +215,50 @@ def test_sse_turn_streams_tokens_and_tool_steps(client, scripted_api) -> None:
     assert done["tool_steps"][0]["from_cache"] is False
     assert done["degraded"] is True  # in-memory checkpointer fallback
     assert done["pending_interrupt"] is None
+
+
+def test_sse_turn_streams_reindex_progress(
+    client, scripted_api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P-05: the real tool's custom events reach the SSE client."""
+    import importlib
+
+    from app.tools.reindex_codebase import reindex_codebase
+
+    module = importlib.import_module("app.tools.reindex_codebase")
+    monkeypatch.setattr(
+        module,
+        "_collect_files",
+        lambda root, depth, full: ([Path("a.py")], [], "deadbeef"),
+    )
+    monkeypatch.setattr(
+        module, "_index_file", AsyncMock(return_value=[{"status": "success"}])
+    )
+    mcp_client = AsyncMock()
+    mcp_client.health_check = AsyncMock(return_value=True)
+    monkeypatch.setattr(module, "get_mcp_client", lambda: mcp_client)
+    monkeypatch.setattr(module, "load_state", AsyncMock(return_value=None))
+    monkeypatch.setattr(module, "save_state", AsyncMock())
+    monkeypatch.setattr(module, "clear_state", AsyncMock())
+
+    scripted_api([reindex_codebase], _ScriptedModel(tool_name="reindex_codebase"))
+
+    response = client.post(
+        "/sessions/sse-progress/messages",
+        params={"stream": "true"},
+        json={"content": "reindex the repo"},
+    )
+
+    assert response.status_code == 200
+    frames = _sse_frames(response.text)
+    kinds = [kind for kind, _ in frames]
+    assert kinds.index("tool_start") < kinds.index("tool_progress")
+    assert kinds.index("tool_progress") < kinds.index("tool_end")
+    progress = [data for kind, data in frames if kind == "tool_progress"]
+    assert progress[0]["tool"] == "reindex_codebase"
+    assert progress[0]["message"] == "Found 1 files to index"
+    assert progress[-1]["partial"] is False
+    assert frames[-1][1]["tool_steps"][0]["tool"] == "reindex_codebase"
 
 
 def test_sse_turn_interrupts_then_resumes(client, scripted_api) -> None:

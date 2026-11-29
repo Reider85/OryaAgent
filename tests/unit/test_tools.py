@@ -390,6 +390,7 @@ def test_get_tools_returns_read_write_edit_bash_grep_glob():
         "code_chunker",
         "oriahs_wait_index",
         "oriahs_delete",
+        "reindex_codebase",
     ]
 
 
@@ -421,6 +422,7 @@ def test_build_graph_binds_tools_when_supported():
         "code_chunker",
         "oriahs_wait_index",
         "oriahs_delete",
+        "reindex_codebase",
     ]
 
 

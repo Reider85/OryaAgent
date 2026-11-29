@@ -8,8 +8,9 @@ ARCHITECT5 §6.7) — it never assembles or drives a graph itself:
 ``on_chat_start`` creates the session through ``POST /sessions`` and
 keeps the ``thread_id`` in ``cl.user_session``; ``on_message`` posts the
 turn and renders the SSE frames (``token`` / ``tool_start`` /
-``tool_end`` / ``interrupt`` / ``budget`` / ``done``) into ``cl.Message``
-tokens and ``cl.Step`` tool cards. Moving the graph into the server
+``tool_progress`` (P-05) / ``tool_end`` / ``interrupt`` / ``budget`` /
+``done``) into ``cl.Message`` tokens and ``cl.Step`` tool cards.
+Moving the graph into the server
 removes the streaming duplication between Chainlit and the future
 Next.js client — the reason M-24 exists.
 
@@ -224,6 +225,27 @@ async def _end_step(steps: dict[str, cl.Step], data: dict[str, Any]) -> None:
     await step.update()
 
 
+async def _progress_step(steps: dict[str, cl.Step], data: dict[str, Any]) -> None:
+    """Render a P-05 ``tool_progress`` frame as an incremental step bar."""
+    run_id = str(data.get("run_id") or "")
+    step = steps.get(run_id) if run_id else None
+    tool = str(data.get("tool") or "tool")
+    if step is None:
+        step = next((s for s in steps.values() if s.name == tool), None)
+    if step is None:
+        step = await _start_step({"tool": tool, "args": None})
+        steps[f"progress:{tool}"] = step
+
+    progress = data.get("progress")
+    ratio = float(progress) if isinstance(progress, (int, float)) else 0.0
+    filled = max(0, min(10, round(ratio * 10)))
+    bar = f"[{'#' * filled}{'.' * (10 - filled)}] {ratio:.0%}"
+    message = str(data.get("message") or "")
+    marker = "final" if data.get("partial") is False else "partial"
+    step.output = f"{bar} {message} ({marker})"
+    await step.update()
+
+
 async def _close_steps(steps: dict[str, cl.Step]) -> None:
     """Terminate tool steps left open when a run ends or fails."""
     while steps:
@@ -276,6 +298,8 @@ async def _render_events(
             steps[str(data.get("run_id"))] = await _start_step(data)
         elif kind == "tool_end":
             await _end_step(steps, data)
+        elif kind == "tool_progress" and isinstance(data, dict):
+            await _progress_step(steps, data)
         elif kind == "interrupt" and isinstance(data, dict):
             pending = _pending_from(data)
         elif kind == "budget" and isinstance(data, dict):

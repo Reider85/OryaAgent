@@ -784,6 +784,32 @@ class Settings(BaseSettings):
         ge=0,
         validation_alias=AliasChoices("ORYA_ORIAHS_DOCID_CACHE_TTL_S"),
     )
+    # PROD: git-aware full reindex knobs (P-05) — same single-source-of-truth
+    # pattern as P-01..P-04. Batch size drives both asyncio.gather windows and
+    # the granularity of progress checkpoints.
+    reindex_codebase_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("ORYA_REINDEX_CODEBASE_ENABLED"),
+    )
+    reindex_batch_size: int = Field(
+        default=10,
+        ge=1,
+        validation_alias=AliasChoices("ORYA_REINDEX_BATCH_SIZE"),
+    )
+    reindex_history_depth: int = Field(
+        default=1,
+        ge=1,
+        validation_alias=AliasChoices("ORYA_REINDEX_HISTORY_DEPTH"),
+    )
+    reindex_resume_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("ORYA_REINDEX_RESUME_ENABLED"),
+    )
+    reindex_state_cache_ttl_s: int = Field(
+        default=86400,
+        ge=0,
+        validation_alias=AliasChoices("ORYA_REINDEX_STATE_CACHE_TTL_S"),
+    )
     # PROD: oriahs-mcp facade client (P-00) — env names are the historical ones.
     mcp_server_url: str = Field(
         default="http://localhost:8765",

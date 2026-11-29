@@ -208,6 +208,12 @@ DEFAULT_ALLOW_RULES = (
         action="allow",
         description="read-only indexing status poll (P-04)",
     ),
+    Rule(
+        tool="reindex_codebase",
+        pattern=r".*",
+        action="allow",
+        description="git-aware codebase reindex (P-05)",
+    ),
 )
 
 

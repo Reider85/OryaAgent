@@ -287,6 +287,59 @@ async def test_render_events_streams_tokens_and_manages_steps(
     assert error == ""
 
 
+async def test_tool_progress_renders_incremental_step_bar(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    step = _FakeStep(name="reindex_codebase")
+    rendered: list[str] = []
+
+    async def track_update() -> None:
+        rendered.append(str(step.output))
+        step.updated += 1
+
+    step.update = track_update
+
+    async def fake_start(data: dict[str, Any]) -> _FakeStep:
+        return step
+
+    monkeypatch.setattr(ui, "_start_step", fake_start)
+    text = _sse(
+        (
+            "tool_start",
+            {"run_id": "r1", "tool": "reindex_codebase", "args": {}},
+        ),
+        (
+            "tool_progress",
+            {
+                "tool": "reindex_codebase",
+                "message": "Indexed 5/10 files",
+                "progress": 0.5,
+                "partial": True,
+            },
+        ),
+        (
+            "tool_progress",
+            {
+                "tool": "reindex_codebase",
+                "message": "Done. Indexed 10/10 files",
+                "progress": 1.0,
+                "partial": False,
+            },
+        ),
+        ("done", {"status": "ok", "reply": "ok"}),
+    )
+    steps: dict[str, Any] = {"r1": step}
+
+    done, _, error = await ui._render_events(_FakeReply(), steps, _lines(text))
+
+    assert done["status"] == "ok"
+    assert error == ""
+    assert rendered == [
+        "[#####.....] 50% Indexed 5/10 files (partial)",
+        "[##########] 100% Done. Indexed 10/10 files (final)",
+    ]
+
+
 async def test_render_events_falls_back_to_done_reply() -> None:
     text = _sse(("done", {"status": "ok", "reply": "no tokens"}))
     reply = _FakeReply()

@@ -76,13 +76,15 @@ if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 #: Normalized stream event emitted by :func:`stream_graph_events`.
-StreamEvent = tuple[Literal["token", "tool_start", "tool_end"], dict[str, Any]]
+StreamEvent = tuple[
+    Literal["token", "tool_start", "tool_end", "tool_progress"], dict[str, Any]
+]
 
 #: One full turn as a stream (M-24): the normalized events followed by a
 #: terminal ``done`` event carrying the aggregated :class:`TurnResult`
 #: payload (``status`` / ``reply`` / ``tool_steps`` / ``pending``).
 TurnStreamEvent = tuple[
-    Literal["token", "tool_start", "tool_end", "done"], dict[str, Any]
+    Literal["token", "tool_start", "tool_end", "tool_progress", "done"], dict[str, Any]
 ]
 
 #: Cap for tool input/output text rendered inside a step card.
@@ -143,7 +145,9 @@ async def _stream_normalized(
     Since M-28 a failed tool emits ``on_tool_error`` (langgraph never
     produces ``on_tool_end`` for it) — that is normalized to a ``tool_end``
     too, so the step card closes with the error text instead of hanging.
-    Internal chain events are ignored. An interrupted run simply ends
+    Since P-05 long tools emit LangChain ``on_custom_event`` events which are
+    normalized to ``tool_progress`` frames. Internal chain events are ignored.
+    An interrupted run simply ends
     the iteration; the caller probes the checkpoint state afterwards
     (``state.next != ()``).
 
@@ -196,6 +200,17 @@ async def _stream_normalized(
                     "from_cache": False,
                 },
             )
+        elif kind == "on_custom_event" and event.get("name") == "tool_progress":
+            if isinstance(data, dict) and data.get("kind") == "tool_progress":
+                yield (
+                    "tool_progress",
+                    {
+                        "tool": data.get("tool"),
+                        "message": str(data.get("message") or ""),
+                        "progress": data.get("progress", 0.0),
+                        "partial": bool(data.get("partial", True)),
+                    },
+                )
 
 
 def _stamp_turn(message: Any) -> Any:
@@ -447,7 +462,9 @@ async def _aggregate_turn(
     Accumulates token text into ``reply`` and tool calls into
     ``tool_steps`` (``{run_id, tool, args, output, from_cache}``) on the
     way, so the JSON (M-20) and SSE (M-24) paths share a single
-    aggregation. The checkpoint state then decides the status: a pending
+    aggregation; P-05 ``tool_progress`` frames are forwarded but never
+    counted as tool calls. The checkpoint state then decides the status: a
+    pending
     permission interrupt yields ``interrupted`` plus the extracted
     payload (answered via ``/sessions/{id}/resume``); otherwise ``ok``,
     falling back to the latest checkpointed assistant text when the
@@ -470,6 +487,8 @@ async def _aggregate_turn(
             }
             tool_steps.append(step)
             steps_by_run[data["run_id"]] = step
+        elif kind == "tool_progress":
+            pass
         else:  # tool_end
             step = steps_by_run.get(str(data.get("run_id")))
             if step is None:
@@ -521,6 +540,7 @@ async def _aggregate_turn(
             "status": "ok",
             "reply": reply,
             "tool_steps": tool_steps,
+            "pending": None,
         },
     )
 

@@ -1082,6 +1082,23 @@ timeout) and `oriahs_delete` removes one document; the bash post-hook removes
 cached documents only for successful `rm` commands with literal paths. Both
 degrade to plain text — never a UI error (PROD priority postulate).
 
+### Git-aware reindex (P-05)
+
+| Var | Effect |
+| --- | --- |
+| `ORYA_REINDEX_CODEBASE_ENABLED` | Tool kill-switch (default true; disabled degrades to the grep hint) |
+| `ORYA_REINDEX_BATCH_SIZE` | Parallel indexing window / progress checkpoint granularity (default 10) |
+| `ORYA_REINDEX_HISTORY_DEPTH` | Default `HEAD~N..HEAD` commit range (default 1) |
+| `ORYA_REINDEX_RESUME_ENABLED` | Resume an interrupted run from cached checkpoints (default true) |
+| `ORYA_REINDEX_STATE_CACHE_TTL_S` | Checkpoint TTL in seconds (default 86400) |
+
+`reindex_codebase` indexes files changed in the configured commit range plus
+unstaged and untracked (non-ignored) files, deletes cached documents for files
+removed by git, and can index every tracked file with `full=true`. Files are
+indexed in parallel batches through the `oriahs-mcp` facade; progress is
+streamed as `tool_progress` SSE frames and rendered as a step-bar in Chainlit.
+Interrupted runs resume from a cached `files_done` checkpoint.
+
 ### Context & UI
 
 | Var | Effect |

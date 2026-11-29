@@ -19,6 +19,7 @@ from app.tools.oriahs_index import oriahs_index
 from app.tools.oriahs_search import oriahs_search
 from app.tools.oriahs_wait_index import oriahs_wait_index
 from app.tools.read import read
+from app.tools.reindex_codebase import reindex_codebase
 from app.tools.write import write
 
 __all__ = [
@@ -33,5 +34,6 @@ __all__ = [
     "oriahs_search",
     "oriahs_wait_index",
     "read",
+    "reindex_codebase",
     "write",
 ]

@@ -48,6 +48,7 @@ from app.tools.oriahs_index import oriahs_index
 from app.tools.oriahs_search import oriahs_search
 from app.tools.oriahs_wait_index import oriahs_wait_index
 from app.tools.read import read
+from app.tools.reindex_codebase import reindex_codebase
 from app.tools.retrieval_orchestrate import retrieval_orchestrate
 from app.tools.ukb import ukb_lookup
 from app.tools.write import write
@@ -83,6 +84,7 @@ def get_tools(session_id: str | None = None) -> list[BaseTool]:
         code_chunker,
         oriahs_wait_index,
         oriahs_delete,
+        reindex_codebase,
     ]
 
     # Apply CapabilityRegistry filtering if session_id is provided

@@ -135,6 +135,50 @@ async def test_stream_graph_events_maps_token_and_tool_events() -> None:
     assert payload["messages"][0].content == "hi"
 
 
+async def test_custom_reindex_progress_becomes_tool_progress_event() -> None:
+    """P-05: custom stream events are forwarded as progress frames."""
+    graph = _FakeEventGraph(
+        [
+            _ev("on_tool_start", tool="reindex_codebase", data={"input": {}}),
+            _ev(
+                "on_custom_event",
+                tool="tool_progress",
+                data={
+                    "kind": "tool_progress",
+                    "tool": "reindex_codebase",
+                    "message": "Indexed 10/20 files",
+                    "progress": 0.5,
+                    "partial": True,
+                },
+            ),
+            _ev(
+                "on_custom_event",
+                tool="other",
+                data={"kind": "other", "message": "ignore me"},
+            ),
+            _ev(
+                "on_tool_end",
+                tool="reindex_codebase",
+                data={"output": ToolMessage(content="done", tool_call_id="t1")},
+            ),
+        ]
+    )
+
+    events = [event async for event in agent.stream_graph_events(graph, "hi", {})]
+
+    assert [kind for kind, _ in events] == [
+        "tool_start",
+        "tool_progress",
+        "tool_end",
+    ]
+    assert events[1][1] == {
+        "tool": "reindex_codebase",
+        "message": "Indexed 10/20 files",
+        "progress": 0.5,
+        "partial": True,
+    }
+
+
 async def test_stream_graph_events_marks_cache_hits() -> None:
     """M-21 follow-up (M-24): ``from_cache`` reaches the ``tool_end`` event."""
     cached = ToolMessage(
@@ -365,6 +409,41 @@ async def test_stream_turn_forwards_events_and_ends_with_done() -> None:
     assert done["pending"] is None
     assert done["tool_steps"][0]["tool"] == "read"
     assert done["tool_steps"][0]["from_cache"] is False
+
+
+async def test_stream_turn_forwards_progress_without_creating_a_tool_step() -> None:
+    """P-05: progress frames pass through but are not aggregated as tools."""
+    events_with_progress = [
+        _ev("on_tool_start", tool="reindex_codebase", data={"input": {}}),
+        _ev(
+            "on_custom_event",
+            tool="tool_progress",
+            data={
+                "kind": "tool_progress",
+                "tool": "reindex_codebase",
+                "message": "Indexed 1/2 files",
+                "progress": 0.5,
+                "partial": True,
+            },
+        ),
+        _ev(
+            "on_tool_end",
+            tool="reindex_codebase",
+            data={"output": "done"},
+        ),
+    ]
+    graph = _FakeStateGraph(state=_FakeState(next=()), events=events_with_progress)
+
+    events = [event async for event in agent.stream_turn(graph, "go", {})]
+
+    assert [kind for kind, _ in events] == [
+        "tool_start",
+        "tool_progress",
+        "tool_end",
+        "done",
+    ]
+    assert len(events[-1][1]["tool_steps"]) == 1
+    assert events[-1][1]["tool_steps"][0]["output"] == "done"
 
 
 async def test_stream_turn_reports_interrupt_with_pending() -> None:

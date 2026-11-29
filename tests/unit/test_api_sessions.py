@@ -650,6 +650,51 @@ def test_post_message_stream_returns_event_frames(
     assert "user" in roles and "assistant" in roles
 
 
+def test_post_message_stream_forwards_reindex_progress(
+    client: TestClient, fake_pool: FakePool, fake_graph
+) -> None:
+    """P-05: progress frames reach the SSE client between tool_start/end."""
+    fake_graph.events = [
+        _ev("on_tool_start", tool="reindex_codebase", data={"input": {}}),
+        _ev(
+            "on_custom_event",
+            tool="tool_progress",
+            data={
+                "kind": "tool_progress",
+                "tool": "reindex_codebase",
+                "message": "Indexed 1/2 files",
+                "progress": 0.5,
+                "partial": True,
+            },
+        ),
+        _ev(
+            "on_tool_end",
+            tool="reindex_codebase",
+            data={"output": "Reindex complete"},
+        ),
+    ]
+
+    response = client.post(
+        "/sessions/s-1/messages",
+        params={"stream": "true"},
+        json={"content": "reindex"},
+    )
+
+    assert response.status_code == 200
+    frames = _sse_frames(response.text)
+    assert [kind for kind, _ in frames] == [
+        "tool_start",
+        "tool_progress",
+        "tool_end",
+        "done",
+    ]
+    progress = frames[1][1]
+    assert progress["tool"] == "reindex_codebase"
+    assert progress["progress"] == 0.5
+    assert progress["partial"] is True
+    assert frames[-1][1]["tool_steps"][0]["tool"] == "reindex_codebase"
+
+
 def test_post_message_stream_emits_interrupt_and_done(
     client: TestClient, fake_pool: FakePool, fake_graph
 ) -> None:
