@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -57,6 +58,35 @@ _INDEXABLE_SUFFIXES = frozenset(
         ".css",
     }
 )
+
+
+def _git_blob_sha(path: Path) -> str | None:
+    """Return the git blob sha of a file's current bytes (P-02).
+
+    ``git hash-object --no-filters`` hashes the working-tree content, so an
+    uncommitted edit still produces a new ``external_ref``. The helper never
+    raises: without a git binary, on timeout or on any other failure the
+    caller falls back to its sha256 content digest.
+    """
+    try:
+        result = subprocess.run(
+            ["git", "hash-object", "--no-filters", "--", str(path)],
+            cwd=str(path.parent),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    sha = result.stdout.strip().lower()
+    if (
+        result.returncode != 0
+        or len(sha) not in (40, 64)
+        or any(char not in "0123456789abcdef" for char in sha)
+    ):
+        return None
+    return sha
 
 
 @dataclass
@@ -231,13 +261,16 @@ class OriaHSClient:
 
     @staticmethod
     def _build_index_payload(
-        path: Path, content: str, tenant_id: str
+        path: Path,
+        content: str,
+        tenant_id: str,
+        external_ref: str | None = None,
     ) -> dict[str, Any]:
-        """Build the required ``IndexRequest`` for one file."""
+        """Build the required ``IndexRequest`` for one file (P-02)."""
         digest = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
         return {
             "tenant_id": tenant_id,
-            "external_ref": f"{path}:{digest}",
+            "external_ref": external_ref or f"{path}:{digest}",
             "title": path.name,
             "content": content,
             "language": path.suffix.lstrip(".") or None,
@@ -252,9 +285,14 @@ class OriaHSClient:
         content = await asyncio.to_thread(
             path.read_text, encoding="utf-8", errors="replace"
         )
-        body = await self._post(
-            "/index", self._build_index_payload(path, content, self.tenant_id)
+        blob_sha = await asyncio.to_thread(_git_blob_sha, path)
+        payload = self._build_index_payload(
+            path,
+            content,
+            self.tenant_id,
+            external_ref=f"{path}:{blob_sha}" if blob_sha else None,
         )
+        body = await self._post("/index", payload)
         return {
             "path": str(path),
             "status": body.get("status", "success"),

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import subprocess
 from pathlib import Path
 
 import httpx
@@ -190,6 +192,57 @@ async def test_index_file_sends_required_fields(tmp_path: Path):
     assert "operation" not in body
     assert result["status"] == "queued"
     assert result["doc_id"] == "d1"
+
+
+async def test_index_file_uses_git_blob_sha_and_updates_on_edit(tmp_path: Path):
+    path = tmp_path / "sample.py"
+    path.write_text("x = 1\n", encoding="utf-8")
+    refs: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        refs.append(json.loads(request.content)["external_ref"])
+        return httpx.Response(201, json={"status": "success"})
+
+    http, client = _client(handler)
+    async with http:
+        await client.index_file(path)
+        blob_sha = subprocess.run(
+            ["git", "hash-object", "--no-filters", "--", str(path)],
+            cwd=str(path.parent),
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        assert refs[0] == f"{path}:{blob_sha}"
+
+        path.write_text("x = 2\n", encoding="utf-8")
+        await client.index_file(path)
+
+    assert refs[1] != refs[0]
+    assert refs[1].startswith(str(path))
+
+
+async def test_index_file_falls_back_to_content_digest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    path = tmp_path / "sample.py"
+    path.write_text("x = 1\n", encoding="utf-8")
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.content)
+        return httpx.Response(201, json={"status": "success"})
+
+    def no_git(*args, **kwargs) -> subprocess.CompletedProcess:  # noqa: ANN002, ANN003
+        return subprocess.CompletedProcess(args, 128, "", "fatal: no git")
+
+    monkeypatch.setattr("app.core.oriahs_client.subprocess.run", no_git)
+    http, client = _client(handler)
+    async with http:
+        await client.index_file(path)
+
+    digest = hashlib.sha256(b"x = 1\n").hexdigest()[:16]
+    assert captured["body"]["external_ref"] == f"{path}:{digest}"
 
 
 async def test_post_retries_transient_5xx():

@@ -23,6 +23,19 @@ from app.core.hooks import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _restore_global_hook_registry():
+    """Decorator tests touch the process-wide registry; never leak them."""
+    registry = get_hook_registry()
+    pre = {name: list(hooks) for name, hooks in registry._pre_hooks.items()}
+    post = {name: list(hooks) for name, hooks in registry._post_hooks.items()}
+    yield
+    registry._pre_hooks.clear()
+    registry._pre_hooks.update(pre)
+    registry._post_hooks.clear()
+    registry._post_hooks.update(post)
+
+
 class MockPreHook(PreToolHook):
     """Mock pre-tool hook for testing."""
 

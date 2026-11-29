@@ -723,6 +723,26 @@ class Settings(BaseSettings):
         default=False,
         validation_alias=AliasChoices("ORYA_ORIAHS_SEARCH_EXPLAIN"),
     )
+    # PROD: oriahs_index contract knobs (P-02) — same single-source-of-truth
+    # pattern as P-01. Legacy ORIAHS_INDEX_* names remain working aliases.
+    oriahs_index_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices(
+            "ORYA_ORIAHS_INDEX_ENABLED", "ORIAHS_INDEX_ENABLED"
+        ),
+    )
+    oriahs_index_debounce_s: float = Field(
+        default=5.0,
+        ge=0,
+        validation_alias=AliasChoices("ORYA_ORIAHS_INDEX_DEBOUNCE_S"),
+    )
+    oriahs_index_cache_ttl_s: int = Field(
+        default=3600,
+        ge=0,
+        validation_alias=AliasChoices(
+            "ORYA_ORIAHS_INDEX_CACHE_TTL_S", "ORIAHS_INDEX_CACHE_TTL"
+        ),
+    )
     # PROD: oriahs-mcp facade client (P-00) — env names are the historical ones.
     mcp_server_url: str = Field(
         default="http://localhost:8765",

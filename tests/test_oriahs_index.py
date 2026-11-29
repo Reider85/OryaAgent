@@ -1,6 +1,7 @@
 """Tests for oriahs_index tool (B-03)."""
 
 import json
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -9,11 +10,26 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from langchain_core.tools import ToolException
 
+from app.core.config import clear_settings_cache
+from app.core.oriahs_client import ORIAHS_FALLBACK_MESSAGE
 from app.tools.oriahs_index import (
     _get_git_ignored_files,
     _should_index_file,
     oriahs_index,
 )
+
+
+@pytest.fixture(autouse=True)
+def isolated_config(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """Sandbox env/config — the tool resolves P-02 knobs via get_settings()."""
+    for name in list(os.environ):
+        if name.startswith("ORYA_") or name.startswith("ORIAHS_"):
+            monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ORYA_CONFIG_PATH", str(tmp_path / "config.yaml"))
+    clear_settings_cache()
+    yield
+    clear_settings_cache()
 
 
 class MockPath:
@@ -224,3 +240,45 @@ class TestOriahsIndex:
         assert "test.log" in formatted
         assert "✅" in formatted
         assert "❌" in formatted
+
+    @pytest.mark.asyncio
+    async def test_index_kill_switch_degrades(self, monkeypatch: pytest.MonkeyPatch):
+        """ORYA_ORIAHS_INDEX_ENABLED=false degrades without touching MCP."""
+        monkeypatch.setenv("ORYA_ORIAHS_INDEX_ENABLED", "false")
+        clear_settings_cache()
+
+        with patch("app.tools.oriahs_index.get_mcp_client") as mock_get_client:
+            result = await oriahs_index.ainvoke({"path": "ignored.py"})
+
+        assert result == ORIAHS_FALLBACK_MESSAGE
+        mock_get_client.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_index_cache_ttl_comes_from_settings(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("ORYA_ORIAHS_INDEX_CACHE_TTL_S", "42")
+        clear_settings_cache()
+
+        with patch("app.tools.oriahs_index.get_mcp_client") as mock_get_client:
+            mock_client = AsyncMock()
+            mock_client.health_check.return_value = True
+            mock_client.call_tool.return_value = [
+                {"path": "test.py", "status": "success", "message": "ok"}
+            ]
+            mock_get_client.return_value = mock_client
+
+            with patch("app.tools.oriahs_index.validate_path") as mock_validate:
+                mock_path = MockPath("/test.py")
+                mock_path._exists = True
+                mock_path._is_file = True
+                mock_validate.return_value = mock_path
+
+                with patch("app.tools.oriahs_index.get_cache") as mock_cache:
+                    mock_cache_instance = AsyncMock()
+                    mock_cache_instance.get.return_value = None
+                    mock_cache.return_value = mock_cache_instance
+
+                    await oriahs_index.ainvoke({"path": "/test.py"})
+
+        assert mock_cache_instance.set.await_args.kwargs["ttl"] == 42

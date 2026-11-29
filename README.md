@@ -1036,6 +1036,18 @@ anthropic SDK gets its vendored `httpx2` fork), stamps `tcp.pool_hit` /
 | `ORYA_ORIAHS_SEARCH_FUSION` | Hybrid fusion: `rrf` or `weighted` (default `rrf`) |
 | `ORYA_ORIAHS_SEARCH_EXPLAIN` | Request backend score explanations (default false) |
 
+### oriahs_index contract (P-02)
+
+| Var | Effect |
+| --- | --- |
+| `ORYA_ORIAHS_INDEX_ENABLED` / `ORIAHS_INDEX_ENABLED` | Tool kill-switch (default true; disabled degrades to the grep hint) |
+| `ORYA_ORIAHS_INDEX_DEBOUNCE_S` | Debounce for automatic reindexing after `write`/`edit` (default 5 s; 0 disables the wait) |
+| `ORYA_ORIAHS_INDEX_CACHE_TTL_S` / `ORIAHS_INDEX_CACHE_TTL` | Index result cache TTL in seconds (3600) |
+
+Indexed documents use `external_ref = <path>:<git blob sha>` (falling back to a
+content digest when git is unavailable). Post-write reindexing is debounced per
+file and never fails a write.
+
 The sibling `C:\projects\OriaHS` is a **REST-only** service: readiness is
 `GET /health/ready`, search returns `hits` and requires `tenant_id`, and
 indexing requires `tenant_id`/`external_ref`/`title`/`content`. OryaAgent

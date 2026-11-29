@@ -1,13 +1,14 @@
-"""Tool: oriahs_index - incremental code indexing through MCP (B-03).
+"""Tool: oriahs_index - incremental code indexing through MCP (P-02).
 
 Contract: oriahs_index(path, recursive=False) -> str
 
 Behaviour:
 * Incremental file/directory indexing through OriaHS MCP server
+* ``external_ref = <path>:<git blob sha>`` (content-digest fallback)
 * Git-aware filtering for directory indexing (skip ignored files)
 * Path validation and security checks
 * Caching for repeated indexing operations
-* Error handling for MCP server unavailability
+* Kill-switch / MCP failure degrade to the shared fallback message
 """
 
 from __future__ import annotations
@@ -24,13 +25,16 @@ from langchain_core.tools import InjectedToolArg, ToolException, tool
 from langgraph.prebuilt import ToolRuntime
 
 from app.core.cache import build_cache_key, from_cache_result, get_cache
+from app.core.config import get_settings
 from app.core.mcp_config import get_mcp_config
 from app.core.observability.metrics import (
     MCPMetricsContext,
+    increment_mcp_call,
     increment_mcp_connection_error,
     set_mcp_server_health,
 )
 from app.core.observability.spans import emit_mcp_span
+from app.core.oriahs_client import ORIAHS_FALLBACK_MESSAGE
 from app.core.security import (
     check_injection,
     injection_warning,
@@ -196,6 +200,19 @@ async def oriahs_index(
         ToolException: For invalid paths, MCP errors, or indexing failures
     """
     mcp_config = get_mcp_config()
+    settings = get_settings()
+
+    # P-02 kill-switch: degrade exactly like an absent backend — no error is
+    # surfaced in the user stream (PROD priority postulate).
+    if not settings.oriahs_index_enabled:
+        increment_mcp_call("index", "degraded", mcp_config.server_url)
+        emit_mcp_span(
+            tool_name="index",
+            server_url=mcp_config.server_url,
+            status="degraded",
+            source="kill_switch",
+        )
+        return ORIAHS_FALLBACK_MESSAGE
 
     # Validate inputs
     if not path.strip():
@@ -283,8 +300,10 @@ async def oriahs_index(
                 session_id=session_id_from_config(getattr(runtime, "config", None)),
             )
 
-            # Cache results
-            await cache.set(cache_key, sanitized_results, ttl=3600)  # 1 hour TTL
+            # Cache results (P-02 TTL is config-driven, never bound at import)
+            await cache.set(
+                cache_key, sanitized_results, ttl=settings.oriahs_index_cache_ttl_s
+            )
 
             # Update metrics with final status
             mcp_context.status = "success"

@@ -386,6 +386,7 @@ def test_get_tools_returns_read_write_edit_bash_grep_glob():
         "glob",
         "oriahs_health",
         "oriahs_search",
+        "oriahs_index",
     ]
 
 
@@ -413,6 +414,7 @@ def test_build_graph_binds_tools_when_supported():
         "glob",
         "oriahs_health",
         "oriahs_search",
+        "oriahs_index",
     ]
 
 

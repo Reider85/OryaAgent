@@ -190,6 +190,12 @@ DEFAULT_ALLOW_RULES = (
         action="allow",
         description="read-only semantic codebase search (P-01)",
     ),
+    Rule(
+        tool="oriahs_index",
+        pattern=r".*",
+        action="allow",
+        description="incremental project indexing (P-02)",
+    ),
 )
 
 

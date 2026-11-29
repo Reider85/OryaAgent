@@ -128,6 +128,22 @@ def test_oriahs_search_p01_defaults_and_aliases(monkeypatch: pytest.MonkeyPatch)
     assert s.oriahs_search_fusion == "weighted"
 
 
+def test_oriahs_index_p02_defaults_and_aliases(monkeypatch: pytest.MonkeyPatch):
+    s = get_settings()
+    assert s.oriahs_index_enabled is True
+    assert s.oriahs_index_debounce_s == 5.0
+    assert s.oriahs_index_cache_ttl_s == 3600
+
+    monkeypatch.setenv("ORYA_ORIAHS_INDEX_ENABLED", "false")
+    monkeypatch.setenv("ORYA_ORIAHS_INDEX_DEBOUNCE_S", "0")
+    monkeypatch.setenv("ORIAHS_INDEX_CACHE_TTL", "120")
+    clear_settings_cache()
+    s = get_settings()
+    assert s.oriahs_index_enabled is False
+    assert s.oriahs_index_debounce_s == 0.0
+    assert s.oriahs_index_cache_ttl_s == 120
+
+
 def test_get_settings_is_singleton():
     assert get_settings() is get_settings()
 
