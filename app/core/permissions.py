@@ -202,6 +202,12 @@ DEFAULT_ALLOW_RULES = (
         action="allow",
         description="read-only AST-aware code chunking (P-03)",
     ),
+    Rule(
+        tool="oriahs_wait_index",
+        pattern=r".*",
+        action="allow",
+        description="read-only indexing status poll (P-04)",
+    ),
 )
 
 

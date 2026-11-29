@@ -69,6 +69,10 @@ def create_triggers() -> dict[str, Callable[[TurnContext], bool]]:
         "oriahs_search": lambda ctx: ctx.cross_project_search or ctx.language is None,
         "oriahs_index": lambda ctx: ctx.cross_project_search or ctx.language is None,
         "oriahs_health": lambda ctx: True,
+        "oriahs_wait_index": lambda ctx: (
+            ctx.cross_project_search or ctx.language is None
+        ),
+        "oriahs_delete": lambda ctx: ctx.cross_project_search or ctx.language is None,
         "code_chunker": lambda ctx: True,
         # UKB tool - always visible (default retrieval)
         "ukb.lookup": lambda ctx: True,
@@ -122,6 +126,8 @@ def get_tool_capabilities() -> dict[str, list[str]]:
         "oriahs_search": ["search", "semantic"],
         "oriahs_index": ["search", "semantic"],
         "oriahs_health": ["system", "health"],
+        "oriahs_wait_index": ["search", "semantic"],
+        "oriahs_delete": ["search", "semantic"],
         "code_chunker": ["code", "index"],
         "memory.search": ["memory", "past"],
         "ukb.lookup": ["retrieval", "unified"],

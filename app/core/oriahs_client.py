@@ -25,6 +25,7 @@ from typing import Any
 import httpx
 
 from app.core.config import get_settings
+from app.core.oriahs_docids import remember_doc_ids
 
 logger = logging.getLogger(__name__)
 
@@ -309,6 +310,7 @@ class OriaHSClient:
                 external_ref=f"{path}:{blob_sha}" if blob_sha else None,
             )
             body = await self._post("/index", payload)
+            await remember_doc_ids(path, [body.get("doc_id")])
             return {
                 "path": str(path),
                 "status": body.get("status", "success"),
@@ -344,6 +346,7 @@ class OriaHSClient:
             doc_ids.append(body.get("doc_id"))
             wait_token = body.get("wait_for_index_token") or wait_token
             indexed_at = body.get("indexed_at") or indexed_at
+        await remember_doc_ids(path, doc_ids)
         return {
             "path": str(path),
             "status": "success",

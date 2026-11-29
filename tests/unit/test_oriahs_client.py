@@ -11,12 +11,14 @@ from pathlib import Path
 import httpx
 import pytest
 
+from app.core.cache import MemoryCache, set_cache
 from app.core.config import clear_settings_cache
 from app.core.oriahs_client import (
     ORIAHS_FALLBACK_MESSAGE,
     OriaHSClient,
     OriaHSHealth,
 )
+from app.core.oriahs_docids import get_doc_ids
 
 
 @pytest.fixture
@@ -390,3 +392,60 @@ async def test_search_rejects_unknown_fusion(isolated_config):
 
 async def test_fallback_message_is_exact():
     assert ORIAHS_FALLBACK_MESSAGE == "service unavailable, use grep"
+
+
+@pytest.fixture
+def isolated_docid_cache():
+    """Fresh in-memory cache for the P-04 ``path → doc_id`` mapping."""
+    set_cache(MemoryCache())
+    yield
+    set_cache(None)
+
+
+async def test_wait_index_and_delete_use_the_fresh_contract(isolated_config):
+    seen: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path))
+        if request.method == "GET":
+            return httpx.Response(200, json={"status": "done"})
+        return httpx.Response(204)
+
+    http, client = _client(handler)
+    async with http:
+        status = await client.wait_index("tok-1")
+        deleted = await client.delete("d-9")
+
+    assert status == {"status": "done"}
+    assert deleted is True
+    assert seen == [
+        ("GET", "/index/status/tok-1"),
+        ("DELETE", "/index/d-9"),
+    ]
+
+
+async def test_delete_reports_missing_document(isolated_config):
+    http, client = _client(lambda request: httpx.Response(404))
+    async with http:
+        assert await client.delete("d-10") is False
+
+
+async def test_index_file_remembers_doc_id(
+    isolated_config,
+    isolated_docid_cache,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    monkeypatch.setenv("ORYA_CODE_CHUNKER_ENABLED", "false")
+    clear_settings_cache()
+    path = tmp_path / "sample.py"
+    path.write_text("x = 1\n", encoding="utf-8")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(201, json={"doc_id": "d-7"})
+
+    http, client = _client(handler)
+    async with http:
+        await client.index_file(path)
+
+    assert await get_doc_ids(path) == ["d-7"]

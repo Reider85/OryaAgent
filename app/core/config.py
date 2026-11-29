@@ -753,6 +753,37 @@ class Settings(BaseSettings):
         ge=0,
         validation_alias=AliasChoices("ORYA_CODE_CHUNKER_CACHE_TTL_S"),
     )
+    # PROD: wait-for-index / delete knobs (P-04) — same single-source-of-truth
+    # pattern as P-01/P-02. The delete hook is kill-switched separately from
+    # the tool so operators can keep manual deletes while disabling the
+    # automatic bash `rm` cleanup.
+    oriahs_wait_index_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("ORYA_ORIAHS_WAIT_INDEX_ENABLED"),
+    )
+    oriahs_wait_poll_interval_s: float = Field(
+        default=0.5,
+        ge=0.05,
+        validation_alias=AliasChoices("ORYA_ORIAHS_WAIT_POLL_INTERVAL_S"),
+    )
+    oriahs_wait_timeout_s: float = Field(
+        default=60.0,
+        gt=0,
+        validation_alias=AliasChoices("ORYA_ORIAHS_WAIT_TIMEOUT_S"),
+    )
+    oriahs_delete_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("ORYA_ORIAHS_DELETE_ENABLED"),
+    )
+    oriahs_delete_on_rm_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("ORYA_ORIAHS_DELETE_ON_RM_ENABLED"),
+    )
+    oriahs_docid_cache_ttl_s: int = Field(
+        default=3600,
+        ge=0,
+        validation_alias=AliasChoices("ORYA_ORIAHS_DOCID_CACHE_TTL_S"),
+    )
     # PROD: oriahs-mcp facade client (P-00) — env names are the historical ones.
     mcp_server_url: str = Field(
         default="http://localhost:8765",

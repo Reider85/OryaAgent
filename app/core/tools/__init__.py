@@ -21,9 +21,11 @@ from app.tools import (
     edit,
     glob,
     grep,
+    oriahs_delete,
     oriahs_health,
     oriahs_index,
     oriahs_search,
+    oriahs_wait_index,
     read,
     write,
 )
@@ -47,10 +49,11 @@ def get_tools(session_id: str | None = None) -> list:
 
     Returns the registry in the architectural-invariant order
     ``[read, write, edit, bash, grep, glob, oriahs_health, oriahs_search,
-    oriahs_index, code_chunker]`` (AGENTS.md #3 — the graph, the system-prompt
-    builder and the UI all consume this list; P-00 appends the health probe,
-    P-01 the semantic search tool, P-02 the incremental indexer and P-03 the
-    AST-aware code chunker, without moving the canonical prefix).
+    oriahs_index, code_chunker, oriahs_wait_index, oriahs_delete]``
+    (AGENTS.md #3 — the graph, the system-prompt builder and the UI all consume
+    this list; P-00 appends the health probe, P-01 the semantic search tool,
+    P-02 the incremental indexer, P-03 the AST-aware code chunker and P-04 the
+    wait/delete pair, without moving the canonical prefix).
 
     ``session_id`` is reserved for per-session filtering (M-13+/BETA
     ``CapabilityRegistry``) and intentionally unused here: the agent loop
@@ -68,4 +71,6 @@ def get_tools(session_id: str | None = None) -> list:
         oriahs_search,
         oriahs_index,
         code_chunker,
+        oriahs_wait_index,
+        oriahs_delete,
     ]

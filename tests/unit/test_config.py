@@ -157,6 +157,31 @@ def test_code_chunker_p03_defaults_and_aliases(monkeypatch: pytest.MonkeyPatch):
     assert s.code_chunker_cache_ttl_s == 120
 
 
+def test_oriahs_p04_defaults_and_env_overrides(monkeypatch: pytest.MonkeyPatch):
+    s = get_settings()
+    assert s.oriahs_wait_index_enabled is True
+    assert s.oriahs_wait_poll_interval_s == 0.5
+    assert s.oriahs_wait_timeout_s == 60.0
+    assert s.oriahs_delete_enabled is True
+    assert s.oriahs_delete_on_rm_enabled is True
+    assert s.oriahs_docid_cache_ttl_s == 3600
+
+    monkeypatch.setenv("ORYA_ORIAHS_WAIT_INDEX_ENABLED", "false")
+    monkeypatch.setenv("ORYA_ORIAHS_WAIT_POLL_INTERVAL_S", "0.2")
+    monkeypatch.setenv("ORYA_ORIAHS_WAIT_TIMEOUT_S", "3")
+    monkeypatch.setenv("ORYA_ORIAHS_DELETE_ENABLED", "false")
+    monkeypatch.setenv("ORYA_ORIAHS_DELETE_ON_RM_ENABLED", "false")
+    monkeypatch.setenv("ORYA_ORIAHS_DOCID_CACHE_TTL_S", "120")
+    clear_settings_cache()
+    s = get_settings()
+    assert s.oriahs_wait_index_enabled is False
+    assert s.oriahs_wait_poll_interval_s == 0.2
+    assert s.oriahs_wait_timeout_s == 3.0
+    assert s.oriahs_delete_enabled is False
+    assert s.oriahs_delete_on_rm_enabled is False
+    assert s.oriahs_docid_cache_ttl_s == 120
+
+
 def test_get_settings_is_singleton():
     assert get_settings() is get_settings()
 

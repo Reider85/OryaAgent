@@ -1065,6 +1065,23 @@ owns the MCP wrapper (`app/mcp/oriahs_mcp.py`) and the shared client
 (`app/core/oriahs_client.py`). Unavailability degrades to
 `service unavailable, use grep` and is reported by `GET /health/ready`.
 
+### Wait-for-index and delete (P-04)
+
+| Var | Effect |
+| --- | --- |
+| `ORYA_ORIAHS_WAIT_INDEX_ENABLED` | `oriahs_wait_index` kill-switch (default true; disabled degrades to the grep hint) |
+| `ORYA_ORIAHS_WAIT_POLL_INTERVAL_S` | Poll interval for `GET /index/status/{token}` in seconds (default 0.5) |
+| `ORYA_ORIAHS_WAIT_TIMEOUT_S` | Overall wait timeout in seconds (default 60; timeout returns a plain text result) |
+| `ORYA_ORIAHS_DELETE_ENABLED` | `oriahs_delete` kill-switch (default true) |
+| `ORYA_ORIAHS_DELETE_ON_RM_ENABLED` | Automatic index cleanup after a successful bash `rm` (default true) |
+| `ORYA_ORIAHS_DOCID_CACHE_TTL_S` | TTL for the `path → doc_id` cache in seconds (default 3600) |
+
+Indexing records `path → doc_ids` in the shared tool cache so a deleted file can
+be removed from OriaHS. `oriahs_wait_index` polls until `done`/`dead` (or the
+timeout) and `oriahs_delete` removes one document; the bash post-hook removes
+cached documents only for successful `rm` commands with literal paths. Both
+degrade to plain text — never a UI error (PROD priority postulate).
+
 ### Context & UI
 
 | Var | Effect |

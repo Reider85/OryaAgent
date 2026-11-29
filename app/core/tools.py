@@ -43,8 +43,10 @@ from app.tools.lsp import (
     lsp_symbol_search,
 )
 from app.tools.oriahs import oriahs_health
+from app.tools.oriahs_delete import oriahs_delete
 from app.tools.oriahs_index import oriahs_index
 from app.tools.oriahs_search import oriahs_search
+from app.tools.oriahs_wait_index import oriahs_wait_index
 from app.tools.read import read
 from app.tools.retrieval_orchestrate import retrieval_orchestrate
 from app.tools.ukb import ukb_lookup
@@ -79,6 +81,8 @@ def get_tools(session_id: str | None = None) -> list[BaseTool]:
         retrieval_orchestrate,
         oriahs_health,
         code_chunker,
+        oriahs_wait_index,
+        oriahs_delete,
     ]
 
     # Apply CapabilityRegistry filtering if session_id is provided
