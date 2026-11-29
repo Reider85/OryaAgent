@@ -622,6 +622,29 @@ class Settings(BaseSettings):
             "over the llm_migration: block in the user config"
         ),
     )
+    # PROD: shadow-traffic dual prompt-version runs (P-11)
+    shadow_traffic_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "SHADOW_TRAFFIC_ENABLED", "ORYA_SHADOW_TRAFFIC_ENABLED"
+        ),
+        description=(
+            "Kill-switch for shadow-traffic (P-11): each turn also runs the "
+            "non-assigned A/B prompt version in an isolated graph; the client "
+            "only ever sees the primary reply. Off by default"
+        ),
+    )
+    shadow_max_cost_usd: float = Field(
+        default=0.10,
+        gt=0,
+        validation_alias=AliasChoices(
+            "SHADOW_MAX_COST_USD", "ORYA_SHADOW_MAX_COST_USD"
+        ),
+        description=(
+            "P-11: pre-flight upper bound in USD for one shadow run; over the "
+            "cap the run degrades silently instead of being started"
+        ),
+    )
     # ALPHA: session-log encryption at rest (A-05)
     session_log_encryption_enabled: bool = Field(
         default=False,

@@ -58,6 +58,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import nullcontext
@@ -105,6 +106,7 @@ from app.core.llm_migration import (
 from app.core.observability.spans import current_turn_trace_id, get_span_buffer
 from app.core.permissions import PermissionPolicy, build_policy
 from app.core.prompt import build_system_prompt
+from app.core.shadow_traffic import record_primary_event, schedule_shadow
 from app.core.tenants import with_current_tenant
 from app.core.tools import get_tools
 from app.core.workspace import open_workspace, set_workspace, workspace_scope
@@ -842,6 +844,18 @@ async def post_message(
         ),
     )
     config = default_run_config(session_id)
+    # P-11: start the isolated shadow run before the primary turn so the two
+    # variants overlap. The returned id only correlates the two event rows.
+    shadow_turn_id = schedule_shadow(
+        session_id=session_id,
+        user_input=body.content,
+        assignment=assignment,
+        primary_model=selection.model,
+        primary_provider=effective_provider,
+        prompt_version=prompt_version,
+        workspace=workspace,
+    )
+    primary_started = time.time()
 
     if stream:
         events = _stream_with_cost_identity(
@@ -855,6 +869,18 @@ async def post_message(
         async def record_stream(status: str) -> None:
             await _record_experiment_outcome(session_id, assignment, status)
             await _record_migration_outcome(session_id, migration, status)
+            cost, _ = _turn_usage()
+            record_primary_event(
+                shadow_turn_id,
+                session_id=session_id,
+                experiment_id=assignment.experiment_id if assignment else "",
+                variant=assignment.variant_name if assignment else "",
+                prompt_version=prompt_version,
+                model=selection.model,
+                status=status,
+                duration_ms=(time.time() - primary_started) * 1000,
+                cost_usd=cost,
+            )
 
         return StreamingResponse(
             _sse_turn(
@@ -879,6 +905,18 @@ async def post_message(
 
     await _record_experiment_outcome(session_id, assignment, result.status)
     await _record_migration_outcome(session_id, migration, result.status)
+    cost, _ = _turn_usage()
+    record_primary_event(
+        shadow_turn_id,
+        session_id=session_id,
+        experiment_id=assignment.experiment_id if assignment else "",
+        variant=assignment.variant_name if assignment else "",
+        prompt_version=prompt_version,
+        model=selection.model,
+        status=result.status,
+        duration_ms=(time.time() - primary_started) * 1000,
+        cost_usd=cost,
+    )
     if result.status == "ok" and result.reply:
         await _db(log_message(session_id, "assistant", result.reply))
 

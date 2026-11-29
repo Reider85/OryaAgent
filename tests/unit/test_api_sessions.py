@@ -23,6 +23,7 @@ from langgraph.checkpoint.memory import MemorySaver
 import app.api.sessions as api_sessions
 import app.db.session_log as session_log
 from app.core.config import clear_settings_cache
+from app.core.experiments import Assignment, Variant
 
 _SESSION_ROW = {
     "session_id": "s-1",
@@ -422,6 +423,64 @@ def test_post_message_ok_accumulates_turn(
     ]
     roles = [a[1] for a in logged]
     assert "user" in roles and "assistant" in roles
+
+
+def test_post_message_schedules_shadow_without_changing_reply(
+    client: TestClient, fake_pool: FakePool, fake_graph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scheduled: dict[str, Any] = {}
+    primary_events: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_assignment(request, row):
+        return Assignment(
+            experiment_id="checkout",
+            variant=Variant(name="a"),
+            sticky_key_hash="deadbeef",
+        )
+
+    def fake_schedule(**kwargs: Any) -> str:
+        scheduled.update(kwargs)
+        return "turn-api"
+
+    def fake_record(turn_id: str, **kwargs: Any) -> None:
+        primary_events.append((turn_id, kwargs))
+
+    monkeypatch.setattr(api_sessions, "_assignment_for_turn", fake_assignment)
+    monkeypatch.setattr(api_sessions, "schedule_shadow", fake_schedule)
+    monkeypatch.setattr(api_sessions, "record_primary_event", fake_record)
+
+    response = client.post("/sessions/s-1/messages", json={"content": "read main"})
+    assert response.status_code == 200
+    assert response.json()["reply"] == "Let me check. Done."
+    assert scheduled["user_input"] == "read main"
+    assert scheduled["assignment"].variant_name == "a"
+    assert len(primary_events) == 1
+    assert primary_events[0][0] == "turn-api"
+    assert primary_events[0][1]["status"] == "ok"
+
+
+def test_post_message_stream_schedules_shadow(
+    client: TestClient, fake_pool: FakePool, fake_graph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    primary_events: list[tuple[str, dict[str, Any]]] = []
+
+    def fake_schedule(**kwargs: Any) -> str:
+        return "turn-stream"
+
+    def fake_record(turn_id: str, **kwargs: Any) -> None:
+        primary_events.append((turn_id, kwargs))
+
+    monkeypatch.setattr(api_sessions, "schedule_shadow", fake_schedule)
+    monkeypatch.setattr(api_sessions, "record_primary_event", fake_record)
+
+    response = client.post(
+        "/sessions/s-1/messages?stream=true", json={"content": "read main"}
+    )
+    frames = _sse_frames(response.text)
+    assert frames[-1][0] == "done"
+    assert len(primary_events) == 1
+    assert primary_events[0][0] == "turn-stream"
+    assert primary_events[0][1]["status"] == "ok"
 
 
 def test_post_message_interrupted_returns_pending(

@@ -1002,6 +1002,22 @@ thresholds (manual rollback is always available). `GET /metrics` exposes
 `orya_llm_migration_*` series. Explicit `model`/`provider` overrides and
 A-13/A-18 budget decisions always win over the canary.
 
+### Shadow traffic (P-11)
+
+| Var | Effect |
+| --- | --- |
+| `SHADOW_TRAFFIC_ENABLED` / `ORYA_SHADOW_TRAFFIC_ENABLED` | Kill-switch (default off): also run the non-assigned P-07 prompt variant |
+| `SHADOW_MAX_COST_USD` / `ORYA_SHADOW_MAX_COST_USD` | Pre-flight USD cap for one shadow run (default `0.10`); over the cap degrades silently |
+
+Requires P-07: the first variant that is *not* the session's sticky assignment
+supplies the shadow `prompt_version` (and optional model/provider). The second
+graph has its own thread id and trace, no checkpointer, no cost identity and a
+deny-all tool policy, so it cannot write files, checkpoint state or bill the
+user. Only the primary reply reaches the client. Both variants are logged as
+two correlated rows in `<ORYA_MEMORY_DIR>/shadow_events.jsonl`; `shadow.call`
+spans and `orya_shadow_*` series on `GET /metrics` report outcome and silent
+degrades. `POST /sessions/{id}/resume` is not shadowed (no new prompt version).
+
 ### Permissions & recovery
 
 | Var | Effect |

@@ -35,6 +35,9 @@ P-10 adds ``orya_llm_migration_assignment_total`` / ``orya_llm_migration_outcome
 ``orya_llm_migration_rollback_total`` / ``orya_llm_migration_phase`` — sticky
 canary assignment, scored outcomes, rollbacks and the active ramp from
 ``app.core.llm_migration``.
+P-11 adds ``orya_shadow_runs_total`` / ``orya_shadow_degraded_total`` /
+``orya_shadow_duration_ms`` / ``orya_shadow_cost_usd`` /
+``orya_shadow_event_log_failures_total`` from ``app.core.shadow_traffic``.
 """
 
 from __future__ import annotations
@@ -52,6 +55,7 @@ from app.core.llm.cost_router import get_switch_stats
 from app.core.llm_migration import get_migration_stats
 from app.core.observability.langfuse import get_export_stats
 from app.core.security import get_injection_stats
+from app.core.shadow_traffic import get_shadow_stats
 
 router = APIRouter(tags=["metrics"])
 
@@ -297,6 +301,40 @@ def _render_llm_migration_metrics() -> list[str]:
     return lines
 
 
+def _render_shadow_metrics() -> list[str]:
+    """Render P-11 dual-run counters (HELP/TYPE always present)."""
+    stats = get_shadow_stats()
+    runs = "orya_shadow_runs_total"
+    degraded = "orya_shadow_degraded_total"
+    duration = "orya_shadow_duration_ms"
+    cost = "orya_shadow_cost_usd"
+    failures = "orya_shadow_event_log_failures_total"
+    lines = [
+        f"# HELP {runs} Shadow runs by variant and outcome (P-11).",
+        f"# TYPE {runs} counter",
+        f"# HELP {degraded} Silent shadow degradations by reason (P-11).",
+        f"# TYPE {degraded} counter",
+        f"# HELP {duration} Average shadow run duration in milliseconds (P-11).",
+        f"# TYPE {duration} gauge",
+        f"{duration} {stats['duration_avg_ms']:.3f}",
+        f"# HELP {cost} Estimated USD spend of shadow runs (P-11).",
+        f"# TYPE {cost} counter",
+        f"# HELP {failures} Shadow event-log append failures (P-11).",
+        f"# TYPE {failures} counter",
+        f"{failures} {stats['event_log_failures']}",
+    ]
+    for (variant, status), count in sorted(stats["runs"].items()):
+        labels = f'variant="{_escape_label(variant)}",status="{_escape_label(status)}"'
+        lines.append(f"{runs}{{{labels}}} {count}")
+    for reason, count in sorted(stats["degraded"].items()):
+        labels = f'reason="{_escape_label(reason)}"'
+        lines.append(f"{degraded}{{{labels}}} {count}")
+    for variant, usd in sorted(stats["cost_usd"].items()):
+        labels = f'variant="{_escape_label(variant)}"'
+        lines.append(f"{cost}{{{labels}}} {usd:.6f}")
+    return lines
+
+
 @router.get("/metrics")
 async def metrics() -> Response:
     """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10)."""
@@ -310,6 +348,7 @@ async def metrics() -> Response:
         + _render_experiment_metrics()
         + _render_epoch_metrics()
         + _render_llm_migration_metrics()
+        + _render_shadow_metrics()
     )
     return Response(content="\n".join(lines) + "\n", media_type=PROMETHEUS_MEDIA_TYPE)
 

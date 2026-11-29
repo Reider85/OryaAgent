@@ -190,6 +190,7 @@ def get_llm(
     base_url: str | None = None,
     require_tools: bool = True,
     enable_prompt_cache: bool | None = None,
+    trace: bool | None = None,
     **kwargs: Any,
 ) -> BaseChatModel:
     """Construct a chat model for the given provider/model (the LLM seam).
@@ -204,6 +205,9 @@ def get_llm(
             support tool-calling. Pass False for plain-chat fallback with
             reasoning models (DeepSeek-R1, o1, GLM-Zero, ...).
         enable_prompt_cache: Enable prompt caching (None = use global setting).
+        trace: Per-call span opt-out; ``False`` returns the raw adapter (P-11
+            shadow runs must not emit priced ``llm.call`` spans into the
+            turn's shared buffer). ``None`` keeps the global setting.
         **kwargs: Passed through to the underlying chat model constructor
             (temperature, max_tokens, timeout, ...).
 
@@ -313,8 +317,10 @@ def get_llm(
             prompt_cache=get_prompt_cache(),
         )
 
-    # A-02: span-wrapping at the seam — disabled (ORYA_LLM_TRACE_ENABLED=false)
-    # returns the raw provider adapter unchanged.
+    # A-02: span-wrapping at the seam — disabled (ORYA_LLM_TRACE_ENABLED=false
+    # or a per-call trace=False for P-11 shadow runs) returns the raw adapter.
+    if trace is False:
+        return instance
     return wrap_with_tracing(
         instance, provider=provider_name, model_name=resolved.model_id
     )
