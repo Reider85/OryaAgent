@@ -24,6 +24,7 @@ OBSERVABILITY_SERVICES = {
     "langfuse-worker",
     "sampler-proxy",
     "prometheus",
+    "grafana",
 }
 
 
@@ -244,6 +245,42 @@ def test_prometheus_service():
 
     # Should have health check
     assert "healthcheck" in service
+
+
+def test_grafana_service():
+    """P-15: Grafana is file-provisioned behind the observability profile."""
+    services = _services()
+    assert "grafana" in services
+    service = services["grafana"]
+    assert service["profiles"] == ["observability"]
+    assert service["image"].startswith("grafana/grafana:")
+    assert service["restart"] == "unless-stopped"
+
+    provisioning_mounts = [
+        vol for vol in service["volumes"] if "grafana/provisioning" in vol
+    ]
+    assert len(provisioning_mounts) == 1
+    assert "/etc/grafana/provisioning:ro" in provisioning_mounts[0]
+    assert "healthcheck" in service
+    assert service["depends_on"]["prometheus"]["condition"] == "service_healthy"
+    assert any("3001" in port and ":3000" in port for port in service["ports"])
+    for var in (
+        "GF_SECURITY_ADMIN_USER",
+        "GF_SECURITY_ADMIN_PASSWORD",
+        "GF_USERS_ALLOW_SIGN_UP",
+    ):
+        assert var in service["environment"]
+    assert "grafana_data" in _compose()["volumes"]
+
+
+def test_env_example_updated_for_p15():
+    """P-15: .env.example documents the Grafana knobs."""
+    env_example_path = REPO_ROOT / ".env.example"
+    if not env_example_path.exists():
+        pytest.skip(".env.example not found")
+    content = env_example_path.read_text(encoding="utf-8")
+    for var in ("GRAFANA_PORT", "GRAFANA_ADMIN_USER", "GRAFANA_ADMIN_PASSWORD"):
+        assert var in content
 
 
 def test_sampler_proxy_new_environment_variables():

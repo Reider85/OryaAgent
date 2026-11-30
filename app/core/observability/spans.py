@@ -34,6 +34,9 @@ A-17: Pending span attributes and incident tracking for sampler-proxy always-kee
 - _incident_bag: ContextVar for security incidents set in tools_node incident_scope,
   consumed by _emit_tool_call_spans to stamp on tool.call spans.
 
+P-15: every finalized span also feeds app.core.observability.span_metrics —
+the throughput/latency/error counters behind the Grafana dashboards.
+
 Usage::
 
     from app.core.observability.spans import emit_span, get_span_buffer
@@ -72,6 +75,7 @@ from typing import Any
 
 from app.core.config import get_settings
 from app.core.observability.langfuse import export_span
+from app.core.observability.span_metrics import record_span
 
 logger = logging.getLogger(__name__)
 
@@ -189,6 +193,7 @@ def _finalize(record: SpanRecord) -> None:
         record.end_time = time.time()
         settings = get_settings()
         _span_buffer.append(record)
+        record_span(record)
         # Debug stdout export (shared setting for all span types)
         if (
             hasattr(settings, "llm_trace_exporter")

@@ -1,0 +1,55 @@
+{
+  "uid": "orya-latency",
+  "title": "OryaAgent — Latency",
+  "tags": ["orya", "prod", "p15"],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "10s",
+  "time": {"from": "now-1h", "to": "now"},
+  "templating": {"list": []},
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Average span duration (ms)",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "orya-prometheus"},
+          "expr": "orya_agent_span_duration_ms_avg",
+          "legendFormat": "{{span_type}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Max span duration (ms)",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "orya-prometheus"},
+          "expr": "orya_agent_span_duration_ms_max{span_type=\"llm.call\"}",
+          "legendFormat": "llm.call max"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Shadow-traffic run duration (ms)",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "orya-prometheus"},
+          "expr": "orya_shadow_duration_ms",
+          "legendFormat": "shadow"
+        }
+      ]
+    }
+  ]
+}

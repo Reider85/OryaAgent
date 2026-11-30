@@ -619,7 +619,7 @@ A sidecar container (built from the sibling `../OryaObservability`) that fronts 
 | `GET` | `/health/observability` | Langfuse exporter + OryaObs SDK + sampler-proxy status |
 | `GET` | `/health/sampler-proxy` | `GET /sampler/status` proxied |
 
-### Metrics (A-14 / A-17)
+### Metrics (A-14 / A-17 / P-15)
 
 `GET /metrics` exposes:
 
@@ -628,8 +628,21 @@ A sidecar container (built from the sibling `../OryaObservability`) that fronts 
 - `orya_langfuse_export_*` — exporter queue / drop / success.
 - `orya_agent_obs_*` — SDK bridge availability.
 - `orya_tool_cache_*` — hits / misses / evictions.
+- `orya_agent_spans_total{span_type,status}` — finished spans: throughput and error rate.
+- `orya_agent_span_duration_ms_avg/max{span_type}` — average/max span latency.
 
 `GET /tools/cache-stats` — per-tool cache stats (M-21).
+
+### Grafana dashboards (P-15)
+
+The `observability` profile starts Grafana on `${GRAFANA_PORT:-3001}` (default login `admin`/`admin` — override via `GRAFANA_ADMIN_USER`/`GRAFANA_ADMIN_PASSWORD`). Datasources and dashboards are **file-provisioned only** from `grafana/provisioning/` — no manual import:
+
+- `orya-throughput` — LLM/tool/agent span rates, cache lookups, A/B assignments.
+- `orya-latency` — average/max span duration, shadow-traffic duration.
+- `orya-cost` — USD/s and cumulative spend per model, budget switches, A/B spend.
+- `orya-errors` — error spans, Langfuse export drops, injection warnings, backup failures, shadow degradations.
+
+Prometheus scrapes both `sampler-proxy:9095` and the API's `api:8000/metrics` (`deploy/prometheus/prometheus.yml`).
 
 ---
 
@@ -815,7 +828,7 @@ Current migrations:
 | --- | --- |
 | *(default)* | `postgres` (16) · `redis` (8, `allkeys-lru`) |
 | `app` | `api` (`deploy/Dockerfile`) · `chainlit` |
-| `observability` | `langfuse` (4.80.0) · `langfuse-worker` · `clickhouse` (26.9) · `minio` · `prometheus` (v3.16.0) · `sampler-proxy` (builds from sibling `../OryaObservability`) · `db-init` · `clickhouse-obs-init` |
+| `observability` | `langfuse` (4.80.0) · `langfuse-worker` · `clickhouse` (26.9) · `minio` · `prometheus` (v3.16.0) · `grafana` (12.2.0, P-15 dashboards) · `sampler-proxy` (builds from sibling `../OryaObservability`) · `db-init` · `clickhouse-obs-init` |
 | `backup` | `backup-worker` (daily wal-g base backups, `deploy/Dockerfile.postgres`); postgres itself archives WAL continuously |
 
 ```bash
@@ -1304,6 +1317,7 @@ OryaAgent/
 │   ├── Dockerfile               # multi-stage uv:python3.12-bookworm-slim
 │   ├── prometheus/prometheus.yml
 │   └── clickhouse/01_audit_events_hot.sql
+├── grafana/provisioning/        # P-15 datasource + 4 dashboard JSONs
 ├── scripts/                     # start.sh / start.ps1 / stop.sh / stop.ps1
 ├── tests/
 │   ├── unit/                    # ~40 modules, always run

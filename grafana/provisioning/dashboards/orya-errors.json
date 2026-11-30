@@ -1,0 +1,83 @@
+{
+  "uid": "orya-errors",
+  "title": "OryaAgent — Errors",
+  "tags": ["orya", "prod", "p15"],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "10s",
+  "time": {"from": "now-1h", "to": "now"},
+  "templating": {"list": []},
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Error spans / sec",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "orya-prometheus"},
+          "expr": "sum by (span_type) (rate(orya_agent_spans_total{status=\"error\"}[5m]))",
+          "legendFormat": "{{span_type}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Langfuse export failures / sec",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "orya-prometheus"},
+          "expr": "rate(orya_langfuse_export_errors_total[5m])",
+          "legendFormat": "dropped spans"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Injection warnings / sec",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "orya-prometheus"},
+          "expr": "sum by (source) (rate(orya_prompt_injection_warnings_total[5m]))",
+          "legendFormat": "{{source}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Backup failures / sec",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "orya-prometheus"},
+          "expr": "rate(orya_backup_failure_total[5m])",
+          "legendFormat": "backup failures"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Silent shadow degradations / sec",
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 16},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "orya-prometheus"},
+          "expr": "sum by (reason) (rate(orya_shadow_degraded_total[5m]))",
+          "legendFormat": "{{reason}}"
+        }
+      ]
+    }
+  ]
+}

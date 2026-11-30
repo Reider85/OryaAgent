@@ -1,0 +1,69 @@
+{
+  "uid": "orya-throughput",
+  "title": "OryaAgent — Throughput",
+  "tags": ["orya", "prod", "p15"],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "10s",
+  "time": {"from": "now-1h", "to": "now"},
+  "templating": {"list": []},
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "LLM calls / sec",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "orya-prometheus"},
+          "expr": "sum(rate(orya_agent_spans_total{span_type=\"llm.call\"}[5m]))",
+          "legendFormat": "llm.call"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Agent / tool / memory spans / sec",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "orya-prometheus"},
+          "expr": "sum by (span_type) (rate(orya_agent_spans_total{span_type=~\"agent.loop|tool.call|memory.write\"}[5m]))",
+          "legendFormat": "{{span_type}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Tool cache lookups / sec",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "orya-prometheus"},
+          "expr": "sum by (tool) (rate(orya_tool_cache_hits_total[5m]) + rate(orya_tool_cache_misses_total[5m]))",
+          "legendFormat": "{{tool}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "A/B assignments / sec",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "orya-prometheus"},
+          "expr": "sum by (variant) (rate(orya_experiment_assignment_total[5m]))",
+          "legendFormat": "{{variant}}"
+        }
+      ]
+    }
+  ]
+}

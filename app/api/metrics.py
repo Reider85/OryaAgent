@@ -42,6 +42,10 @@ P-12 adds ``orya_chaos_injection_total{fault}`` from ``app.core.chaos`` —
 deliberate fault injections for the weekly postcondition gate.
 P-13 adds ``orya_backup_*`` counters/gauges from ``app.core.backup`` —
 logical dumps, verification, restores, pruning and S3 archive uploads.
+P-15 adds ``orya_agent_spans_total{span_type,status}`` and
+``orya_agent_span_duration_ms_avg/max{span_type}`` from the finalized-span
+aggregator (``app.core.observability.span_metrics``) — the throughput,
+latency and error-rate sources of the Grafana dashboards.
 """
 
 from __future__ import annotations
@@ -60,6 +64,7 @@ from app.core.llm.connection_pool import get_pool_stats
 from app.core.llm.cost_router import get_switch_stats
 from app.core.llm_migration import get_migration_stats
 from app.core.observability.langfuse import get_export_stats
+from app.core.observability.span_metrics import get_span_metrics
 from app.core.security import get_injection_stats
 from app.core.shadow_traffic import get_shadow_stats
 
@@ -388,9 +393,37 @@ def _render_backup_metrics() -> list[str]:
     return lines
 
 
+def _render_span_metrics() -> list[str]:
+    """Render the P-15 span throughput/latency metrics (HELP/TYPE always)."""
+    stats = get_span_metrics()
+    total_metric = "orya_agent_spans_total"
+    avg_metric = "orya_agent_span_duration_ms_avg"
+    max_metric = "orya_agent_span_duration_ms_max"
+    lines = [
+        f"# HELP {total_metric} Finished spans by type and status (P-15).",
+        f"# TYPE {total_metric} counter",
+        f"# HELP {avg_metric} Average finished-span duration in ms by type (P-15).",
+        f"# TYPE {avg_metric} gauge",
+        f"# HELP {max_metric} Maximum finished-span duration in ms by type (P-15).",
+        f"# TYPE {max_metric} gauge",
+    ]
+    for (span_type, status), count in sorted(stats["spans_total"].items()):
+        labels = (
+            f'span_type="{_escape_label(span_type)}",status="{_escape_label(status)}"'
+        )
+        lines.append(f"{total_metric}{{{labels}}} {count}")
+    for span_type, value in sorted(stats["duration_avg_ms"].items()):
+        labels = f'span_type="{_escape_label(span_type)}"'
+        lines.append(f"{avg_metric}{{{labels}}} {value:.3f}")
+    for span_type, value in sorted(stats["duration_max_ms"].items()):
+        labels = f'span_type="{_escape_label(span_type)}"'
+        lines.append(f"{max_metric}{{{labels}}} {value:.3f}")
+    return lines
+
+
 @router.get("/metrics")
 async def metrics() -> Response:
-    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13)."""
+    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13), spans (P-15)."""
     lines = (
         _render_prometheus(get_cache_stats())
         + _render_chaos_metrics()
@@ -404,6 +437,7 @@ async def metrics() -> Response:
         + _render_epoch_metrics()
         + _render_llm_migration_metrics()
         + _render_shadow_metrics()
+        + _render_span_metrics()
     )
     return Response(content="\n".join(lines) + "\n", media_type=PROMETHEUS_MEDIA_TYPE)
 

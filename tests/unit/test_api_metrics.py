@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from app.core.cache import MemoryCache, set_cache
 from app.core.config import clear_settings_cache
 from app.core.cost_tracker import add_cost_total, reset_cost_totals
+from app.core.observability.span_metrics import clear_span_metrics, record_span
 
 _MANAGED_ENV_VARS = frozenset(
     {
@@ -35,9 +36,11 @@ def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     clear_settings_cache()
     set_cache(MemoryCache())
     reset_cost_totals()
+    clear_span_metrics()
     yield
     set_cache(None)
     reset_cost_totals()
+    clear_span_metrics()
     clear_settings_cache()
 
 
@@ -82,6 +85,10 @@ def test_metrics_is_prometheus_text(client: TestClient):
     assert "# TYPE orya_prompt_cache_hits_total counter" in body
     assert "# TYPE orya_prompt_cache_misses_total counter" in body
     assert "# TYPE orya_prompt_cache_hit_rate gauge" in body
+    # P-15: span throughput/latency families (HELP/TYPE always present)
+    assert "# TYPE orya_agent_spans_total counter" in body
+    assert "# TYPE orya_agent_span_duration_ms_avg gauge" in body
+    assert "# TYPE orya_agent_span_duration_ms_max gauge" in body
 
 
 def test_metrics_reports_epoch_counters(client: TestClient):
@@ -180,6 +187,45 @@ def test_metrics_accumulates_across_requests(client: TestClient):
 
     assert 'orya_tool_cache_hits_total{tool="read"} 1' in first
     assert 'orya_tool_cache_hits_total{tool="read"} 2' in second
+
+
+def test_metrics_reports_p15_span_counters(client: TestClient):
+    """P-15: finalized spans reach the throughput/latency Prometheus families."""
+    import time
+
+    from app.core.observability.spans import SpanRecord
+
+    start = time.time()
+    record_span(
+        SpanRecord(
+            provider="openai",
+            model="gpt-4o",
+            trace_id="0" * 32,
+            span_id="0" * 16,
+            start_time=start,
+            end_time=start + 0.1,
+            span_type="llm.call",
+            status="error",
+        )
+    )
+    record_span(
+        SpanRecord(
+            provider="openai",
+            model="gpt-4o",
+            trace_id="0" * 32,
+            span_id="1" * 16,
+            start_time=start,
+            end_time=start + 0.3,
+            span_type="llm.call",
+            status="ok",
+        )
+    )
+
+    body = client.get("/metrics").text
+    assert 'orya_agent_spans_total{span_type="llm.call",status="error"} 1' in body
+    assert 'orya_agent_spans_total{span_type="llm.call",status="ok"} 1' in body
+    assert 'orya_agent_span_duration_ms_avg{span_type="llm.call"} 200.000' in body
+    assert 'orya_agent_span_duration_ms_max{span_type="llm.call"} 300.000' in body
 
 
 def test_cache_stats_endpoint_shape(client: TestClient):

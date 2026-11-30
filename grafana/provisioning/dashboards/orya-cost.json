@@ -1,0 +1,69 @@
+{
+  "uid": "orya-cost",
+  "title": "OryaAgent — Cost",
+  "tags": ["orya", "prod", "p15"],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "10s",
+  "time": {"from": "now-1h", "to": "now"},
+  "templating": {"list": []},
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "USD / sec by model",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "orya-prometheus"},
+          "expr": "sum by (model) (rate(orya_llm_cost_usd_total[5m]))",
+          "legendFormat": "{{model}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Cumulative USD by model",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "orya-prometheus"},
+          "expr": "sum by (model) (orya_llm_cost_usd_total)",
+          "legendFormat": "{{model}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Budget-forced model switches / sec",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "orya-prometheus"},
+          "expr": "sum by (to_model) (rate(orya_cost_aware_switch_total[5m]))",
+          "legendFormat": "→ {{to_model}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "A/B variant spend / sec",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "orya-prometheus"},
+          "expr": "sum by (variant) (rate(orya_experiment_cost_usd[5m]))",
+          "legendFormat": "{{variant}}"
+        }
+      ]
+    }
+  ]
+}
