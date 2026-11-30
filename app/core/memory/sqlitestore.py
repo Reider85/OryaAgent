@@ -18,6 +18,8 @@ from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
+from app.core.config import get_settings
+
 logger = logging.getLogger(__name__)
 
 
@@ -554,9 +556,11 @@ async def get_sqlite_store() -> SQLiteStore:
     """Get the global SQLite store instance."""
     global _sqlite_store
     if _sqlite_store is None:
-        # Get encryption key from environment
+        # Get encryption key from environment; the L1 path comes from settings
+        # (P-13) so compose can persist it outside the container CWD.
         encryption_key = os.getenv("ORYA_SQLCIPHER_KEY")
-        _sqlite_store = SQLiteStore(encryption_key=encryption_key)
+        db_path = get_settings().backup_memory_l1_db
+        _sqlite_store = SQLiteStore(db_path=db_path, encryption_key=encryption_key)
         await _sqlite_store.initialize()
     return _sqlite_store
 

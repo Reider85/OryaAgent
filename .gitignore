@@ -147,6 +147,11 @@ memory/
 # Docker (A-10: .dockerignore is tracked so image builds stay reproducible)
 data/
 
+# P-13 backup artifacts
+backups/
+*.dump
+*.tar.gz.sha256
+
 # Background process runtime (scripts/start.* + stop.*): logs + PID files
 logs/
 

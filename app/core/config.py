@@ -61,6 +61,20 @@ _YAML_FALLBACKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("memory_compact_interval_s",),
     ),
     "sessions_dir": (("ORYA_SESSIONS_DIR",), ("sessions_dir",)),
+    "backup_dir": (("ORYA_BACKUP_DIR",), ("backup", "dir")),
+    "backup_enabled": (("ORYA_BACKUP_ENABLED",), ("backup", "enabled")),
+    "backup_retention_days": (
+        ("ORYA_BACKUP_RETENTION_DAYS",),
+        ("backup", "retention_days"),
+    ),
+    "backup_archive_retention_days": (
+        ("ORYA_BACKUP_ARCHIVE_RETENTION_DAYS",),
+        ("backup", "archive_retention_days"),
+    ),
+    "backup_s3_enabled": (("ORYA_BACKUP_S3_ENABLED",), ("backup", "s3_enabled")),
+    "backup_s3_bucket": (("ORYA_BACKUP_S3_BUCKET",), ("backup", "s3_bucket")),
+    "backup_s3_prefix": (("ORYA_BACKUP_S3_PREFIX",), ("backup", "s3_prefix")),
+    "backup_memory_l1_db": (("ORYA_MEMORY_L1_DB",), ("backup", "memory_l1_db")),
     "permission_policy": (
         ("ORYA_PERMISSION_POLICY", "PERMISSION_POLICY"),
         ("permission_policy",),
@@ -295,6 +309,56 @@ class Settings(BaseSettings):
         default=Path.home() / ".orya" / "sessions",
         validation_alias=AliasChoices("ORYA_SESSIONS_DIR"),
         description="JSONL projection directory ({session_id}.jsonl + .meta.json)",
+    )
+
+    # --- Backup & DR (P-13) -----------------------------------------------
+    backup_dir: Path = Field(
+        default=Path.home() / ".orya" / "backups",
+        validation_alias=AliasChoices("ORYA_BACKUP_DIR"),
+        description="Local backup archive directory (P-13)",
+    )
+    backup_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("ORYA_BACKUP_ENABLED"),
+        description="Kill-switch: disable all backup creation/archiving (P-13)",
+    )
+    backup_retention_days: int = Field(
+        default=30,
+        ge=1,
+        validation_alias=AliasChoices("ORYA_BACKUP_RETENTION_DAYS"),
+        description="Daily backup retention in days (P-13; ROADMAP4 §6.2.9)",
+    )
+    backup_archive_retention_days: int = Field(
+        default=90,
+        ge=1,
+        validation_alias=AliasChoices("ORYA_BACKUP_ARCHIVE_RETENTION_DAYS"),
+        description="S3 cold-archive retention in days (P-13; ROADMAP4 §6.2.9)",
+    )
+    backup_s3_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("ORYA_BACKUP_S3_ENABLED"),
+        description=(
+            "Kill-switch: upload archives/old sessions to S3 (P-13); off by "
+            "default — needs AWS_* credentials or an S3-compatible endpoint"
+        ),
+    )
+    backup_s3_bucket: str = Field(
+        default="orya-backups",
+        validation_alias=AliasChoices("ORYA_BACKUP_S3_BUCKET"),
+        description="S3 bucket for P-13 base backups and session archives",
+    )
+    backup_s3_prefix: str = Field(
+        default="orya",
+        validation_alias=AliasChoices("ORYA_BACKUP_S3_PREFIX"),
+        description="Key prefix inside the P-13 S3 bucket",
+    )
+    backup_memory_l1_db: Path = Field(
+        default=Path("memory_l1.db"),
+        validation_alias=AliasChoices("ORYA_MEMORY_L1_DB"),
+        description=(
+            "L1 SQLite FTS5 file (P-13); relative paths resolve against the "
+            "process CWD — compose pins it into the persisted memory volume"
+        ),
     )
 
     # --- UI (M-15/M-17, M-24) ---------------------------------------------
@@ -1074,6 +1138,8 @@ class Settings(BaseSettings):
         "memory_dir",
         "permissions_path",
         "sessions_dir",
+        "backup_dir",
+        "backup_memory_l1_db",
         "ui_settings_path",
         mode="before",
     )
@@ -1202,6 +1268,15 @@ class Settings(BaseSettings):
             warnings.append(
                 "ORYA_CHAOS_ENABLED=true injects runtime faults — chaos drills "
                 "must run in non-prod only (P-12)"
+            )
+        if not self.backup_enabled:
+            warnings.append(
+                "ORYA_BACKUP_ENABLED is off — no P-13 backups will be created"
+            )
+        if not self.backup_s3_enabled:
+            warnings.append(
+                "ORYA_BACKUP_S3_ENABLED is off — P-13 archives stay local; "
+                "off-site retention needs S3 credentials"
             )
         for name, url in (
             ("DATABASE_URL", self.database_url),

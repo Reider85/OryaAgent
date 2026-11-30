@@ -1,4 +1,4 @@
-.PHONY: dev ui test lint clean install format check check-lint check-format check-type setup db-up db-migrate db-downgrade db-current db-down redis-up redis-down stack-up stack-down stack-infra stack-app stack-obs stack-full version
+.PHONY: dev ui test lint clean install format check check-lint check-format check-type setup db-up db-migrate db-downgrade db-current db-down redis-up redis-down stack-up stack-down stack-infra stack-app stack-obs stack-full version backup backup-list backup-verify backup-restore backup-prune backup-archive backup-s3-prune stack-backup
 
 # Install dependencies
 install:
@@ -104,3 +104,29 @@ stack-obs:
 
 # Alias for full stack (backward compatibility)
 stack-full: stack-up
+
+# Backup & DR (P-13)
+backup:
+	uv run orya backup create
+
+backup-list:
+	uv run orya backup list
+
+backup-verify:
+	uv run orya backup verify $(ID)
+
+backup-restore:
+	uv run orya backup restore $(ID) $(if $(FORCE),--force)
+
+backup-prune:
+	uv run orya backup prune
+
+backup-archive:
+	uv run orya backup archive $(if $(ID),$(ID))
+
+backup-s3-prune:
+	uv run orya backup s3-prune
+
+# PITR stack: postgres with wal-g WAL archiving + daily base backups
+stack-backup:
+	docker compose --profile backup up -d --build

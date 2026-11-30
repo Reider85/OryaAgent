@@ -339,3 +339,46 @@ def test_compose_yaml_is_parseable():
     assert expected_services <= set(services), (
         f"Missing core services: {expected_services - set(services)}"
     )
+
+
+def test_p13_postgres_wal_archiving_is_configured():
+    """P-13: postgres runs wal-g archive_command with S3 env, stays unprofiled."""
+    postgres = _services()["postgres"]
+    assert not postgres.get("profiles")
+    command = " ".join(postgres["command"])
+    assert "wal_level=replica" in command
+    assert "archive_mode=on" in command
+    assert "wal-g wal-push" in command
+    env = postgres["environment"]
+    assert "WALG_S3_PREFIX" in env and "AWS_ACCESS_KEY_ID" in env
+
+
+def test_p13_redis_persistence_is_enabled():
+    """P-13: Redis has AOF everysec + hourly RDB on a persisted volume."""
+    redis = _services()["redis"]
+    command = redis["command"]
+    assert "--appendonly yes" in command
+    assert "--appendfsync everysec" in command
+    assert "--save 3600 1" in command
+    assert "redis_data:/data" in redis["volumes"]
+    assert "redis_data" in _compose()["volumes"]
+
+
+def test_p13_backup_worker_behind_backup_profile():
+    """P-13: the wal-g base-backup worker must not start with bare compose."""
+    worker = _services()["backup-worker"]
+    assert worker["profiles"] == ["backup"]
+    command = " ".join(worker["command"])
+    assert "wal-g backup-push" in command
+    assert "wal-g delete retain" in command
+
+
+def test_p13_backup_mounts_and_minio_bucket():
+    """P-13: the api container persists backups and MinIO has the archive bucket."""
+    api = _services()["api"]
+    assert "./data/backups:/data/backups" in api["volumes"]
+    assert _compose()["x-orya-app-env"]["ORYA_BACKUP_DIR"] == "/data/backups"
+    assert _compose()["x-orya-app-env"]["ORYA_MEMORY_L1_DB"] == (
+        "/data/memory/memory_l1.db"
+    )
+    assert "orya-backups" in _services()["minio"]["command"]

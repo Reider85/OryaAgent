@@ -273,6 +273,10 @@ def main() -> None:
         "--ttl", type=int, default=None, help="Lifetime in seconds (default: settings)"
     )
 
+    from app.core.backup_cli import add_backup_parser
+
+    add_backup_parser(sub)
+
     args = parser.parse_args()
     if args.sandbox:
         os.environ["ORYA_SANDBOX_ENABLED"] = "1"
@@ -344,6 +348,10 @@ def main() -> None:
         message = asyncio.run(_run_db_command())
         logger.info(message)
         print(message)
+    elif args.command == "backup":
+        from app.core.backup_cli import run_backup_command
+
+        raise SystemExit(run_backup_command(args))
     elif args.command == "auth" and args.auth_command == "token":
         from app.core.auth import AuthError, create_token
 

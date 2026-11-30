@@ -816,6 +816,7 @@ Current migrations:
 | *(default)* | `postgres` (16) · `redis` (8, `allkeys-lru`) |
 | `app` | `api` (`deploy/Dockerfile`) · `chainlit` |
 | `observability` | `langfuse` (4.80.0) · `langfuse-worker` · `clickhouse` (26.9) · `minio` · `prometheus` (v3.16.0) · `sampler-proxy` (builds from sibling `../OryaObservability`) · `db-init` · `clickhouse-obs-init` |
+| `backup` | `backup-worker` (daily wal-g base backups, `deploy/Dockerfile.postgres`); postgres itself archives WAL continuously |
 
 ```bash
 # 1. stateful infra only (default Quick Start)
@@ -844,7 +845,11 @@ One image, two commands:
 - `api` → `uvicorn app.main:app` (default `CMD`).
 - `chainlit` → `chainlit run app/ui/chainlit_app.py` (compose overrides `command`).
 
-Multi-stage build on `ghcr.io/astral-sh/uv:python3.12-bookworm-slim`. Installs **ripgrep** (hard dep of `grep`/`glob`) and **libpq5** (for `psycopg`). `alembic.ini` + `alembic/` are copied in or `orya db migrate` fails.
+Multi-stage build on `ghcr.io/astral-sh/uv:python3.12-bookworm-slim`. Installs **ripgrep** (hard dep of `grep`/`glob`) and **libpq5** (for `psycopg`). `alembic.ini` + `alembic/` are copied in or `orya db migrate` fails. `postgresql-client` is installed for `pg_dump`/`pg_restore` (P-13).
+
+### Backup & DR (P-13)
+
+`orya backup create|list|verify|restore|prune|archive` writes a checksummed archive (PostgreSQL custom dump + L0/L1 memory + session JSONL) into `ORYA_BACKUP_DIR`. `restore` unpacks to a staging directory and requires `--force` to overwrite live data. WAL archiving/PITR uses wal-g in `deploy/Dockerfile.postgres`; Redis uses AOF + RDB on a persistent volume. Recovery procedures and RTO/RPO targets are in [`docs/DR.md`](docs/DR.md).
 
 ### Production checklist (A-09 / A-12)
 
@@ -856,8 +861,9 @@ Multi-stage build on `ghcr.io/astral-sh/uv:python3.12-bookworm-slim`. Installs *
 - [ ] `ORYA_COST_ROUTER_ENABLED=true`, `ORYA_COST_BUDGET_DEFAULT_USD`, `ORYA_COST_ROUTER_FALLBACK_MODEL`
 - [ ] `LANGFUSE_HOST` + `LANGFUSE_PUBLIC_KEY` + `LANGFUSE_SECRET_KEY` set (or sampler-proxy in front)
 - [ ] `ORYA_LLM_TRACE_ENABLED=true` (default)
-- [ ] Postgres / Redis persistence volumes
-- [ ] Backups for `~/.orya` (sessions JSONL, permissions) and `ORYA_MEMORY_DIR`
+- [ ] Postgres / Redis persistence volumes (Redis AOF + RDB since P-13)
+- [x] Backups for `~/.orya` (sessions JSONL, permissions) and `ORYA_MEMORY_DIR` — `orya backup create`, see `docs/DR.md` (P-13)
+- [ ] `ORYA_BACKUP_S3_ENABLED=true` + `AWS_*` credentials for off-site archive (P-13)
 
 ---
 
@@ -1090,6 +1096,19 @@ require approval in `auto` mode; the deny-list is always enforced.
 | --- | --- |
 | `ORYA_MEMORY_DIR` | Directory for the six MD files |
 | `ORYA_MEMORY_COMPACT_INTERVAL_SECONDS` | Compactor pass interval (`0` = off) |
+
+### Backup & DR (P-13)
+
+| Var | Effect |
+| --- | --- |
+| `ORYA_BACKUP_DIR` | Local archive directory (default `~/.orya/backups`) |
+| `ORYA_BACKUP_ENABLED` | Kill-switch for backup creation (`false` disables it) |
+| `ORYA_BACKUP_RETENTION_DAYS` | Daily snapshot retention (default 30) |
+| `ORYA_BACKUP_ARCHIVE_RETENTION_DAYS` | S3 cold-archive retention (default 90) |
+| `ORYA_BACKUP_S3_ENABLED` | Off-site archive upload (default `false`; needs `AWS_*` credentials) |
+| `ORYA_BACKUP_S3_BUCKET` | S3 bucket (default `orya-backups`) |
+| `ORYA_BACKUP_S3_PREFIX` | Key prefix inside the bucket (default `orya`) |
+| `ORYA_MEMORY_L1_DB` | L1 SQLite FTS5 file (`memory_l1.db` by default; compose pins it to `/data/memory/`) |
 
 ### GitHub Actions hybrid runner (M-31) & memory extractor (B-22)
 

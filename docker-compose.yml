@@ -16,6 +16,8 @@ x-orya-app-env: &orya-app-env
   DATABASE_URL: postgresql://orya:orya_password@postgres:5432/orya_sessions
   REDIS_URL: redis://redis:6379
   ORYA_MEMORY_DIR: /data/memory
+  ORYA_MEMORY_L1_DB: /data/memory/memory_l1.db
+  ORYA_BACKUP_DIR: /data/backups
   ORYA_SAMPLER_PROXY_URL: http://sampler-proxy:4321
   # A-15 Langfuse OTLP export: traces route through the sampler-proxy
   # (any path is accepted; the proxy forwards to langfuse:3000). Keys must
@@ -69,12 +71,32 @@ x-langfuse-env: &langfuse-env
 
 services:
   postgres:
-    image: postgres:16
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.postgres
+    image: ${ORYA_POSTGRES_IMAGE:-orya-agent-postgres:local}
     restart: unless-stopped
     environment:
       POSTGRES_DB: orya_sessions
       POSTGRES_USER: orya
       POSTGRES_PASSWORD: orya_password
+      WALG_S3_PREFIX: ${WALG_S3_PREFIX:-orya/wal}
+      WALG_S3_ENDPOINT: ${S3_ENDPOINT_URL:-http://minio:9000}
+      WALG_S3_FORCE_PATH_STYLE: "true"
+      AWS_ENDPOINT_URL: ${S3_ENDPOINT_URL:-http://minio:9000}
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minio}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-miniosecret}
+      AWS_DEFAULT_REGION: ${S3_REGION:-auto}
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_command=/usr/local/bin/wal-g wal-push %p
+      - -c
+      - archive_timeout=60
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
@@ -88,14 +110,50 @@ services:
   redis:
     image: redis:8
     restart: unless-stopped
-    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru --appendonly yes --appendfsync everysec --save 3600 1 --dir /data
     ports:
       - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 5s
       retries: 5
+
+  backup-worker:
+    profiles: ["backup"]
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.postgres
+    image: ${ORYA_POSTGRES_IMAGE:-orya-agent-postgres:local}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: orya
+      PGPASSWORD: orya_password
+      WALG_S3_PREFIX: ${WALG_S3_PREFIX:-orya/wal}
+      WALG_S3_ENDPOINT: ${S3_ENDPOINT_URL:-http://minio:9000}
+      WALG_S3_FORCE_PATH_STYLE: "true"
+      AWS_ENDPOINT_URL: ${S3_ENDPOINT_URL:-http://minio:9000}
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minio}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-miniosecret}
+      AWS_DEFAULT_REGION: ${S3_REGION:-auto}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data:ro
+    command:
+      - sh
+      - -c
+      - |
+        while true; do
+          /usr/local/bin/wal-g backup-push /var/lib/postgresql/data || true
+          /usr/local/bin/wal-g delete retain 30 --confirm || true
+          sleep 86400
+        done
 
   api:
     profiles: ["app"]
@@ -129,6 +187,7 @@ services:
       - ${ORYA_WORKSPACE:-.}:/workspace
       - ./data/orya:/root/.orya
       - ./data/memory:/data/memory
+      - ./data/backups:/data/backups
     working_dir: /workspace
     depends_on:
       postgres:
@@ -240,7 +299,7 @@ services:
     restart: unless-stopped
     entrypoint: sh
     # Pre-create the langfuse bucket in the data dir (no init script needed).
-    command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
+    command: -c 'mkdir -p /data/langfuse /data/orya-backups && minio server --address ":9000" --console-address ":9001" /data'
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minio}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-miniosecret}
@@ -413,6 +472,7 @@ services:
 
 volumes:
   postgres_data:
+  redis_data:
   clickhouse_data:
   clickhouse_logs:
   minio_data:

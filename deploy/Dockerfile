@@ -31,8 +31,9 @@ WORKDIR /app
 
 # ripgrep → grep/glob tools; libpq → psycopg (langgraph-checkpoint-postgres)
 # runs the pure-python implementation against the system libpq.
+# postgresql-client → pg_dump/pg_restore for `orya backup` (P-13).
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ripgrep libpq5 \
+    && apt-get install -y --no-install-recommends ripgrep libpq5 postgresql-client \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /app /app

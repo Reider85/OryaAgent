@@ -40,6 +40,8 @@ P-11 adds ``orya_shadow_runs_total`` / ``orya_shadow_degraded_total`` /
 ``orya_shadow_event_log_failures_total`` from ``app.core.shadow_traffic``.
 P-12 adds ``orya_chaos_injection_total{fault}`` from ``app.core.chaos`` —
 deliberate fault injections for the weekly postcondition gate.
+P-13 adds ``orya_backup_*`` counters/gauges from ``app.core.backup`` —
+logical dumps, verification, restores, pruning and S3 archive uploads.
 """
 
 from __future__ import annotations
@@ -48,6 +50,7 @@ from typing import Any
 
 from fastapi import APIRouter, Response
 
+from app.core.backup import get_backup_stats
 from app.core.cache import get_cache_stats
 from app.core.chaos import stats as get_chaos_stats
 from app.core.cost_tracker import get_cost_totals
@@ -350,12 +353,48 @@ def _render_chaos_metrics() -> list[str]:
     return lines
 
 
+def _render_backup_metrics() -> list[str]:
+    """Render P-13 backup counters/gauges (HELP/TYPE always present)."""
+    stats = get_backup_stats()
+    lines: list[str] = []
+    for key, help_text in (
+        ("create", "Backup archives created (P-13)."),
+        ("verify", "Backup verifications run (P-13)."),
+        ("restore", "Backup restores (staging or applied, P-13)."),
+        ("prune", "Backup retention passes (P-13)."),
+        ("archive", "S3 archive uploads (P-13)."),
+        ("failure", "Failed backup operations (P-13)."),
+    ):
+        metric = f"orya_backup_{key}_total"
+        lines.extend(
+            [
+                f"# HELP {metric} {help_text}",
+                f"# TYPE {metric} counter",
+                f"{metric} {stats[key]}",
+            ]
+        )
+    bytes_metric = "orya_backup_bytes_written"
+    last_metric = "orya_backup_last_success_timestamp_seconds"
+    lines.extend(
+        [
+            f"# HELP {bytes_metric} Bytes written by successful backups (P-13).",
+            f"# TYPE {bytes_metric} counter",
+            f"{bytes_metric} {stats['bytes_written']}",
+            f"# HELP {last_metric} Unix timestamp of the last successful backup operation (P-13).",
+            f"# TYPE {last_metric} gauge",
+            f"{last_metric} {float(stats['last_success_ts']):.3f}",
+        ]
+    )
+    return lines
+
+
 @router.get("/metrics")
 async def metrics() -> Response:
-    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12)."""
+    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13)."""
     lines = (
         _render_prometheus(get_cache_stats())
         + _render_chaos_metrics()
+        + _render_backup_metrics()
         + _render_injection_counters()
         + _render_switch_counters()
         + _render_cost_totals()

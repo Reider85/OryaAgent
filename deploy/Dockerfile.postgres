@@ -1,0 +1,14 @@
+# syntax=docker/dockerfile:1
+# P-13: PostgreSQL image with wal-g for WAL archiving / PITR. The archive_command
+# runs inside the database server, so the binary must be present there. Version
+# is pinned; upgrade explicitly after validating a restore drill.
+FROM postgres:16
+
+ARG WALG_VERSION=v3.0.2
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && curl -fsSL "https://github.com/wal-g/wal-g/releases/download/${WALG_VERSION}/wal-g-linux-amd64.tar.gz" \
+       | tar -xz -C /usr/local/bin wal-g \
+    && chmod +x /usr/local/bin/wal-g \
+    && rm -rf /var/lib/apt/lists/*
