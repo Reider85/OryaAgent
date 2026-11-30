@@ -1,0 +1,37 @@
+name: Chaos engineering (weekly)
+
+on:
+  schedule:
+    - cron: "0 6 * * 0"   # 06:00 UTC every Sunday — non-prod postcondition gate
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  chaos-postconditions:
+    name: Chaos postconditions (4 scenarios)
+    if: github.repository == 'Reider85/OryaAgent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ORYA_CHAOS_ENABLED: "true"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.12.17"
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: |
+            **/pyproject.toml
+            **/uv.lock
+          cache-suffix: "uv-0.12.17"
+
+      - run: uv lock --check
+      - run: uv sync --frozen
+
+      - name: Run chaos postcondition suite
+        run: uv run pytest tests/chaos tests/unit/test_chaos_harness.py tests/unit/test_chaos_workflow.py -v

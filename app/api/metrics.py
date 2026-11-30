@@ -38,6 +38,8 @@ canary assignment, scored outcomes, rollbacks and the active ramp from
 P-11 adds ``orya_shadow_runs_total`` / ``orya_shadow_degraded_total`` /
 ``orya_shadow_duration_ms`` / ``orya_shadow_cost_usd`` /
 ``orya_shadow_event_log_failures_total`` from ``app.core.shadow_traffic``.
+P-12 adds ``orya_chaos_injection_total{fault}`` from ``app.core.chaos`` —
+deliberate fault injections for the weekly postcondition gate.
 """
 
 from __future__ import annotations
@@ -47,6 +49,7 @@ from typing import Any
 from fastapi import APIRouter, Response
 
 from app.core.cache import get_cache_stats
+from app.core.chaos import stats as get_chaos_stats
 from app.core.cost_tracker import get_cost_totals
 from app.core.epoch import get_epoch_stats
 from app.core.experiments import get_experiment_stats
@@ -335,11 +338,24 @@ def _render_shadow_metrics() -> list[str]:
     return lines
 
 
+def _render_chaos_metrics() -> list[str]:
+    """Render P-12 fault-injection counts (HELP/TYPE always present)."""
+    metric = "orya_chaos_injection_total"
+    lines = [
+        f"# HELP {metric} Deliberate chaos fault injections by target (P-12).",
+        f"# TYPE {metric} counter",
+    ]
+    for fault, count in sorted(get_chaos_stats().items()):
+        lines.append(f'{metric}{{fault="{_escape_label(fault)}"}} {count}')
+    return lines
+
+
 @router.get("/metrics")
 async def metrics() -> Response:
-    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10)."""
+    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12)."""
     lines = (
         _render_prometheus(get_cache_stats())
+        + _render_chaos_metrics()
         + _render_injection_counters()
         + _render_switch_counters()
         + _render_cost_totals()

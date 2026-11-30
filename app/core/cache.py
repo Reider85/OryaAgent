@@ -54,6 +54,8 @@ from typing import Any, Protocol, runtime_checkable
 
 from langchain_core.messages import ToolMessage
 
+from app.core.chaos import ChaosFault, maybe_fail
+
 logger = logging.getLogger(__name__)
 
 #: Default TTL in seconds (BACKLOG5 M-21: 5 minutes, configurable via
@@ -280,6 +282,11 @@ class CacheWrapper:
     async def get(self, key: str) -> str | None:
         tool = _tool_from_key(key)
         try:
+            maybe_fail(
+                ChaosFault.REDIS_FULL,
+                OSError,
+                "chaos: redis OOM command not allowed",
+            )
             value = await self.redis.get(key)
         except Exception as exc:
             logger.warning("redis cache get failed (%s); treating as miss", exc)
@@ -305,6 +312,11 @@ class CacheWrapper:
     ) -> None:
         effective = self.ttl if ttl is None else ttl
         try:
+            maybe_fail(
+                ChaosFault.REDIS_FULL,
+                OSError,
+                "chaos: redis OOM command not allowed",
+            )
             if effective and effective > 0:
                 await self.redis.set(key, value, ex=max(1, int(effective)))
             else:

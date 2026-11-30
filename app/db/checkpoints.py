@@ -22,6 +22,7 @@ import logging
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg_pool import AsyncConnectionPool
 
+from app.core.chaos import ChaosFault, maybe_fail
 from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -60,6 +61,11 @@ async def get_checkpointer(*, setup: bool = True) -> AsyncPostgresSaver:
     fails with "attached to a different loop").
     """
     global _checkpointer, _pool, _pool_loop
+    maybe_fail(
+        ChaosFault.POSTGRES_DOWN,
+        OSError,
+        "chaos: postgres down",
+    )
     loop = asyncio.get_running_loop()
     if _checkpointer is not None and _pool_loop is loop:
         return _checkpointer

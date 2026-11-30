@@ -1018,6 +1018,24 @@ two correlated rows in `<ORYA_MEMORY_DIR>/shadow_events.jsonl`; `shadow.call`
 spans and `orya_shadow_*` series on `GET /metrics` report outcome and silent
 degrades. `POST /sessions/{id}/resume` is not shadowed (no new prompt version).
 
+### Chaos engineering (P-12)
+
+| Var | Effect |
+| --- | --- |
+| `ORYA_CHAOS_ENABLED` | Kill-switch (default off): allow deterministic fault injection; enable for non-prod drills only |
+| `ORYA_CHAOS_FAULTS` | CSV of faults pre-activated at startup: `oriahs_down`, `postgres_down`, `llm_delay`, `redis_full` |
+| `ORYA_CHAOS_LLM_DELAY_SECONDS` | Delay injected into each LLM attempt while `llm_delay` is active (default `5.0`) |
+
+Faults are injected in-process at existing resilience seams, never by killing
+real infrastructure. Each one degrades through the path that already ships:
+OriaHS → `service unavailable, use grep` + `degraded` readiness, PostgreSQL →
+`MemorySaver` (`degraded=True`) and pool recreation, LLM delay → retry plus
+budget degrade, full Redis → cache miss. No error banner reaches the UI;
+every injection emits a `chaos.injection` span and an
+`orya_chaos_injection_total{fault}` series on `GET /metrics`. The weekly
+`.github/workflows/chaos.yml` gate (Sunday 06:00 UTC, also manually
+dispatchable) runs `pytest tests/chaos` as the postcondition check.
+
 ### Permissions & recovery
 
 | Var | Effect |

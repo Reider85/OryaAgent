@@ -22,6 +22,7 @@ from typing import Any
 
 import asyncpg
 
+from app.core.chaos import ChaosFault, maybe_fail
 from app.core.config import get_settings
 from app.db.rls import TenantPool, wrap_pool
 
@@ -68,6 +69,11 @@ async def get_asyncpg_pool() -> TenantPool:
         logger.debug("Replacing asyncpg pool created on a different event loop")
         _pool = None
         _tenant_pool = None
+    maybe_fail(
+        ChaosFault.POSTGRES_DOWN,
+        OSError,
+        "chaos: postgres down",
+    )
     _pool = await asyncpg.create_pool(
         dsn=settings.database_url,
         min_size=settings.database_pool_size,

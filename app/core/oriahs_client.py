@@ -24,6 +24,7 @@ from typing import Any
 
 import httpx
 
+from app.core.chaos import ChaosFault, maybe_fail
 from app.core.config import get_settings
 from app.core.oriahs_docids import remember_doc_ids
 
@@ -152,6 +153,11 @@ class OriaHSClient:
         """Probe ``GET /health/ready``; a down service is a value, not a raise."""
         started = time.perf_counter()
         try:
+            maybe_fail(
+                ChaosFault.ORIAHS_DOWN,
+                httpx.ConnectError,
+                "chaos: OriaHS down",
+            )
             response = await self._http_client.get("/health/ready")
             body = response.json() if response.content else {}
             status = (
@@ -182,6 +188,11 @@ class OriaHSClient:
         last_error: Exception | None = None
         for attempt in range(self.max_retries):
             try:
+                maybe_fail(
+                    ChaosFault.ORIAHS_DOWN,
+                    httpx.ConnectError,
+                    "chaos: OriaHS down",
+                )
                 response = await self._http_client.post(path, json=payload)
                 if response.status_code >= 500 and attempt + 1 < self.max_retries:
                     last_error = httpx.HTTPStatusError(

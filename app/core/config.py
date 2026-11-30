@@ -645,6 +645,31 @@ class Settings(BaseSettings):
             "cap the run degrades silently instead of being started"
         ),
     )
+    # PROD: chaos engineering fault injection (P-12)
+    chaos_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("CHAOS_ENABLED", "ORYA_CHAOS_ENABLED"),
+        description=(
+            "Kill-switch for chaos fault injection (P-12). Off by default so "
+            "dev/tests/UI keep working; enable only for non-prod drills"
+        ),
+    )
+    chaos_faults: str = Field(
+        default="",
+        validation_alias=AliasChoices("CHAOS_FAULTS", "ORYA_CHAOS_FAULTS"),
+        description=(
+            "P-12: comma-separated faults pre-activated at startup "
+            "(oriahs_down, postgres_down, llm_delay, redis_full)"
+        ),
+    )
+    chaos_llm_delay_seconds: float = Field(
+        default=5.0,
+        ge=0,
+        validation_alias=AliasChoices(
+            "CHAOS_LLM_DELAY_SECONDS", "ORYA_CHAOS_LLM_DELAY_SECONDS"
+        ),
+        description="P-12: injected LLM delay while the llm_delay fault is active",
+    )
     # ALPHA: session-log encryption at rest (A-05)
     session_log_encryption_enabled: bool = Field(
         default=False,
@@ -1172,6 +1197,11 @@ class Settings(BaseSettings):
             warnings.append(
                 "ORYA_PERMISSION_POLICY=auto requires ORYA_SANDBOX_ENABLED=true — "
                 "auto mode is only allowed inside a sandbox (P-08)"
+            )
+        if self.chaos_enabled:
+            warnings.append(
+                "ORYA_CHAOS_ENABLED=true injects runtime faults — chaos drills "
+                "must run in non-prod only (P-12)"
             )
         for name, url in (
             ("DATABASE_URL", self.database_url),
