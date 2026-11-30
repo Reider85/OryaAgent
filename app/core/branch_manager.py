@@ -16,7 +16,7 @@ from typing import Any
 from app.core.memory.md_store import get_md_store
 from app.core.observability.spans import timed_span
 from app.core.session import SessionManager
-from app.db import asyncpg
+from app.db import get_asyncpg_pool
 
 logger = logging.getLogger(__name__)
 
@@ -327,7 +327,7 @@ class BranchManager:
     async def get_branch_performance_metrics(self, session_id: str) -> dict[str, Any]:
         """Get performance metrics for branches of a session."""
         try:
-            async with asyncpg.get_pool().acquire() as conn:
+            async with (await get_asyncpg_pool()).acquire() as conn:
                 # Get branch count
                 branch_count = await conn.fetchval(
                     "SELECT COUNT(*) FROM session_branches WHERE parent_session_id = $1",
@@ -374,7 +374,7 @@ class BranchManager:
                 WHERE parent_session_id = $1
                 ORDER BY created_at DESC
             """
-            async with asyncpg.get_pool().acquire() as conn:
+            async with (await get_asyncpg_pool()).acquire() as conn:
                 branches = await conn.fetch(query, session_id)
 
             return [dict(branch) for branch in branches]

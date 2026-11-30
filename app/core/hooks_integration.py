@@ -24,13 +24,17 @@ class HooksIntegratedToolNode:
     providing the hooks execution functionality required by B-04.
     """
 
-    def __init__(self, tools: list[BaseTool]):
+    def __init__(self, tools: list[BaseTool], handle_tool_errors=None):
         """Initialize the hooks-integrated tool node.
 
         Args:
             tools: List of LangChain tools to execute
+            handle_tool_errors: Error handler forwarded to the inner ToolNode
         """
-        self.tool_node = ToolNode(tools)
+        if handle_tool_errors is None:
+            self.tool_node = ToolNode(tools)
+        else:
+            self.tool_node = ToolNode(tools, handle_tool_errors=handle_tool_errors)
         self.hook_executor = get_hook_executor()
 
     async def ainvoke(

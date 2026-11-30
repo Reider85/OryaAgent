@@ -630,8 +630,11 @@ async def test_failed_tool_is_error_message_not_a_crashed_run(
     assert not result.get("recovery_rounds")
 
 
-async def test_failed_action_asks_for_alternatives_and_retries():
+async def test_failed_action_asks_for_alternatives_and_retries(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
     """The recover node demands alternatives and the loop tries one (M-28)."""
+    _recovery_env(monkeypatch, tmp_path)
     model = _ScriptedModel(
         _ai_with_calls(("boom", {"text": "x"}, "c1")),
         _ai_with_calls(("echo", {"text": "second try"}, "c2")),

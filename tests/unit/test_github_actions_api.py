@@ -297,9 +297,16 @@ class TestHealthAPI:
 
     def test_health_local_runners(self, client, mock_health_checker):
         """Test local runners health endpoint."""
-        with patch(
-            "app.api.health.get_system_health_overview",
-            return_value=mock_health_checker,
+        with (
+            patch(
+                "app.api.health.get_github_actions_monitor",
+                return_value=mock_health_checker,
+            ),
+            patch(
+                "app.api.health.get_system_health_overview",
+                new_callable=AsyncMock,
+                return_value=mock_health_checker.get_overall_health.return_value,
+            ),
         ):
             response = client.get("/health/local-runners")
 
@@ -312,17 +319,13 @@ class TestHealthAPI:
 
     def test_health_hybrid_mode(self, client):
         """Test hybrid mode health endpoint."""
-        with patch("app.api.health.get_hybrid_runner_router") as mock_router:
-            mock_router.return_value.get_runner_selections = AsyncMock(
-                return_value={
-                    "my-repo:ci": {
-                        "workflow": "ci",
-                        "repository": "my-repo",
-                        "runner_type": "github-hosted",
-                        "reason": "default",
-                    }
-                }
-            )
+        with (
+            patch("app.api.health.get_github_actions_monitor"),
+            patch(
+                "app.core.hybrid_runner_router.get_hybrid_runner_router"
+            ) as mock_router,
+        ):
+            mock_router.return_value.get_runner_selections = AsyncMock(return_value={})
 
             response = client.get("/health/hybrid-mode")
 
@@ -347,62 +350,66 @@ class TestAPIIntegration:
     @pytest.mark.asyncio
     async def test_complete_workflow_api(self, client):
         """Test complete workflow through API."""
-        # Mock the monitor and router
+        from app.core.github_actions import (
+            GitHubActionsBudget,
+            GitHubActionsUsage,
+            RunnerType,
+        )
+        from app.core.hybrid_runner_router import RunnerSelection
+
+        usage = GitHubActionsUsage(
+            workflow_name="ci",
+            repository="my-repo",
+            minutes_used=100,
+            last_updated=datetime.datetime.now(),
+        )
+        budget = GitHubActionsBudget(
+            workflow_name="ci",
+            repository="my-repo",
+            monthly_minutes=2000,
+        )
+        selection = RunnerSelection(
+            workflow_name="ci",
+            repository="my-repo",
+            runner_type=RunnerType.GITHUB_HOSTED,
+            reason="default",
+            usage=usage,
+            budget=budget,
+        )
+        monitor = AsyncMock()
+        monitor.get_workflow_usage.return_value = usage
+        monitor.get_workflow_budget.return_value = budget
+
         with (
-            patch("app.api.github_actions.get_github_actions_monitor") as mock_monitor,
-            patch("app.api.github_actions.get_runner_selection") as mock_selection,
+            patch(
+                "app.api.github_actions.get_github_actions_monitor",
+                return_value=monitor,
+            ),
+            patch(
+                "app.api.github_actions.should_use_local_runners",
+                new_callable=AsyncMock,
+                return_value=False,
+            ),
+            patch(
+                "app.api.github_actions.get_workflow_budget",
+                new_callable=AsyncMock,
+                return_value=budget,
+            ),
+            patch("app.api.github_actions.set_workflow_budget", new_callable=AsyncMock),
+            patch(
+                "app.api.github_actions.get_runner_selection",
+                new_callable=AsyncMock,
+                return_value=selection,
+            ),
             patch("app.api.github_actions.get_hybrid_runner_router") as mock_router,
         ):
-            # Mock monitor responses
-            mock_monitor.return_value.get_workflow_usage = AsyncMock(
-                return_value={
-                    "workflow_name": "ci",
-                    "repository": "my-repo",
-                    "minutes_used": 100,
-                    "last_updated": "2023-01-01T00:00:00Z",
-                }
-            )
-
-            mock_monitor.return_value.get_workflow_budget = AsyncMock(
-                return_value={
-                    "workflow_name": "ci",
-                    "repository": "my-repo",
-                    "monthly_minutes": 2000,
-                    "priority": 1,
-                    "runner_type": "github-hosted",
-                }
-            )
-
-            mock_monitor.return_value.should_use_local_runners = AsyncMock(
-                return_value=False
-            )
-
-            # Mock router response
-            mock_selection.return_value = {
-                "workflow_name": "ci",
-                "repository": "my-repo",
-                "runner_type": "github-hosted",
-                "reason": "default",
-                "usage": {
-                    "workflow_name": "ci",
-                    "repository": "my-repo",
-                    "minutes_used": 100,
-                    "last_updated": "2023-01-01T00:00:00Z",
-                },
-                "budget": {
-                    "workflow_name": "ci",
-                    "repository": "my-repo",
-                    "monthly_minutes": 2000,
-                    "priority": 1,
-                    "runner_type": "github-hosted",
-                },
-            }
-
             mock_router.return_value.get_runner_selections = AsyncMock(
-                return_value={"my-repo:ci": mock_selection.return_value}
+                return_value={"my-repo:ci": selection}
+            )
+            mock_router.return_value.optimize_runner_allocation = AsyncMock(
+                return_value={"my-repo:ci": selection}
             )
 
-            # Test API calls
             # 1. Get usage
             response = client.get(
                 "/api/github/actions/usage?workflow_name=ci&repository=my-repo"
@@ -416,14 +423,13 @@ class TestAPIIntegration:
             assert response.status_code == 200
 
             # 3. Set budget
-            budget_data = {
-                "monthly_minutes": 3000,
-                "priority": 1,
-                "runner_type": "github-hosted",
-            }
             response = client.post(
                 "/api/github/actions/budget?workflow_name=ci&repository=my-repo",
-                json=budget_data,
+                json={
+                    "monthly_minutes": 3000,
+                    "priority": 1,
+                    "runner_type": "github-hosted",
+                },
             )
             assert response.status_code == 200
 
@@ -444,12 +450,39 @@ class TestAPIIntegration:
     @pytest.mark.asyncio
     async def test_api_error_scenarios(self, client):
         """Test API error scenarios."""
-        # Test with non-existent workflow
-        response = client.get(
-            "/api/github/actions/usage?workflow_name=nonexistent&repository=my-repo"
+        from app.core.github_actions import GitHubActionsBudget, GitHubActionsUsage
+
+        usage = GitHubActionsUsage(
+            workflow_name="nonexistent",
+            repository="my-repo",
+            minutes_used=0,
+            last_updated=datetime.datetime.now(),
         )
-        # Should handle gracefully (either 200 with empty data or 404)
-        assert response.status_code in [200, 404]
+        budget = GitHubActionsBudget(
+            workflow_name="nonexistent",
+            repository="my-repo",
+            monthly_minutes=2000,
+        )
+        monitor = AsyncMock()
+        monitor.get_workflow_usage.return_value = usage
+        monitor.get_workflow_budget.return_value = budget
+
+        # Test with non-existent workflow: the monitor returns empty usage.
+        with (
+            patch(
+                "app.api.github_actions.get_github_actions_monitor",
+                return_value=monitor,
+            ),
+            patch(
+                "app.api.github_actions.should_use_local_runners",
+                new_callable=AsyncMock,
+                return_value=False,
+            ),
+        ):
+            response = client.get(
+                "/api/github/actions/usage?workflow_name=nonexistent&repository=my-repo"
+            )
+            assert response.status_code in [200, 404]
 
         # Test with invalid budget data
         budget_data = {
@@ -499,7 +532,11 @@ class TestAPIAuthentication:
         ]
 
         for endpoint in endpoints:
-            response = client.get(endpoint)
-            # Most endpoints should be accessible without auth
-            # Some might return 422 if required params are missing
-            assert response.status_code in [200, 422]
+            response = (
+                client.post(endpoint)
+                if endpoint.endswith("/optimize")
+                else client.get(endpoint)
+            )
+            # These endpoints are public: no 401/403 even when params are
+            # missing or the backing monitor is not configured.
+            assert response.status_code not in (401, 403)

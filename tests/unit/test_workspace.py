@@ -107,7 +107,7 @@ async def test_bash_defaults_to_the_session_workspace(
     project.mkdir()
     captured: dict[str, object] = {}
 
-    async def _fake_exec(command, shell, timeout, cwd, env, handle):
+    async def _fake_exec(command, shell, timeout, cwd, env, handle, spec):
         captured["cwd"] = cwd
         return "ok", "", 0, 1.0
 

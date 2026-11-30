@@ -1,6 +1,6 @@
 name: Security Audit Failure
 description: Automatically created when pip-audit detects high/critical vulnerabilities
-title: "[SECURITY] Vulnerability Alert: {{ env.AUDIT_SUMMARY }}"
+title: "[SECURITY] Vulnerability Alert"
 labels: ["security", "dependencies", "automated"]
 assignees: ["Reider85"]
 
@@ -8,39 +8,21 @@ assignees: ["Reider85"]
 
 ## Security Alert Detected
 
-{{ env.AUDIT_SUMMARY }}
+The `pip-audit` gate blocked this release: high/critical vulnerabilities were
+found in the locked dependencies.
 
 ### Vulnerability Summary
-- **Total vulnerabilities found**: {{ env.AUDIT_COUNT }}
-- **High/Critical vulnerabilities**: {{ env.AUDIT_HIGH_CRITICAL }}
+- **Total / high-critical counts**: see the `Audit (block on high/critical)` step output
 - **Audit triggered by**: CI pipeline security check
 
 ### High/Critical Vulnerabilities
 
-{{#each env.AUDIT_JSON.vulnerabilities}}
-{{#if (eq this.severity "CRITICAL")}}
-### 🚨 CRITICAL: {{this.package}} ({{this.cve_id}})
-- **CVSS Score**: {{this.cvss_score}}
-- **Fix Version**: {{this.fix}}
-- **Description**: {{this.vulnerability}}
-
-**Action Required**: Update to patched version immediately or provide security justification.
-
-{{/if}}
-{{#if (eq this.severity "HIGH")}}
-### ⚠️ HIGH: {{this.package}} ({{this.cve_id}})
-- **CVSS Score**: {{this.cvss_score}}
-- **Fix Version**: {{this.fix}}
-- **Description**: {{this.vulnerability}}
-
-**Action Required**: Update to patched version or provide security justification.
-
-{{/if}}
-{{/each}}
+See the `Audit (block on high/critical)` step log in the failing workflow run
+for the exact packages, CVE ids, CVSS scores and fix versions.
 
 ### Next Steps
 
-1. **Update Dependencies**: Run `uv pip install --upgrade <package>` for each vulnerable package
+1. **Update Dependencies**: Run `uv lock --upgrade` / `uv pip install --upgrade <package>` for each vulnerable package
 2. **Review Changes**: Test the updated dependencies in your environment
 3. **Commit Fix**: Create a PR with dependency updates
 4. **Security Review**: For critical issues, involve security team review

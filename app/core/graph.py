@@ -91,9 +91,9 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import ToolException
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.graph.state import CompiledStateGraph
-from langgraph.prebuilt import ToolNode
 from langgraph.types import Command, interrupt
 
+from app.core.chaos import ChaosFault, maybe_delay
 from app.core.config import get_settings
 from app.core.observability.pii import mask_text
 from app.core.observability.spans import (
@@ -316,6 +316,7 @@ async def _ainvoke_with_retry(
     delay = max(0.0, base_delay)
     for attempt in range(1, tries + 1):
         try:
+            await maybe_delay(ChaosFault.LLM_DELAY)
             return await model.ainvoke(messages)
         except Exception as exc:
             if attempt >= tries or not _is_retryable(exc):
@@ -730,9 +731,6 @@ def build_graph(
     """
     graph = StateGraph(RecoveryState)
     tool_list = list(tools)
-    # M-28: convert tool failures into error ToolMessages (langgraph 1.2.x
-    # re-raises them by default, which kills the run on a failed action).
-    ToolNode(tool_list, handle_tool_errors=tool_error_text)
 
     async def tools_node(
         state: RecoveryState,
@@ -751,7 +749,12 @@ def build_graph(
         from app.core.hooks_integration import HooksIntegratedToolNode
 
         # Create hooks-integrated tool node
-        hooks_tool_node = HooksIntegratedToolNode(tool_list)
+        # M-28: tool failures become error ToolMessages; the handler must reach
+        # the ToolNode that actually executes the calls (earlier it was passed
+        # to a discarded instance).
+        hooks_tool_node = HooksIntegratedToolNode(
+            tool_list, handle_tool_errors=tool_error_text
+        )
 
         tool_calls = _pending_tool_calls(state)
         started = time.time()

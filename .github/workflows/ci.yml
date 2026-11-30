@@ -118,7 +118,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      DATABASE_URL: postgresql+asyncpg://orya:orya@localhost:5432/orya_test
+      DATABASE_URL: postgresql://orya:orya@localhost:5432/orya_test
       REDIS_URL: redis://localhost:6379/0
       ORYA_ENV: dev
     steps:
@@ -166,11 +166,14 @@ jobs:
       - run: uv sync --frozen
       - name: Audit (block on high/critical)
         run: |
-          uv run pip-audit --strict --output json > audit.json || true
+          uv export --frozen --no-emit-project --no-dev --no-hashes \
+            --format requirements-txt --output-file requirements-audit.txt
+          uv run pip-audit --strict --format json \
+            --requirement requirements-audit.txt > audit.json || true
           uv run python scripts/audit_gate.py audit.json
         continue-on-error: false
       - name: Audit (report all)
-        run: uv run pip-audit --strict --desc
+        run: uv run pip-audit --requirement requirements-audit.txt --desc
         continue-on-error: true
       - name: File security issue
         if: failure()
@@ -180,7 +183,6 @@ jobs:
         with:
           filename: .github/ISSUE_TEMPLATE/audit_failure.md
           assignees: Reider85
-          labels: security, dependencies
 
   coverage:
     name: Upload coverage to Codecov

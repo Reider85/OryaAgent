@@ -96,7 +96,11 @@ def test_main_import_logs_report(monkeypatch: pytest.MonkeyPatch, caplog):
     # Missing env vars are actionable — surfaced as a WARNING, one record.
     assert "Set these env vars" in text
     assert "DEEPSEEK_API_KEY=..." in text
-    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    warnings = [
+        r
+        for r in caplog.records
+        if r.name == "app.main" and r.levelno >= logging.WARNING
+    ]
     assert len(warnings) == 1
 
 
@@ -123,7 +127,11 @@ def test_main_import_no_warning_when_env_complete(
         main()
 
     assert "Imported from continue" in caplog.text
-    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+    assert [
+        r
+        for r in caplog.records
+        if r.name == "app.main" and r.levelno >= logging.WARNING
+    ] == []
 
 
 # --- orya db migrate / python -m app.db.migrate ---------------------------

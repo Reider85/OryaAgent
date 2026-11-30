@@ -3,7 +3,7 @@
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.core.config import get_settings
 from app.core.github_actions import (
@@ -21,12 +21,19 @@ from app.core.hybrid_runner_router import (
 router = APIRouter(tags=["github-actions"])
 
 
+def _as_dict(value: Any) -> dict[str, Any]:
+    """Accept both model objects and plain dicts from the router seam."""
+    if isinstance(value, dict):
+        return value
+    return value.to_dict()
+
+
 class WorkflowBudgetRequest(BaseModel):
     """Request to set workflow budget."""
 
-    monthly_minutes: int
+    monthly_minutes: int = Field(..., ge=0)
     priority: int = 1
-    runner_type: str = "github-hosted"
+    runner_type: RunnerType = RunnerType.GITHUB_HOSTED
 
 
 class WorkflowUsageResponse(BaseModel):
@@ -53,7 +60,7 @@ class RunnerSelectionResponse(BaseModel):
 
 @router.get("/api/github/actions/usage")
 async def get_github_actions_usage(
-    workflow_name: str = Query(..., description="Name of the workflow"),
+    workflow_name: str = Query(..., min_length=1, description="Name of the workflow"),
     repository: str = Query("default", description="Repository name"),
 ) -> WorkflowUsageResponse:
     """Get current usage for a GitHub Actions workflow."""
@@ -68,7 +75,7 @@ async def get_github_actions_usage(
             repository=usage.repository,
             minutes_used=usage.minutes_used,
             last_updated=usage.last_updated.isoformat(),
-            budget=budget,
+            budget=_as_dict(budget),
             should_use_local=should_local,
         )
     except Exception as e:
@@ -77,13 +84,13 @@ async def get_github_actions_usage(
 
 @router.get("/api/github/actions/budget")
 async def get_github_actions_budget(
-    workflow_name: str = Query(..., description="Name of the workflow"),
+    workflow_name: str = Query(..., min_length=1, description="Name of the workflow"),
     repository: str = Query("default", description="Repository name"),
 ) -> dict[str, Any]:
     """Get budget for a GitHub Actions workflow."""
     try:
         budget = await get_workflow_budget(workflow_name, repository)
-        return budget
+        return _as_dict(budget)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -91,7 +98,7 @@ async def get_github_actions_budget(
 @router.post("/api/github/actions/budget")
 async def set_github_actions_budget(
     request: WorkflowBudgetRequest,
-    workflow_name: str = Query(..., description="Name of the workflow"),
+    workflow_name: str = Query(..., min_length=1, description="Name of the workflow"),
     repository: str = Query("default", description="Repository name"),
 ) -> dict[str, Any]:
     """Set budget for a GitHub Actions workflow."""
@@ -112,7 +119,7 @@ async def set_github_actions_budget(
 
 @router.get("/api/github/actions/runner-selection")
 async def get_runner_selection_endpoint(
-    workflow_name: str = Query(..., description="Name of the workflow"),
+    workflow_name: str = Query(..., min_length=1, description="Name of the workflow"),
     repository: str = Query("default", description="Repository name"),
 ) -> RunnerSelectionResponse:
     """Get recommended runner type for a workflow."""
@@ -124,8 +131,8 @@ async def get_runner_selection_endpoint(
             repository=selection.repository,
             runner_type=selection.runner_type.value,
             reason=selection.reason,
-            usage=selection.usage,
-            budget=selection.budget,
+            usage=_as_dict(selection.usage),
+            budget=_as_dict(selection.budget),
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -145,8 +152,8 @@ async def get_all_runner_selections() -> dict[str, RunnerSelectionResponse]:
                 repository=selection.repository,
                 runner_type=selection.runner_type.value,
                 reason=selection.reason,
-                usage=selection.usage,
-                budget=selection.budget,
+                usage=_as_dict(selection.usage),
+                budget=_as_dict(selection.budget),
             )
 
         return response

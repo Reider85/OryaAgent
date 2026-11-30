@@ -24,6 +24,7 @@ from app.api.skills import router as skills_router
 from app.api.sqlite_store import router as sqlite_store_router
 from app.api.workspace import router as workspace_router
 from app.core.logging_setup import (
+    configure_cli_logging,
     install_file_logger,
     route_uvicorn_logs_to_root,
 )
@@ -87,6 +88,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """
     from app.core.auth.rate_limit import close_rate_limiter, init_rate_limiter
     from app.core.cache import close_cache, init_cache
+    from app.core.chaos import activate_from_settings
     from app.core.config import get_settings
     from app.core.cost_tracker import (
         close_cost_store,
@@ -120,6 +122,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     install_file_logger("api.log", level=_configured_level())
     route_uvicorn_logs_to_root()
 
+    activate_from_settings()
     await init_cache()
     await init_rate_limiter()
     await init_cost_store()
@@ -264,7 +267,10 @@ def main() -> None:
         "token", help="Mint a JWT for a user (prints the token)"
     )
     auth_token.add_argument(
-        "--user", required=True, help="Subject id to encode as the JWT sub claim"
+        "--user", default="dev", help="Subject id to encode as the JWT sub claim"
+    )
+    auth_token.add_argument(
+        "--ttl", type=int, default=None, help="Lifetime in seconds (default: settings)"
     )
 
     args = parser.parse_args()
@@ -274,45 +280,78 @@ def main() -> None:
         parser.print_help()
         return
 
-    if args.command == "import":
-        from app.core.importers import import_config
+    # A-12: config diagnostics run before logging setup so a prod-guard
+    # violation is reported as a readable message, not a traceback.
+    if args.command == "config":
+        from app.core.config_cli import run_config_check, run_config_show
 
-        import_config(args.source)
-    elif args.command == "auth":
-        if args.auth_command == "token":
-            from app.core.auth import create_token
-
-            print(create_token(args.user))
-        else:
-            auth_parser.print_help()
-    elif args.command == "db":
-        # apply_migrations/downgrade/current_revision are async (they run the
-        # sync Alembic machinery via asyncio.to_thread) — calling them without
-        # await made `orya db migrate` a silent no-op (the compose api command
-        # relies on it to schema a fresh database).
-        if args.db_command == "migrate":
-            from app.db.migrate import apply_migrations
-
-            applied = asyncio.run(apply_migrations())
-            if applied:
-                print(f"Applied migrations: {', '.join(applied)}")
-            else:
-                print("No pending migrations.")
-        elif args.db_command == "downgrade":
-            from app.db.migrate import downgrade
-
-            asyncio.run(downgrade(args.revision))
-        elif args.db_command == "current":
-            from app.db.migrate import current_revision
-
-            revision = asyncio.run(current_revision())
-            print(revision or "No migrations applied (baseline)")
-    elif args.command == "config":
         if args.config_command == "show":
-            from app.core.config_cli import print_settings
+            raise SystemExit(run_config_show())
+        if args.config_command == "check":
+            raise SystemExit(run_config_check())
+        config_parser.print_help()
+        raise SystemExit(0)
 
-            print_settings()
-        elif args.config_command == "check":
-            from app.core.config_cli import check_production_readiness
+    from pydantic import ValidationError
 
-            check_production_readiness(fix=args.fix)
+    try:
+        configure_cli_logging()
+    except ValidationError as exc:  # prod-guard / fail-fast misconfiguration
+        raise SystemExit(f"Configuration error: {exc}") from exc
+
+    if args.command == "import":
+        from app.core.llm.importers import IMPORTERS
+
+        report = IMPORTERS[args.source]()
+        lines = [
+            f"Imported from {report.source} ({report.source_path})",
+            f"  Config written:  {report.config_path}",
+            f"  Providers found: {', '.join(report.found_providers) or '(none)'}",
+        ]
+        if report.default_provider:
+            lines.append(
+                f"  Default:         {report.default_provider}/{report.default_model or '?'}"
+            )
+        for note in report.notes:
+            lines.append(f"  Note: {note}")
+        logger.info("\n".join(lines))
+        if report.missing_env_vars:
+            logger.warning(
+                "Set these env vars to activate providers: %s",
+                "; ".join(f"{var}=..." for var in report.missing_env_vars),
+            )
+    elif args.command == "db" and args.db_command in {
+        "migrate",
+        "downgrade",
+        "current",
+    }:
+        from app.db.migrate import apply_migrations, current_revision, downgrade
+
+        async def _run_db_command() -> str:
+            if args.db_command == "migrate":
+                applied = await apply_migrations()
+                if applied:
+                    return "Applied migrations: " + ", ".join(applied)
+                return "No pending migrations."
+            if args.db_command == "downgrade":
+                reverted = await downgrade(args.revision)
+                if reverted:
+                    return "Downgraded from: " + ", ".join(reverted)
+                return f"Already at revision {args.revision}."
+            revision = await current_revision()
+            return f"Current revision: {revision or '(none — database not migrated)'}"
+
+        message = asyncio.run(_run_db_command())
+        logger.info(message)
+        print(message)
+    elif args.command == "auth" and args.auth_command == "token":
+        from app.core.auth import AuthError, create_token
+
+        try:
+            token = create_token(args.user, ttl_s=args.ttl)
+        except AuthError as exc:
+            logger.error("Cannot mint token: %s", exc)
+            raise SystemExit(1) from exc
+        print(token)  # stdout carries the artifact (logs carry diagnostics)
+    else:
+        parser.print_help()

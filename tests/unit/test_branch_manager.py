@@ -49,6 +49,8 @@ class TestBranchManager:
         return {
             "id": str(uuid.uuid4()),
             "name": "test-session",
+            "parent_session_id": str(uuid.uuid4()),
+            "parent_turn_id": str(uuid.uuid4()),
             "created_at": datetime.utcnow(),
             "status": "active",
             "metadata": {},
@@ -60,7 +62,7 @@ class TestBranchManager:
         base_time = datetime.utcnow()
         return [
             {
-                "id": str(uuid.uuid4()),
+                "id": "t-1",
                 "session_id": str(uuid.uuid4()),
                 "turn_number": 1,
                 "messages": [{"role": "user", "content": "Hello"}],
@@ -68,12 +70,20 @@ class TestBranchManager:
                 "created_at": base_time,
             },
             {
-                "id": str(uuid.uuid4()),
+                "id": "t-2",
                 "session_id": str(uuid.uuid4()),
                 "turn_number": 2,
                 "messages": [{"role": "assistant", "content": "Hi there!"}],
                 "tool_calls": [],
                 "created_at": base_time + timedelta(seconds=1),
+            },
+            {
+                "id": "t-3",
+                "session_id": str(uuid.uuid4()),
+                "turn_number": 3,
+                "messages": [{"role": "user", "content": "One more"}],
+                "tool_calls": [],
+                "created_at": base_time + timedelta(seconds=2),
             },
         ]
 
@@ -239,6 +249,7 @@ class TestBranchManager:
         """Test session state copying functionality."""
         # Setup mocks
         branch_manager.session_manager = mock_session_manager
+        mock_session_manager.get_session_turns.return_value = sample_turns
 
         parent_session_id = str(uuid.uuid4())
         branch_session_id = str(uuid.uuid4())
@@ -331,11 +342,14 @@ class TestBranchManager:
         ]
 
         mock_session_manager.get_session_turns.return_value = []  # Mock DB call
-        with patch("app.db.asyncpg.get_pool") as mock_pool:
+        with patch(
+            "app.core.branch_manager.get_asyncpg_pool", new_callable=AsyncMock
+        ) as mock_pool:
             mock_conn = AsyncMock()
-            mock_pool.return_value.acquire.return_value.__aenter__.return_value = (
-                mock_conn
-            )
+            acquire_cm = MagicMock()
+            acquire_cm.__aenter__ = AsyncMock(return_value=mock_conn)
+            acquire_cm.__aexit__ = AsyncMock(return_value=False)
+            mock_pool.return_value.acquire = MagicMock(return_value=acquire_cm)
             mock_conn.fetch.return_value = expected_branches
 
             # Test list branches
@@ -355,6 +369,7 @@ class TestBranchManager:
         branch_manager.session_manager = mock_session_manager
 
         branch_id = str(uuid.uuid4())
+        sample_session["id"] = branch_id
         mock_session_manager.get_session.return_value = sample_session
 
         # Test get branch info
@@ -384,7 +399,12 @@ class TestBranchManager:
 
     @pytest.mark.asyncio
     async def test_delete_branch(
-        self, branch_manager, mock_session_manager, mock_md_store, sample_session
+        self,
+        branch_manager,
+        mock_session_manager,
+        mock_md_store,
+        sample_session,
+        tmp_path,
     ):
         """Test deleting a branch."""
         # Setup mocks
@@ -396,7 +416,9 @@ class TestBranchManager:
 
         # Mock memory directory
         with patch("shutil.rmtree") as mock_rmtree:
-            mock_md_store.get_session_memory_dir.return_value = Path("/tmp/mock_memory")
+            memory_dir = tmp_path / "mock_memory"
+            memory_dir.mkdir()
+            mock_md_store.get_session_memory_dir.return_value = memory_dir
 
             # Test delete branch
             success = await branch_manager.delete_branch(branch_id)

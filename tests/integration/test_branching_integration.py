@@ -9,8 +9,8 @@ import asyncio
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.sessions import router
 from app.db.session_log import create_session, get_session, log_message
+from app.main import app
 
 
 class TestBranchingIntegration:
@@ -18,8 +18,9 @@ class TestBranchingIntegration:
 
     @pytest.fixture
     def client(self):
-        """Create test client for API testing."""
-        return TestClient(router)
+        """Use the full app so FastAPI's middleware stack is installed."""
+        with TestClient(app) as client:
+            yield client
 
     @pytest.fixture
     def sample_session_data(self):

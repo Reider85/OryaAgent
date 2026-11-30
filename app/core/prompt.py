@@ -110,9 +110,17 @@ def tool_descriptions(tools: Sequence[BaseTool] | None) -> str:
             tool_caps = capability_groups.get(tool.name, [])
             tool_to_capability[tool_name] = tool_caps[0] if tool_caps else "basic"
 
+    # Render tools grouped by capability. Tools absent from the capability
+    # registry (test doubles, newly added tools) must still be described.
+    groups = {cap: list(names) for cap, names in capability_groups.items()}
+    grouped_names = {name for names in groups.values() for name in names}
+    for tool_name, capability in tool_to_capability.items():
+        if tool_name not in grouped_names:
+            groups.setdefault(capability, []).append(tool_name)
+
     # Render tools grouped by capability
     rendered = []
-    for capability, tool_names in capability_groups.items():
+    for capability, tool_names in groups.items():
         # Only show tools that are actually available
         available_tools = [t for t in tools if getattr(t, "name", "") in tool_names]
         if not available_tools:

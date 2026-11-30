@@ -157,8 +157,9 @@ async def create_web_session(body: WebSessionCreate) -> WebSessionResponse:
 
 
 @router.post("/list")
-async def list_web_sessions(filters: WebSessionFilter) -> dict[str, Any]:
+async def list_web_sessions(filters: WebSessionFilter | None = None) -> dict[str, Any]:
     """List sessions with search and filtering for Next.js frontend."""
+    filters = filters or WebSessionFilter()
     try:
         # Map status filters
         status_map = {

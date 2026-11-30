@@ -58,12 +58,19 @@ def analyze_audit_results(audit_data: dict[str, Any]) -> list[dict[str, Any]]:
     """Analyze audit results and return vulnerabilities with CVSS scores."""
     vulnerabilities = []
 
-    # Parse pip-audit JSON format
-    results = audit_data.get("results", {})
+    # pip-audit >= 2.20 emits {"dependencies": [{"name", "vulns": [...]}]};
+    # older releases used {"results": {package: [vuln, ...]}}.
+    entries: list[tuple[str, list[dict[str, Any]]]] = []
+    results = audit_data.get("results")
+    if isinstance(results, dict):
+        entries = [(name, vulns) for name, vulns in results.items()]
+    else:
+        for dependency in audit_data.get("dependencies", []):
+            entries.append((dependency.get("name", ""), dependency.get("vulns", [])))
 
-    for package_name, vuln_list in results.items():
+    for package_name, vuln_list in entries:
         for vuln in vuln_list:
-            if not vuln.get("vulnerable"):
+            if vuln.get("vulnerable") is False:
                 continue
 
             # Extract CVE information
@@ -74,16 +81,27 @@ def analyze_audit_results(audit_data: dict[str, Any]) -> list[dict[str, Any]]:
             # Get CVSS score
             cvss_score = get_cvss_score(cve_id)
 
+            fix_versions = vuln.get("fix_versions") or []
+            if fix_versions:
+                first_fix = fix_versions[0]
+                fix = (
+                    first_fix.get("version", "NO FIX AVAILABLE")
+                    if isinstance(first_fix, dict)
+                    else str(first_fix)
+                )
+            else:
+                fix = vuln.get("fix", {}).get("version", "NO FIX AVAILABLE")
+
             vulnerabilities.append(
                 {
                     "package": package_name,
-                    "vulnerability": vuln.get("title", ""),
+                    "vulnerability": vuln.get("description", vuln.get("title", "")),
                     "cve_id": cve_id,
                     "cvss_score": cvss_score,
                     "severity": get_severity_from_cvss(cvss_score)
                     if cvss_score
                     else "UNKNOWN",
-                    "fix": vuln.get("fix", {}).get("version", "NO FIX AVAILABLE"),
+                    "fix": fix,
                 }
             )
 
@@ -146,8 +164,14 @@ def main():
     try:
         with open(audit_file, encoding="utf-8") as f:
             audit_data = json.load(f)
+        if not isinstance(audit_data, dict):
+            raise ValueError("audit output is not a JSON object")
     except Exception as e:
-        print(f"Error reading audit file: {e}")
+        print(f"Error reading audit file {audit_file}: {e}")
+        print(
+            "pip-audit produced no valid JSON; check the audit step log "
+            "(local editable installs need --skip-editable)."
+        )
         sys.exit(1)
 
     vulnerabilities = analyze_audit_results(audit_data)
@@ -161,6 +185,19 @@ def main():
         if v["severity"] in ["CRITICAL", "HIGH"] and v["cvss_score"] is not None
     ]
 
+    issue_data = {
+        "summary": f"Found {len(high_critical)} high/critical vulnerabilities",
+        "total_vulnerabilities": len(vulnerabilities),
+        "high_critical_count": len(high_critical),
+        "vulnerabilities": high_critical,
+        "full_audit": audit_data,
+    }
+    with open(os.environ.get("GITHUB_OUTPUT", os.devnull), "a") as f:
+        print(f"AUDIT_SUMMARY={json.dumps(issue_data['summary'])}", file=f)
+        print(f"AUDIT_COUNT={len(vulnerabilities)}", file=f)
+        print(f"AUDIT_HIGH_CRITICAL={len(high_critical)}", file=f)
+        print(f"AUDIT_JSON={json.dumps(issue_data)}", file=f)
+
     if high_critical:
         print(
             f"BLOCKED: Found {len(high_critical)} high/critical vulnerabilities - BLOCKING RELEASE"
@@ -169,23 +206,6 @@ def main():
         print("1. Update dependencies to patched versions")
         print("2. Or add security exceptions with explicit justification")
         print("3. Or disable this check temporarily (not recommended)")
-
-        # Output JSON for GitHub issue creation
-        issue_data = {
-            "summary": f"Found {len(high_critical)} high/critical vulnerabilities",
-            "total_vulnerabilities": len(vulnerabilities),
-            "high_critical_count": len(high_critical),
-            "vulnerabilities": high_critical,
-            "full_audit": audit_data,
-        }
-
-        # Set environment variables for GitHub issue template
-        with open(os.environ.get("GITHUB_OUTPUT", "/dev/null"), "a") as f:
-            print(f"AUDIT_SUMMARY={json.dumps(issue_data['summary'])}", file=f)
-            print(f"AUDIT_COUNT={len(vulnerabilities)}", file=f)
-            print(f"AUDIT_HIGH_CRITICAL={len(high_critical)}", file=f)
-            print(f"AUDIT_JSON={json.dumps(issue_data)}", file=f)
-
         sys.exit(1)
     else:
         print("APPROVED: No high/critical vulnerabilities found - RELEASE APPROVED")
