@@ -113,6 +113,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     )
     from app.core.mcp_config import get_mcp_config
     from app.core.memory.compactor import compaction_worker
+    from app.core.memory.outbox import start_drain_worker, stop_drain_worker
     from app.core.observability.langfuse import init_exporter, shutdown_exporter
     from app.core.observability.sdk import init_observability_sdk
     from app.core.oriahs_client import close_oriahs_client, get_oriahs_client
@@ -143,6 +144,10 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     compact_task: asyncio.Task | None = None
     if interval > 0:
         compact_task = asyncio.create_task(compaction_worker(interval))
+    settings = get_settings()
+    l2_drain_task: asyncio.Task | None = None
+    if settings.memory_l2_index_enabled and settings.oriahs_enabled:
+        l2_drain_task = await start_drain_worker(settings.memory_l2_drain_interval_s)
     pool = get_connection_pool()
     pool_interval = get_settings().llm_pool_health_interval
     pool_task: asyncio.Task | None = None
@@ -158,6 +163,8 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
             compact_task.cancel()
             with suppress(asyncio.CancelledError):
                 await compact_task
+        if l2_drain_task is not None:
+            await stop_drain_worker()
         if pool_task is not None:
             pool_task.cancel()
             with suppress(asyncio.CancelledError):

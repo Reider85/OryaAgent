@@ -130,6 +130,14 @@ class OriaHSMCPServer:
                                 "default": False,
                                 "description": "Request backend score explanations",
                             },
+                            "collection": {
+                                "type": "string",
+                                "description": "Optional collection (P-18: agent_memory for L2 memories)",
+                            },
+                            "project": {
+                                "type": "string",
+                                "description": "Optional project filter for per-project memory isolation",
+                            },
                         },
                         "required": ["query"],
                     },
@@ -201,6 +209,8 @@ class OriaHSMCPServer:
         rerank = arguments.get("rerank", settings.oriahs_search_rerank)
         fusion = arguments.get("fusion", settings.oriahs_search_fusion)
         explain = arguments.get("explain", settings.oriahs_search_explain)
+        collection = arguments.get("collection")
+        project = arguments.get("project")
 
         if not query:
             raise ValueError("Query is required")
@@ -212,6 +222,10 @@ class OriaHSMCPServer:
         if fusion not in ("rrf", "weighted"):
             raise ValueError("fusion must be 'rrf' or 'weighted'")
 
+        # P-18: per-project isolation is enforced on the backend when it
+        # understands the filter. ``memory_search`` re-checks it locally too.
+        if project and isinstance(filters, dict):
+            filters = {**filters, "project": project}
         try:
             results = await self.client.search(
                 query,
@@ -220,6 +234,7 @@ class OriaHSMCPServer:
                 rerank=rerank,
                 fusion=fusion,
                 explain=explain,
+                collection=collection,
             )
         except httpx.HTTPStatusError as e:
             error_msg = f"OriaHS API error: {e.response.status_code}"

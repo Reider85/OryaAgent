@@ -1110,6 +1110,21 @@ require approval in `auto` mode; the deny-list is always enforced.
 | `ORYA_MEMORY_DIR` | Directory for the six MD files |
 | `ORYA_MEMORY_COMPACT_INTERVAL_SECONDS` | Compactor pass interval (`0` = off) |
 
+### L2 memory / `memory_search` (P-18)
+
+| Var | Effect |
+| --- | --- |
+| `ORYA_MEMORY_SEARCH_ENABLED` | Kill-switch for the semantic (L2) leg; `false` degrades to L1-only |
+| `ORYA_MEMORY_SEARCH_COLLECTION` | OriaHS/Qdrant collection name (default `agent_memory`, 1024-dim Cosine) |
+| `ORYA_MEMORY_SEARCH_PROJECT` | Project tag override (defaults to the current workspace name) |
+| `ORYA_MEMORY_SEARCH_GLOBAL_PROJECT` | Tag shared by globally visible memories (default `__global__`) |
+| `ORYA_MEMORY_SEARCH_TOP_K_MAX` | Upper bound for `memory_search(top_k=…)` (default `20`) |
+| `ORYA_MEMORY_SEARCH_LEXICAL_WEIGHT` | L1 FTS5 weight in the hybrid merge (default `0.4`) |
+| `ORYA_MEMORY_SEARCH_SEMANTIC_WEIGHT` | L2 semantic weight in the hybrid merge (default `0.6`) |
+| `ORYA_MEMORY_L2_INDEX_ENABLED` | Outbox → L2 indexing via OriaHS (default `false`; needs an embedding endpoint) |
+| `ORYA_MEMORY_L2_DRAIN_INTERVAL_SECONDS` | Drain-worker poll interval (default `1.0`) |
+| `ORYA_MEMORY_EMBEDDING_URL` | Optional bge-m3 HTTP embedding endpoint; unset = skip L2 indexing |
+
 ### Backup & DR (P-13)
 
 | Var | Effect |

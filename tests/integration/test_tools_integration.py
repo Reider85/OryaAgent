@@ -44,7 +44,7 @@ lsp_module = importlib.import_module("app.tools.lsp")
 # tools keep their order; P-00 appends ``oriahs_health``, P-01 appends
 # ``oriahs_search``, P-02 appends ``oriahs_index``, P-03 appends
 # ``code_chunker``, P-04 appends the wait/delete pair and P-05 the
-# git-aware reindexer at the end.
+# git-aware reindexer and P-18 memory_search at the end.
 EXPECTED_NAMES = [
     "read",
     "write",
@@ -59,6 +59,7 @@ EXPECTED_NAMES = [
     "oriahs_wait_index",
     "oriahs_delete",
     "reindex_codebase",
+    "memory_search",
 ]
 
 EXPECTED_REQUIRED_ARGS = {
@@ -75,6 +76,7 @@ EXPECTED_REQUIRED_ARGS = {
     "oriahs_wait_index": {"token"},
     "oriahs_delete": {"doc_id"},
     "reindex_codebase": set(),
+    "memory_search": {"query"},
 }
 
 

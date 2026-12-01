@@ -16,6 +16,12 @@ from app.core.memory.audit import (
     drain_memory_audits,
     record_memory_op,
 )
+from app.core.memory.collection import (
+    DEFAULT_COLLECTION_NAME,
+    MemoryCollectionSpec,
+    get_collection_spec,
+    load_collection_spec,
+)
 from app.core.memory.compactor import (
     STRATEGIES,
     CompactionResult,
@@ -24,6 +30,7 @@ from app.core.memory.compactor import (
     get_compactor,
     read_last_compacted,
 )
+from app.core.memory.embeddings import embed_text
 from app.core.memory.md_store import (
     DEFAULT_MAX_BYTES,
     FILES,
@@ -39,11 +46,14 @@ from app.core.memory.models import (
     next_id,
     parse_entries,
 )
+from app.core.memory.project import current_project, is_visible_project
 
 __all__ = [
+    "DEFAULT_COLLECTION_NAME",
     "DEFAULT_MAX_BYTES",
     "FILES",
     "ID_PREFIXES",
+    "MemoryCollectionSpec",
     "KIND_BY_FILE",
     "MAX_BYTES",
     "MEMORY_AUDIT_FILENAME",
@@ -53,10 +63,15 @@ __all__ = [
     "CompactionResult",
     "Compactor",
     "compaction_worker",
+    "current_project",
     "drain_memory_audits",
+    "embed_text",
+    "get_collection_spec",
     "get_compactor",
     "get_md_store",
+    "is_visible_project",
     "kind_for",
+    "load_collection_spec",
     "next_id",
     "parse_entries",
     "read_last_compacted",

@@ -13,6 +13,7 @@ from app.tools.code_chunker import code_chunker
 from app.tools.edit import edit
 from app.tools.glob import glob
 from app.tools.grep import grep
+from app.tools.memory import memory_search
 from app.tools.oriahs import oriahs_health
 from app.tools.oriahs_delete import oriahs_delete
 from app.tools.oriahs_index import oriahs_index
@@ -28,6 +29,7 @@ __all__ = [
     "edit",
     "glob",
     "grep",
+    "memory_search",
     "oriahs_delete",
     "oriahs_health",
     "oriahs_index",

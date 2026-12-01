@@ -60,6 +60,34 @@ _YAML_FALLBACKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("ORYA_MEMORY_COMPACT_INTERVAL_SECONDS",),
         ("memory_compact_interval_s",),
     ),
+    "memory_search_enabled": (
+        ("ORYA_MEMORY_SEARCH_ENABLED",),
+        ("memory_search", "enabled"),
+    ),
+    "memory_search_collection": (
+        ("ORYA_MEMORY_SEARCH_COLLECTION",),
+        ("memory_search", "collection"),
+    ),
+    "memory_search_project": (
+        ("ORYA_MEMORY_SEARCH_PROJECT",),
+        ("memory_search", "project"),
+    ),
+    "memory_search_lexical_weight": (
+        ("ORYA_MEMORY_SEARCH_LEXICAL_WEIGHT",),
+        ("memory_search", "lexical_weight"),
+    ),
+    "memory_search_semantic_weight": (
+        ("ORYA_MEMORY_SEARCH_SEMANTIC_WEIGHT",),
+        ("memory_search", "semantic_weight"),
+    ),
+    "memory_l2_index_enabled": (
+        ("ORYA_MEMORY_L2_INDEX_ENABLED",),
+        ("memory_search", "l2_index_enabled"),
+    ),
+    "memory_embedding_url": (
+        ("ORYA_MEMORY_EMBEDDING_URL",),
+        ("memory_search", "embedding_url"),
+    ),
     "sessions_dir": (("ORYA_SESSIONS_DIR",), ("sessions_dir",)),
     "backup_dir": (("ORYA_BACKUP_DIR",), ("backup", "dir")),
     "backup_enabled": (("ORYA_BACKUP_ENABLED",), ("backup", "enabled")),
@@ -280,6 +308,64 @@ class Settings(BaseSettings):
         default=86400,
         validation_alias=AliasChoices("ORYA_MEMORY_COMPACT_INTERVAL_SECONDS"),
         description="L0 compaction period in seconds (M-27); 0 disables the worker",
+    )
+
+    # --- L2 memory / memory_search tool (P-18) -----------------------------
+    memory_search_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("ORYA_MEMORY_SEARCH_ENABLED"),
+        description="P-18: memory_search kill-switch; disabled still emits a span",
+    )
+    memory_search_collection: str = Field(
+        default="agent_memory",
+        validation_alias=AliasChoices("ORYA_MEMORY_SEARCH_COLLECTION"),
+        description="P-18: OriaHS/Qdrant L2 collection name",
+    )
+    memory_search_project: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("ORYA_MEMORY_SEARCH_PROJECT"),
+        description="P-18: override for the current project (defaults to workspace name)",
+    )
+    memory_search_global_project: str = Field(
+        default="__global__",
+        validation_alias=AliasChoices("ORYA_MEMORY_SEARCH_GLOBAL_PROJECT"),
+        description="P-18: project tag shared by global memory items",
+    )
+    memory_search_top_k_max: int = Field(
+        default=20,
+        ge=1,
+        validation_alias=AliasChoices("ORYA_MEMORY_SEARCH_TOP_K_MAX"),
+        description="P-18: upper bound for memory_search top_k",
+    )
+    memory_search_lexical_weight: float = Field(
+        default=0.4,
+        ge=0.0,
+        le=1.0,
+        validation_alias=AliasChoices("ORYA_MEMORY_SEARCH_LEXICAL_WEIGHT"),
+        description="P-18: L1 FTS5 weight in the hybrid merge",
+    )
+    memory_search_semantic_weight: float = Field(
+        default=0.6,
+        ge=0.0,
+        le=1.0,
+        validation_alias=AliasChoices("ORYA_MEMORY_SEARCH_SEMANTIC_WEIGHT"),
+        description="P-18: L2 semantic weight in the hybrid merge",
+    )
+    memory_l2_index_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("ORYA_MEMORY_L2_INDEX_ENABLED"),
+        description="P-18: outbox → L2 indexing; off until an embedding backend is configured",
+    )
+    memory_l2_drain_interval_s: float = Field(
+        default=1.0,
+        ge=0.0,
+        validation_alias=AliasChoices("ORYA_MEMORY_L2_DRAIN_INTERVAL_SECONDS"),
+        description="P-18: drain-worker poll interval in seconds",
+    )
+    memory_embedding_url: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("ORYA_MEMORY_EMBEDDING_URL"),
+        description="P-18: optional HTTP embedding endpoint (bge-m3) for L2 indexing",
     )
 
     # --- Memory extractor (B-22) -------------------------------------------

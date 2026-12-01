@@ -12,6 +12,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
+from app.core.config import get_settings
 from app.core.memory.sqlitestore import get_sqlite_store
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,7 @@ class MemoryOperationType(Enum):
     SEARCH = "search"
     EXPORT = "export"
     IMPORT = "import"
+    INDEX_L2 = "index_l2"
 
 
 class MemoryOperationStatus(Enum):
@@ -246,6 +248,67 @@ class MemoryOutbox:
         finally:
             self._processing = False
 
+    async def _index_l2(self, data: dict[str, Any]) -> dict[str, Any] | None:
+        """Index one memory through OriaHS (P-18), or skip gracefully."""
+        settings = get_settings()
+        if not settings.memory_l2_index_enabled:
+            return None
+
+        from app.core.memory.collection import get_collection_spec
+        from app.core.memory.embeddings import embed_text
+        from app.core.memory.project import current_project, is_visible_project
+        from app.core.oriahs_client import get_oriahs_client
+
+        memory_id = data.get("memory_id")
+        content = data.get("content")
+        if not memory_id or not content:
+            return None
+        project = data.get("project") or current_project()
+        if not is_visible_project(project):
+            logger.warning("Skipping L2 index for foreign project %s", project)
+            return None
+        embedding = await embed_text(content)
+        if not embedding:
+            return None
+        payload = {
+            "memory_id": memory_id,
+            "type": data.get("type") or "fact",
+            "project": project,
+            "source": data.get("source") or "user_explicit",
+            "created_at": data.get("created_at") or datetime.utcnow().isoformat(),
+            "confidence": data.get("confidence", 1.0),
+        }
+        spec = get_collection_spec()
+        return await get_oriahs_client().index_memory(
+            memory_id, content, embedding, payload=payload, collection=spec.name
+        )
+
+    async def _maybe_index_l2(
+        self, memory_id: str, session_id: str, data: dict[str, Any]
+    ) -> None:
+        """Follow-up L2 indexing after a successful L1 add/update."""
+        if not get_settings().memory_l2_index_enabled:
+            return
+        record = await self._sqlite_store.get_memory(memory_id)
+        if not record:
+            return
+        metadata = record.get("metadata") or {}
+        if not isinstance(metadata, dict):
+            metadata = {}
+        await self._index_l2(
+            {
+                "memory_id": memory_id,
+                "content": record.get("content"),
+                "type": metadata.get("type") or data.get("type") or "fact",
+                "project": metadata.get("project") or data.get("project") or session_id,
+                "source": metadata.get("source")
+                or data.get("source")
+                or "user_explicit",
+                "created_at": record.get("created_at"),
+                "confidence": metadata.get("confidence", 1.0),
+            }
+        )
+
     async def _process_batch(self, batch: list[MemoryOperation]) -> None:
         """Process a batch of operations."""
         if not self._sqlite_store:
@@ -289,10 +352,23 @@ class MemoryOutbox:
                     result = await self._sqlite_store.import_memories(
                         operation.session_id, operation.data["data"]
                     )
+                elif operation.operation_type == MemoryOperationType.INDEX_L2:
+                    result = await self._index_l2(operation.data)
                 else:
                     raise ValueError(
                         f"Unknown operation type: {operation.operation_type}"
                     )
+
+                if operation.operation_type in (
+                    MemoryOperationType.ADD,
+                    MemoryOperationType.UPDATE,
+                ) and isinstance(result, str):
+                    try:
+                        await self._maybe_index_l2(
+                            result, operation.session_id, operation.data
+                        )
+                    except Exception as exc:
+                        logger.warning("L2 indexing skipped for %s: %s", result, exc)
 
                 await self.mark_operation_completed(operation, result)
 
@@ -386,3 +462,10 @@ async def start_drain_worker(
 
     outbox._drain_task = asyncio.create_task(worker())
     return outbox._drain_task
+
+
+async def stop_drain_worker() -> None:
+    """Stop the process-wide drain worker (P-18 lifespan shutdown)."""
+    global _memory_outbox
+    if _memory_outbox is not None:
+        await _memory_outbox.stop_drain_worker()

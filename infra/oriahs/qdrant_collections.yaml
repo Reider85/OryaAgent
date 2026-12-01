@@ -1,0 +1,16 @@
+# P-18: L2 memory collection served by OriaHS (Qdrant backend).
+# OriaHS is the only entry point — never address Qdrant directly (ADR-002).
+collections:
+  - name: agent_memory
+    vector_size: 1024
+    distance: Cosine
+    on_disk_payload: true
+    payload_fields:
+      - memory_id
+      - type
+      - project
+      - source
+      - created_at
+      - confidence
+    embedding_model: bge-m3
+    global_project: __global__

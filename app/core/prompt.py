@@ -48,7 +48,7 @@ logger = logging.getLogger(__name__)
 MEMORY_BLOCK_MAX_CHARS = 8192
 
 #: P-09: bump when the stable section layout changes — it starts a new epoch.
-PROMPT_SCHEMA_VERSION = "v1"
+PROMPT_SCHEMA_VERSION = "v2"
 
 _IDENTITY_BLOCK = """\
 You are OryaAgent, a senior code-agent that helps with software engineering
@@ -230,6 +230,19 @@ def untrusted_content_policy_block() -> str:
     return _UNTRUSTED_POLICY_BLOCK
 
 
+_MEMORY_RETRIEVAL_BLOCK = """\
+# Memory Retrieval
+Use `memory_search` when the user asks about past decisions, earlier work,
+or problems similar to something the project has already solved. It combines
+local lexical memory with semantic memory through OriaHS. Do not call it on
+every turn — only when past context actually helps answer the question."""
+
+
+def memory_retrieval_block() -> str:
+    """P-18: stable instruction for the hybrid memory-search tool."""
+    return _MEMORY_RETRIEVAL_BLOCK
+
+
 def build_stable_prefix(
     tools: Sequence[BaseTool] | None, memory_dir: Path | None = None
 ) -> str:
@@ -241,6 +254,7 @@ def build_stable_prefix(
         format_memory_block(memory_dir),
         behavior_rules_block(),
         untrusted_content_policy_block(),
+        memory_retrieval_block(),
     ]
     return "\n\n".join(sections)
 

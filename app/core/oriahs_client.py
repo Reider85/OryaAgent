@@ -222,7 +222,7 @@ class OriaHSClient:
             line = int(raw_line) if raw_line is not None else None
         except (TypeError, ValueError):
             line = None
-        return {
+        result = {
             "rank": rank,
             "score": hit.get("score", 0.0),
             "path": attributes.get("path")
@@ -238,6 +238,13 @@ class OriaHSClient:
             or "unknown",
             "doc_id": str(hit.get("doc_id")) if hit.get("doc_id") else None,
         }
+        # P-18: memory payload fields travel as attributes on L2 hits. Keep
+        # them alongside the legacy code-search shape so ``memory_search``
+        # can normalize both layers without a second round trip.
+        for key in ("memory_id", "project", "source", "created_at", "confidence"):
+            if key in attributes:
+                result[key] = attributes[key]
+        return result
 
     async def search(
         self,
@@ -247,6 +254,7 @@ class OriaHSClient:
         rerank: bool | None = None,
         fusion: str | None = None,
         explain: bool | None = None,
+        collection: str | None = None,
     ) -> list[dict[str, Any]]:
         """Hybrid search against ``POST /search`` using the fresh schema."""
         settings = get_settings()
@@ -265,6 +273,8 @@ class OriaHSClient:
             "explain": (settings.oriahs_search_explain if explain is None else explain),
             "timeout_ms": 5000,
         }
+        if collection:
+            payload["collection"] = collection
         body = await self._post("/search", payload)
         hits = body.get("hits", body.get("results", []))
         if not isinstance(hits, list):
@@ -296,6 +306,55 @@ class OriaHSClient:
             "content": content,
             "language": language or path.suffix.lstrip(".") or None,
             "attributes": payload_attributes,
+        }
+
+    async def index_memory(
+        self,
+        memory_id: str,
+        content: str,
+        embedding: list[float],
+        *,
+        payload: dict[str, Any],
+        collection: str | None = None,
+    ) -> dict[str, Any]:
+        """Index one L2 memory document through OriaHS ``POST /index`` (P-18).
+
+        The collection and all payload fields come from the P-18 contract;
+        Qdrant is never addressed directly (ADR-002).
+        """
+        effective_collection = collection or get_settings().memory_search_collection
+        attributes = {
+            key: payload[key]
+            for key in (
+                "memory_id",
+                "type",
+                "project",
+                "source",
+                "created_at",
+                "confidence",
+            )
+            if key in payload
+        }
+        attributes.setdefault("source", "memory_outbox")
+        attributes["collection"] = effective_collection
+        body = await self._post(
+            "/index",
+            {
+                "tenant_id": self.tenant_id,
+                "external_ref": f"memory:{memory_id}",
+                "title": memory_id,
+                "content": content,
+                "language": None,
+                "vector": list(embedding),
+                "collection": effective_collection,
+                "attributes": attributes,
+            },
+        )
+        return {
+            "status": body.get("status", "success"),
+            "doc_id": body.get("doc_id"),
+            "memory_id": memory_id,
+            "collection": effective_collection,
         }
 
     async def index_file(self, file_path: str | Path) -> dict[str, Any]:

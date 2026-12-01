@@ -16,6 +16,7 @@ from app.core.prompt import (
     build_system_prompt,
     format_memory_block,
     identity_block,
+    memory_retrieval_block,
     project_context_block,
     tool_descriptions,
     untrusted_content_policy_block,
@@ -86,6 +87,16 @@ def test_behavior_rules_block_present():
     block = behavior_rules_block()
 
     assert "# Behavior Rules" in block
+    assert block in build_system_prompt({"messages": []}, [echo])[0].content
+
+
+def test_memory_retrieval_block_present():
+    """P-18: the model is told when to use memory_search (stable prefix)."""
+    block = memory_retrieval_block()
+
+    assert "# Memory Retrieval" in block
+    assert "memory_search" in block
+    assert "Do not call it on" in block
     assert block in build_system_prompt({"messages": []}, [echo])[0].content
 
 
