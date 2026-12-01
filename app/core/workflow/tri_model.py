@@ -139,6 +139,7 @@ class TriModelPipeline:
         identity: str | None = None,
         model_resolver: ModelResolver | None = None,
         symbolic_classifier: SymbolicClassifier | None = None,
+        tournament_executor: Any = None,
     ) -> None:
         self.planner = planner if planner is not None else planner_model
         self.executor = executor if executor is not None else executor_model
@@ -151,6 +152,7 @@ class TriModelPipeline:
         self.identity = identity
         self.model_resolver = model_resolver
         self.symbolic_classifier = symbolic_classifier
+        self.tournament_executor = tournament_executor
         self._graph: Any = None
         self.total_turns = 0
         self.passed_turns = 0
@@ -164,20 +166,26 @@ class TriModelPipeline:
         builder = StateGraph(TriModelState)
         builder.add_node("plan", self._plan_node)
         builder.add_node("symbolic", self._symbolic_node)
+        builder.add_node("tournament", self._tournament_node)
         builder.add_node("execute", self._execute_node)
         builder.add_node("test", self._test_node)
         builder.add_node("replan", self._replan_node)
         builder.add_edge(START, "plan")
         builder.add_conditional_edges(
             "plan",
-            self._route_after_plan,
-            {"symbolic": "symbolic", "execute": "execute"},
+            self._route_after_plan_tournament,
+            {
+                "symbolic": "symbolic",
+                "tournament": "tournament",
+                "execute": "execute",
+            },
         )
         builder.add_conditional_edges(
             "symbolic",
             self._route_after_symbolic,
             {"test": "test", "execute": "execute"},
         )
+        builder.add_edge("tournament", "test")
         builder.add_edge("execute", "test")
         builder.add_conditional_edges(
             "test",
@@ -254,11 +262,12 @@ class TriModelPipeline:
             state["cost_usd"] = float(state.get("cost_usd", 0.0)) + usd
             return text, response, alias
 
-    def _hot_context(self, plan: Plan) -> str:
+    def _hot_context(self, plan: Plan, state: TriModelState | None = None) -> str:
         """Build a bounded HOT suffix from the per-task DFC instance."""
-        if self.dfc is None:
+        dfc = (state or {}).get("dfc", self.dfc)
+        if dfc is None:
             return plan.dynamic_suffix[:MAX_HOT_CHARS]
-        hot = str(self.dfc.assemble_hot(plan.to_dict()) or "")
+        hot = str(dfc.assemble_hot(plan.to_dict()) or "")
         return hot[:MAX_HOT_CHARS]
 
     def _route_after_plan(self, state: TriModelState) -> str:
@@ -266,6 +275,169 @@ class TriModelPipeline:
         if get_settings().symbolic_shortcut_enabled and state.get("symbolic_tool"):
             return "symbolic"
         return "execute"
+
+    def _route_after_plan_tournament(self, state: TriModelState) -> str:
+        """P-23: only the planner's ``tier=tournament`` starts a tournament."""
+        if get_settings().symbolic_shortcut_enabled and state.get("symbolic_tool"):
+            return "symbolic"
+        plan = state.get("plan")
+        if (
+            plan is not None
+            and getattr(plan, "tier", "") == "tournament"
+            and get_settings().tournament_enabled
+        ):
+            return "tournament"
+        return self._route_after_plan(state)
+
+    def _tournament_state(
+        self,
+        base: TriModelState,
+        plan: Any,
+        criteria: list[str],
+        *,
+        snapshot: Any = None,
+        model: Any = None,
+    ) -> TriModelState:
+        """Build the isolated state one tournament candidate runs against."""
+        return {
+            "task": str(base.get("task", "")),
+            "session_id": str(base.get("session_id", "")),
+            "context": {**(base.get("context") or {}), "criteria": criteria},
+            "tools": base.get("tools") or [],
+            "identity": str(base.get("identity") or "tri-model"),
+            "plan": plan,
+            "dfc": snapshot if snapshot is not None else self.dfc,
+            "executor_model": model,
+            "executor_alias": _model_name(model, "executor")
+            if model is not None
+            else "",
+            "tokens": {},
+            "cost_usd": 0.0,
+            "models": {},
+            "replan_count": 0,
+            "attempts": 1,
+            "started_at": time.time(),
+        }
+
+    async def _tournament_node(self, state: TriModelState) -> dict[str, Any]:
+        """P-23: fan out over configured executors and judge their diffs."""
+        from app.core.workflow.tournament import TournamentExecutor
+
+        started = time.time()
+        plan = state["plan"]
+        context = state.get("context") or {}
+        supplied = context.get("criteria")
+        criteria = (
+            [str(item) for item in supplied]
+            if isinstance(supplied, list) and supplied
+            else [str(item) for item in plan.criteria]
+        )
+        settings = get_settings()
+
+        async def run_candidate(model: Any, snapshot: Any) -> dict[str, Any]:
+            candidate_state = self._tournament_state(
+                state, plan, criteria, snapshot=snapshot, model=model
+            )
+            await self._execute_node(candidate_state)
+            usage = (candidate_state.get("tokens") or {}).get("executor") or {}
+            return {
+                **(candidate_state.get("execution_result") or {}),
+                "input_tokens": usage.get("input", 0),
+                "output_tokens": usage.get("output", 0),
+                "cost_usd": float(candidate_state.get("cost_usd", 0.0) or 0.0),
+            }
+
+        async def run_single(plan_arg: Any, criteria_arg: list[str]) -> dict[str, Any]:
+            single_state = self._tournament_state(state, plan_arg, criteria_arg)
+            await self._execute_node(single_state)
+            usage = (single_state.get("tokens") or {}).get("executor") or {}
+            return {
+                **(single_state.get("execution_result") or {}),
+                "input_tokens": usage.get("input", 0),
+                "output_tokens": usage.get("output", 0),
+                "cost_usd": float(single_state.get("cost_usd", 0.0) or 0.0),
+            }
+
+        async def symbolic_fallback() -> bool:
+            shortcut = await try_symbolic_shortcut(
+                str(state.get("task", "")),
+                tools=state.get("tools") or [],
+                policy=self.policy,
+                classifier=self.symbolic_classifier,
+                session_id=str(state.get("session_id", "")),
+            )
+            if shortcut is None or shortcut.needs_confirm:
+                return False
+            symbolic_metrics.count_fallback()
+            state["tournament_symbolic"] = shortcut  # type: ignore[typeddict-item]
+            return True
+
+        executor = self.tournament_executor or TournamentExecutor(
+            dfc=self.dfc,
+            tools=state.get("tools") or [],
+            policy=self.policy,
+            identity=state.get("identity"),
+            budget_usd=settings.tournament_max_cost_usd,
+            run_candidate=run_candidate,
+            run_single=run_single,
+            symbolic_fallback=symbolic_fallback,
+        )
+        try:
+            result = await executor.run(
+                plan, criteria, budget_usd=settings.tournament_max_cost_usd
+            )
+        except Exception as exc:
+            # Fail open: a misconfigured judge/model must not take down the turn.
+            logger.warning("tournament unavailable (P-23); regular executor: %s", exc)
+            return await self._execute_node(state)
+        winner = result.winner
+        shortcut = state.get("tournament_symbolic")
+        if winner is None and shortcut is not None:
+            diff = f"### {shortcut.tool}\n{shortcut.output}"
+            winner_text = shortcut.output
+        else:
+            diff = winner.diff if winner else ""
+            winner_text = winner.output if winner else ""
+        execution_result = {
+            "success": result.verdict in ("pass", "degraded") or winner is not None,
+            "message": winner_text,
+            "tools_used": list(winner.tools_used) if winner else [],
+            "output": winner_text,
+            "diff": diff,
+            "test_log": (
+                f"tournament verdict={result.verdict}, replans={result.replans}"
+            ),
+            "tournament": result.to_dict(),
+        }
+        tokens = {
+            role: dict(values) for role, values in (state.get("tokens") or {}).items()
+        }
+        phase = tokens.setdefault("executor", {"input": 0, "output": 0})
+        for candidate in result.candidates:
+            phase["input"] += int(candidate.tokens.get("input", 0))
+            phase["output"] += int(candidate.tokens.get("output", 0))
+        models = dict(state.get("models") or {})
+        if winner:
+            models["executor"] = winner.alias
+        passed = result.verdict in ("pass", "degraded") or winner is not None
+        return {
+            "execution_result": execution_result,
+            "diff": diff,
+            "test_log": str(execution_result["test_log"]),
+            "verdict": Verdict(
+                verdict="pass" if passed else "fail",
+                message=str(execution_result["test_log"]),
+                confidence=1.0,
+                failed_criteria=[] if passed else list(criteria),
+                execution_diff=diff,
+            ),
+            "tokens": tokens,
+            "models": models,
+            "cost_usd": float(state.get("cost_usd", 0.0)) + result.cost_usd,
+            "tournament_used": True,
+            "tournament_result": result.to_dict(),
+            "execution_duration_ms": (time.time() - started) * 1000,
+        }
 
     def _route_after_symbolic(self, state: TriModelState) -> str:
         """A usable shortcut goes straight to the tester; otherwise execute."""
@@ -467,9 +639,15 @@ class TriModelPipeline:
             criteria="\n".join(f"- {c}" for c in plan.criteria),
             prefetch_hints="\n".join(f"- {h}" for h in plan.prefetch_hints),
             tier=tier,
-            hot_context=self._hot_context(plan),
+            hot_context=self._hot_context(plan, state),
         )
-        model, _ = await self._resolve_model(state, "executor", tier)
+        injected = state.get("executor_model")
+        if injected is not None:
+            model = injected
+            alias = str(state.get("executor_alias") or _model_name(model, "executor"))
+            state.setdefault("models", {})["executor"] = alias
+        else:
+            model, _ = await self._resolve_model(state, "executor", tier)
         with timed_span(
             span_type="agent.execute",
             name="agent.execute",
@@ -584,6 +762,10 @@ class TriModelPipeline:
         """pass → END; symbolic fail → one executor retry; else replan/END."""
         verdict = state.get("verdict")
         value = verdict.verdict if verdict else "fail"
+        if state.get("tournament_used"):
+            # The tournament owns its bounded 2 replans; do not add more.
+            count_verdict(value)
+            return "end"
         if state.get("symbolic_fallback") and not state.get("executor_fallback_done"):
             symbolic_metrics.count_fallback()
             return "execute"
@@ -684,6 +866,7 @@ class TriModelPipeline:
             test_log=str(state.get("test_log", "")),
             models=dict(state.get("models") or {}),
             symbolic_used=bool(state.get("symbolic_used", False)),
+            tournament_result=state.get("tournament_result"),
         )
         self.total_turns += 1
         if verdict.verdict == "pass":
@@ -731,6 +914,7 @@ class TurnResult:
         test_log: str = "",
         models: dict[str, str] | None = None,
         symbolic_used: bool = False,
+        tournament_result: dict[str, Any] | None = None,
     ) -> None:
         self.plan = plan
         self.execution_result = execution_result
@@ -747,6 +931,7 @@ class TurnResult:
         self.test_log = test_log
         self.models = models or {}
         self.symbolic_used = symbolic_used
+        self.tournament_result = tournament_result
 
     def to_dict(self) -> dict[str, Any]:
         """JSON-ready view of the turn."""
@@ -766,6 +951,7 @@ class TurnResult:
             "test_log": self.test_log,
             "models": self.models,
             "symbolic_used": self.symbolic_used,
+            "tournament_result": self.tournament_result,
         }
 
 

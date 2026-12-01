@@ -31,6 +31,8 @@ class TriModelState(TypedDict, total=False):
     symbolic_fallback: bool
     symbolic_confirm: bool
     executor_fallback_done: bool
+    tournament_used: bool
+    tournament_result: dict[str, Any]
     started_at: float
     plan_duration_ms: float
     execution_duration_ms: float

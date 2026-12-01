@@ -997,6 +997,43 @@ confidence threshold and collects `(predicted, actual)` pairs for DPO.
 `orya_predictive_planner_accuracy`, `orya_predictive_planner_miss_total` and
 `orya_dfc_heat_hit_rate`. LoRA fine-tuning remains a future extension.
 
+### Tournament + judge-mcp (P-23)
+
+When the planner emits `tier=tournament`, the tri-model graph runs
+`TournamentExecutor` instead of one executor: N parallel executors (each with
+its own `dfc.snapshot()`) plus `judge.select_winner` from the separate
+judge-mcp server. Latency is `max(N)`; an estimated cost above the budget
+degrades to a single executor **before** any model starts. Judge disagreement
+replans at most twice, then returns `verdict=fail`.
+
+| Var | Effect |
+| --- | --- |
+| `ORYA_TOURNAMENT_ENABLED` | Kill-switch — default on; `false` restores degrade-to-large |
+| `ORYA_TOURNAMENT_N` | Parallel executor count (default `3`, max `8`) |
+| `ORYA_TOURNAMENT_MODELS` | Comma-separated `models.yaml` aliases (default `claude-sonnet-3.5,deepseek-chat,claude-haiku-3.5`) |
+| `ORYA_TOURNAMENT_TEMPERATURES` | Comma-separated temperatures aligned with the aliases (default `0.3,0.7,1.0`) |
+| `ORYA_TOURNAMENT_MAX_COST_USD` | Estimated per-turn budget (default `0.10`) |
+| `ORYA_TOURNAMENT_MAX_REPLANS` | Bounded replans on disagreement (default `2`, max `2`) |
+| `ORYA_TOURNAMENT_JUDGE_MODEL` | Judge alias (default `claude-sonnet-3.5`) |
+| `ORYA_JUDGE_MCP_ENABLED` | Call judge over MCP (default `false` = in-process judge) |
+| `ORYA_JUDGE_MCP_URL` | judge-mcp facade URL (default `http://localhost:8766`) |
+
+Env wins over YAML, YAML over defaults — `~/.orya/config.yaml`:
+
+```yaml
+tournament:
+  models: ["claude-sonnet-3.5", "deepseek-chat", "claude-haiku-3.5"]
+```
+
+`agent.tournament` spans carry `tournament.n` / `tournament.models` /
+`tournament.degraded` / `winner_idx` / `judge.model` / `judge.cost`;
+`judge.call` spans carry `judge.model` / `judge.cost`. `/metrics` exposes
+`orya_tournament_total{verdict}`, `orya_tournament_cost_usd`,
+`orya_tournament_win_rate`, `orya_tournament_replan_total` and
+`orya_tournament_degraded_total`. In the `app` compose profile the
+`judge-mcp` service (HTTP facade on `8766`) is started alongside `oriahs-mcp`;
+bare `docker compose up -d` stays postgres+redis only.
+
 ### Auth / CORS (A-00)
 
 | Var | Effect |

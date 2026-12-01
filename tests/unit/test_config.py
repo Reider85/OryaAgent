@@ -118,6 +118,30 @@ def test_defaults():
     assert s.nextjs_port == 3000
 
 
+def test_tournament_p23_defaults_and_aliases(monkeypatch: pytest.MonkeyPatch):
+    s = get_settings()
+    assert s.tournament_enabled is True
+    assert s.tournament_n == 3
+    assert s.tournament_models == ("claude-sonnet-3.5,deepseek-chat,claude-haiku-3.5")
+    assert s.tournament_temperatures == "0.3,0.7,1.0"
+    assert s.tournament_max_cost_usd == 0.10
+    assert s.tournament_max_replans == 2
+    assert s.tournament_judge_model == "claude-sonnet-3.5"
+    assert s.judge_mcp_enabled is False
+    assert s.judge_mcp_url == "http://localhost:8766"
+
+    monkeypatch.setenv("ORYA_TOURNAMENT_ENABLED", "false")
+    monkeypatch.setenv("TOURNAMENT_N", "2")
+    monkeypatch.setenv("ORYA_TOURNAMENT_MAX_COST_USD", "0.05")
+    monkeypatch.setenv("ORYA_JUDGE_MCP_ENABLED", "true")
+    clear_settings_cache()
+    s = get_settings()
+    assert s.tournament_enabled is False
+    assert s.tournament_n == 2
+    assert s.tournament_max_cost_usd == 0.05
+    assert s.judge_mcp_enabled is True
+
+
 def test_oriahs_search_p01_defaults_and_aliases(monkeypatch: pytest.MonkeyPatch):
     s = get_settings()
     assert s.oriahs_search_enabled is True

@@ -60,6 +60,10 @@ P-21 adds ``orya_symbolic_shortcut_usage`` / ``orya_symbolic_shortcut_fallback_t
 from the deterministic-intent classifier (``app.core.workflow.symbolic_metrics``).
 P-22 adds ``orya_predictive_planner_accuracy`` / ``orya_predictive_planner_miss_total``
 and ``orya_dfc_heat_hit_rate`` from the background planner and Heat Cache.
+P-23 adds ``orya_tournament_total{verdict}`` / ``orya_tournament_cost_usd`` /
+``orya_tournament_win_rate`` / ``orya_tournament_replan_total`` /
+``orya_tournament_degraded_total`` from the parallel-executor tournament
+(``app.core.workflow.tournament_metrics``).
 """
 
 from __future__ import annotations
@@ -87,6 +91,7 @@ from app.core.shadow_traffic import get_shadow_stats
 from app.core.workflow.metrics import get_tri_model_stats
 from app.core.workflow.predictive_metrics import get_predictive_stats
 from app.core.workflow.symbolic_metrics import get_symbolic_stats
+from app.core.workflow.tournament_metrics import get_tournament_stats
 
 router = APIRouter(tags=["metrics"])
 
@@ -509,6 +514,38 @@ def _render_tri_model_metrics() -> list[str]:
     return lines
 
 
+def _render_tournament_metrics() -> list[str]:
+    """Render the P-23 verdict/cost/win-rate series (HELP/TYPE always present)."""
+    stats = get_tournament_stats()
+    lines = [
+        "# HELP orya_tournament_total Tournament outcomes by verdict (P-23).",
+        "# TYPE orya_tournament_total counter",
+    ]
+    for verdict in ("pass", "fail", "replan", "all_failed", "degraded"):
+        label = _escape_label(verdict)
+        lines.append(
+            f'orya_tournament_total{{verdict="{label}"}} '
+            f"{stats['verdicts'].get(verdict, 0)}"
+        )
+    lines.extend(
+        [
+            "# HELP orya_tournament_cost_usd USD spent by tournaments and judges (P-23).",
+            "# TYPE orya_tournament_cost_usd counter",
+            f"orya_tournament_cost_usd {stats['cost_usd']}",
+            "# HELP orya_tournament_win_rate Share of tournaments with a judge winner (P-23).",
+            "# TYPE orya_tournament_win_rate gauge",
+            f"orya_tournament_win_rate {stats['win_rate']}",
+            "# HELP orya_tournament_replan_total Bounded replans after judge disagreement (P-23).",
+            "# TYPE orya_tournament_replan_total counter",
+            f"orya_tournament_replan_total {stats['replans']}",
+            "# HELP orya_tournament_degraded_total Cost-driven single-executor degrades (P-23).",
+            "# TYPE orya_tournament_degraded_total counter",
+            f"orya_tournament_degraded_total {stats['degrades']}",
+        ]
+    )
+    return lines
+
+
 def _render_symbolic_metrics() -> list[str]:
     """Render the P-21 shortcut gauge/fallback counter (HELP/TYPE always present)."""
     stats = get_symbolic_stats()
@@ -580,7 +617,7 @@ def _render_learn_metrics() -> list[str]:
 
 @router.get("/metrics")
 async def metrics() -> Response:
-    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13), spans (P-15), prefetch (P-16), tri-model (B-25), learn-reuse (P-19), batch (P-20), symbolic shortcut (P-21), predictive planner (P-22)."""
+    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13), spans (P-15), prefetch (P-16), tri-model (B-25), learn-reuse (P-19), batch (P-20), symbolic shortcut (P-21), predictive planner (P-22), tournament (P-23)."""
     lines = (
         _render_prometheus(get_cache_stats())
         + _render_chaos_metrics()
@@ -597,6 +634,7 @@ async def metrics() -> Response:
         + _render_span_metrics()
         + _render_prefetch_metrics()
         + _render_tri_model_metrics()
+        + _render_tournament_metrics()
         + _render_symbolic_metrics()
         + _render_predictive_metrics()
         + _render_heat_metrics()

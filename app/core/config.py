@@ -743,6 +743,85 @@ class Settings(BaseSettings):
             "and ignores this value)"
         ),
     )
+    # PROD: tournament executor + judge-mcp (P-23)
+    tournament_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("TOURNAMENT_ENABLED", "ORYA_TOURNAMENT_ENABLED"),
+        description=(
+            "P-23 kill-switch: when the planner emits tier=tournament the "
+            "tri-model graph runs TournamentExecutor instead of one executor; "
+            "false keeps the previous degrade-to-large behaviour"
+        ),
+    )
+    tournament_n: int = Field(
+        default=3,
+        validation_alias=AliasChoices("TOURNAMENT_N", "ORYA_TOURNAMENT_N"),
+        ge=1,
+        le=8,
+        description="Number of parallel tournament executors (P-23, default 3)",
+    )
+    tournament_models: str = Field(
+        default="claude-sonnet-3.5,deepseek-chat,claude-haiku-3.5",
+        validation_alias=AliasChoices("TOURNAMENT_MODELS", "ORYA_TOURNAMENT_MODELS"),
+        description=(
+            "Comma-separated models.yaml aliases for the tournament executors "
+            "(P-23); an explicit env/.env value wins over tournament.models in "
+            "the user config"
+        ),
+    )
+    tournament_temperatures: str = Field(
+        default="0.3,0.7,1.0",
+        validation_alias=AliasChoices(
+            "TOURNAMENT_TEMPERATURES", "ORYA_TOURNAMENT_TEMPERATURES"
+        ),
+        description=(
+            "Comma-separated sampling temperatures aligned with "
+            "tournament_models (P-23); empty entries use the provider default"
+        ),
+    )
+    tournament_max_cost_usd: float = Field(
+        default=0.10,
+        validation_alias=AliasChoices(
+            "TOURNAMENT_MAX_COST_USD", "ORYA_TOURNAMENT_MAX_COST_USD"
+        ),
+        ge=0.0,
+        description=(
+            "Estimated per-turn tournament budget in USD (P-23): exceeding it "
+            "degrades to a single executor before any model is started"
+        ),
+    )
+    tournament_max_replans: int = Field(
+        default=2,
+        validation_alias=AliasChoices(
+            "TOURNAMENT_MAX_REPLANS", "ORYA_TOURNAMENT_MAX_REPLANS"
+        ),
+        ge=0,
+        le=2,
+        description="Bounded replans on tournament disagreement (P-23, max 2)",
+    )
+    tournament_judge_model: str = Field(
+        default="claude-sonnet-3.5",
+        validation_alias=AliasChoices(
+            "TOURNAMENT_JUDGE_MODEL", "ORYA_TOURNAMENT_JUDGE_MODEL"
+        ),
+        description=(
+            "models.yaml alias used by the small judge model behind "
+            "judge.select_winner (P-23)"
+        ),
+    )
+    judge_mcp_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("JUDGE_MCP_ENABLED", "ORYA_JUDGE_MCP_ENABLED"),
+        description=(
+            "Call judge-mcp over its HTTP facade (P-23); false calls the same "
+            "judge in-process so local runs and tests need no extra server"
+        ),
+    )
+    judge_mcp_url: str = Field(
+        default="http://localhost:8766",
+        validation_alias=AliasChoices("JUDGE_MCP_URL", "ORYA_JUDGE_MCP_URL"),
+        description="judge-mcp HTTP facade base URL (P-23)",
+    )
     # PROD: multi-tenant row-level security (P-06)
     rls_enabled: bool = Field(
         default=False,
@@ -1612,6 +1691,14 @@ def tiered_router_block(config: dict | None = None) -> dict:
     if config is None:
         config = load_expanded_user_config()
     block = config.get("tiered_router")
+    return block if isinstance(block, dict) else {}
+
+
+def tournament_block(config: dict | None = None) -> dict:
+    """Return the ``tournament:`` section of the user config (expanded, P-23)."""
+    if config is None:
+        config = load_expanded_user_config()
+    block = config.get("tournament")
     return block if isinstance(block, dict) else {}
 
 

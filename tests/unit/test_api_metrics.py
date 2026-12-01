@@ -107,6 +107,38 @@ def test_metrics_is_prometheus_text(client: TestClient):
     assert "# TYPE orya_learn_reused_total gauge" in body
     assert "# TYPE orya_memory_l0_bytes gauge" in body
     assert "# TYPE orya_memory_l1_bytes gauge" in body
+    # P-23: tournament verdict/cost/win-rate families (HELP/TYPE always present)
+    assert "# TYPE orya_tournament_total counter" in body
+    assert 'orya_tournament_total{verdict="pass"} 0' in body
+    assert "# TYPE orya_tournament_cost_usd counter" in body
+    assert "# TYPE orya_tournament_win_rate gauge" in body
+    assert "# TYPE orya_tournament_replan_total counter" in body
+    assert "# TYPE orya_tournament_degraded_total counter" in body
+
+
+def test_metrics_reports_tournament_counters(client: TestClient):
+    """P-23: seeded tournament stats reach Prometheus text."""
+    from app.core.workflow.tournament_metrics import (
+        add_cost,
+        count_degrade,
+        count_verdict,
+        reset_tournament_stats,
+    )
+
+    reset_tournament_stats()
+    try:
+        count_verdict("pass")
+        count_verdict("fail")
+        count_degrade()
+        add_cost(0.123)
+        body = client.get("/metrics").text
+        assert 'orya_tournament_total{verdict="pass"} 1' in body
+        assert 'orya_tournament_total{verdict="fail"} 1' in body
+        assert "orya_tournament_cost_usd 0.123" in body
+        assert "orya_tournament_win_rate 0.5" in body
+        assert "orya_tournament_degraded_total 1" in body
+    finally:
+        reset_tournament_stats()
 
 
 def test_metrics_reports_epoch_counters(client: TestClient):

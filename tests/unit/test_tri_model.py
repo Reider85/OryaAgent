@@ -202,7 +202,10 @@ async def test_dfc_hot_context_is_injected_into_executor_prompt() -> None:
     assert "KEY: value" in executor.messages[0][1].content
 
 
-async def test_synthetic_dataset_pass_and_replan_rates() -> None:
+async def test_synthetic_dataset_pass_and_replan_rates(monkeypatch: Any) -> None:
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "tournament_enabled", False, raising=False)
     fixture = Path(__file__).resolve().parents[1] / "fixtures" / "synthetic_dataset.yml"
     data = yaml.safe_load(fixture.read_text(encoding="utf-8"))
     scenarios = data["scenarios"]
@@ -228,3 +231,89 @@ async def test_synthetic_dataset_pass_and_replan_rates() -> None:
     assert pass_rate > 0.75
     assert replan_rate < 0.2
     assert tri_model.VALID_TIERS == ("small", "large", "tournament")
+
+
+TOURNAMENT_PLAN_JSON = json.dumps(
+    {
+        "steps": ["read", "edit"],
+        "criteria": ["tests pass"],
+        "prefetch_hints": [],
+        "tier": "tournament",
+    }
+)
+
+
+class FakeTournamentExecutor:
+    def __init__(self, result: Any) -> None:
+        self.result = result
+        self.calls: list[Any] = []
+
+    async def run(
+        self, plan: Any, criteria: list[str], budget_usd: float = 0.10
+    ) -> Any:
+        self.calls.append((plan, criteria, budget_usd))
+        return self.result
+
+
+def _tournament_result(verdict: str = "pass") -> Any:
+    from app.core.workflow.tournament import ExecutorCandidate, TournamentResult
+
+    winner = ExecutorCandidate(
+        alias="alias-0", diff="winner diff", output="winner output", cost_usd=0.01
+    )
+    return TournamentResult(
+        verdict=verdict,
+        winner_idx=0 if verdict in ("pass", "degraded") else None,
+        winner=winner if verdict in ("pass", "degraded") else None,
+        candidates=[winner],
+        cost_usd=0.02,
+    )
+
+
+async def test_planner_tier_tournament_activates_tournament_node() -> None:
+    fake = FakeTournamentExecutor(_tournament_result())
+    pipeline = _pipeline(
+        planner=FakeModel([TOURNAMENT_PLAN_JSON]),
+        tester=FakeModel([PASS_JSON]),
+        tournament_executor=fake,
+    )
+    result = await pipeline.execute_turn({}, [], "complex task")
+    assert result.verdict.verdict == "pass"
+    assert result.tournament_result is not None
+    assert result.tournament_result["verdict"] == "pass"
+    assert result.diff == "winner diff"
+    assert len(fake.calls) == 1
+    assert fake.calls[0][1] == ["tests pass"]
+    types = {record.span_type for record in get_span_buffer()}
+    assert "agent.test" in types
+    assert "agent.execute" not in types
+
+
+async def test_tournament_kill_switch_keeps_regular_executor(monkeypatch: Any) -> None:
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "tournament_enabled", False, raising=False)
+    fake = FakeTournamentExecutor(_tournament_result())
+    pipeline = _pipeline(
+        planner=FakeModel([TOURNAMENT_PLAN_JSON]),
+        tournament_executor=fake,
+    )
+    result = await pipeline.execute_turn({}, [], "complex task")
+    assert result.verdict.verdict == "pass"
+    assert result.tournament_result is None
+    assert fake.calls == []
+    assert any(r.span_type == "agent.execute" for r in get_span_buffer())
+
+
+async def test_tournament_path_does_not_add_tri_model_replans() -> None:
+    fake = FakeTournamentExecutor(_tournament_result())
+    pipeline = _pipeline(
+        planner=FakeModel([TOURNAMENT_PLAN_JSON]),
+        tester=FakeModel([FAIL_JSON]),
+        tournament_executor=fake,
+    )
+    result = await pipeline.execute_turn({}, [], "complex task")
+    assert result.verdict.verdict == "fail"
+    assert result.replan_count == 0
+    assert get_tri_model_stats()["verdicts"]["fail"] == 1
+    assert get_tri_model_stats()["replans"] == 0

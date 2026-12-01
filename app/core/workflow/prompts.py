@@ -82,6 +82,25 @@ JSON shape:
   "tier": "small"
 }}"""
 
+#: P-23: judge model selects the best candidate diff by the plan criteria.
+JUDGE_PROMPT = """You judge parallel execution candidates for one coding task.
+Pick the candidate that best satisfies every success criterion. Return only a
+JSON object with winner_idx (0-based integer) and reason (short string).
+Use -1 when no candidate satisfies the criteria.
+
+Task: {task}
+Plan: {plan}
+Criteria:
+{criteria}
+Candidates:
+{candidates}
+
+JSON shape:
+{{
+  "winner_idx": 0,
+  "reason": "explanation"
+}}"""
+
 #: P-21: LLM-mini fallback for deterministic intents the regex table missed.
 SYMBOLIC_CLASSIFIER_PROMPT = """Classify a coding request as a deterministic
 LSP operation, or return no tool. Allowed tools: lsp.rename, lsp.format,

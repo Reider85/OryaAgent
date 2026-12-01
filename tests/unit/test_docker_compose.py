@@ -14,7 +14,7 @@ COMPOSE_PATH = REPO_ROOT / "docker-compose.yml"
 DOCKERFILE_PATH = REPO_ROOT / "deploy" / "Dockerfile"
 
 INFRA_SERVICES = {"postgres", "redis"}
-APP_SERVICES = {"api", "chainlit"}
+APP_SERVICES = {"api", "chainlit", "oriahs-mcp", "judge-mcp"}
 OBSERVABILITY_SERVICES = {
     "db-init",
     "clickhouse",
@@ -60,6 +60,21 @@ def test_default_profile_starts_infra_only():
 def test_app_services_behind_app_profile():
     for name in APP_SERVICES:
         assert _services()[name].get("profiles") == ["app"]
+
+
+def test_judge_mcp_service_is_wired_into_api():
+    """P-23: judge-mcp is an app-profile service with an HTTP healthcheck."""
+    services = _services()
+    judge = services["judge-mcp"]
+    assert judge["build"]["dockerfile"] == "deploy/Dockerfile.judge-mcp"
+    assert "8766:8766" in judge["ports"]
+    assert "/health" in " ".join(judge["healthcheck"]["test"])
+    api = services["api"]
+    env = api["environment"]
+    assert env["JUDGE_MCP_ENABLED"] == "true"
+    assert env["JUDGE_MCP_URL"] == "http://judge-mcp:8766"
+    assert "judge-mcp" in api["depends_on"]
+    assert api["depends_on"]["judge-mcp"]["condition"] == "service_healthy"
 
 
 def test_observability_services_behind_observability_profile():
@@ -372,7 +387,14 @@ def test_compose_yaml_is_parseable():
     assert len(services) >= 13, f"Expected at least 13 services, got {len(services)}"
 
     # Verify key services are present
-    expected_services = {"postgres", "redis", "api", "chainlit", "oriahs-mcp"}
+    expected_services = {
+        "postgres",
+        "redis",
+        "api",
+        "chainlit",
+        "oriahs-mcp",
+        "judge-mcp",
+    }
     assert expected_services <= set(services), (
         f"Missing core services: {expected_services - set(services)}"
     )

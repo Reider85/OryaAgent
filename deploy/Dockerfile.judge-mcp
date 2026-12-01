@@ -1,0 +1,30 @@
+# Docker configuration for judge-mcp (P-23).
+#
+# Same shape as deploy/Dockerfile.oriahs-mcp: dependencies are synced without
+# installing the project, the server runs from the source tree via
+# `python -m app.mcp.judge_mcp`, and the runtime python comes from /app/.venv.
+
+FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+
+WORKDIR /app
+
+ENV UV_FROZEN=1 \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy
+
+COPY pyproject.toml uv.lock ./
+RUN uv sync --no-dev --no-install-project
+
+COPY app ./app
+
+ENV PATH="/app/.venv/bin:$PATH"
+
+RUN useradd --create-home --shell /bin/bash mcpuser
+USER mcpuser
+
+EXPOSE 8766
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
+    CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8766/health', timeout=5).status == 200 else 1)"
+
+CMD ["python", "-m", "app.mcp.judge_mcp", "--host", "0.0.0.0", "--port", "8766"]

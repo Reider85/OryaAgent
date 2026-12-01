@@ -179,6 +179,9 @@ services:
       MCP_SERVER_URL: http://oriahs-mcp:8765
       ORIAHS_BASE_URL: http://oriahs:8000
       ORIAHS_TOKEN: ${ORIAHS_TOKEN:-}
+      # P-23: judge calls go through the judge-mcp HTTP facade in compose.
+      JUDGE_MCP_ENABLED: "true"
+      JUDGE_MCP_URL: http://judge-mcp:8766
     ports:
       - "${API_PORT:-8000}:8000"
     volumes:
@@ -195,6 +198,8 @@ services:
       redis:
         condition: service_healthy
       oriahs-mcp:
+        condition: service_healthy
+      judge-mcp:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health', timeout=3).status == 200 else 1)"]
@@ -248,6 +253,25 @@ services:
       - "8765:8765"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8765/health', timeout=3).status == 200 else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  # P-23: separate MCP server for judge.select_winner (parallel tournament).
+  judge-mcp:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.judge-mcp
+    image: orya-agent-judge-mcp:local
+    restart: unless-stopped
+    environment:
+      TOURNAMENT_JUDGE_MODEL: ${TOURNAMENT_JUDGE_MODEL:-claude-sonnet-3.5}
+    ports:
+      - "8766:8766"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8766/health', timeout=3).status == 200 else 1)"]
       interval: 30s
       timeout: 10s
       retries: 3
