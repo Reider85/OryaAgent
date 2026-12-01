@@ -132,9 +132,11 @@ def test_health_observability_defaults(client: TestClient):
     assert data["agent_obs_guardrail_enabled"] is True
 
 
-def test_health_observability_sdk_disabled(client: TestClient):
+def test_health_observability_sdk_disabled(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
     """Test /health/observability with SDK disabled."""
-    os.environ["ORYA_LLM_TRACE_ENABLED"] = "false"
+    monkeypatch.setenv("ORYA_LLM_TRACE_ENABLED", "false")
     clear_settings_cache()
 
     response = client.get("/health/observability")
@@ -143,10 +145,12 @@ def test_health_observability_sdk_disabled(client: TestClient):
     assert data["sdk_enabled"] is False
 
 
-def test_health_observability_stdout_exporter(client: TestClient):
+def test_health_observability_stdout_exporter(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
     """Test /health/observability with stdout exporter."""
-    os.environ["ORYA_LLM_TRACE_ENABLED"] = "true"
-    os.environ["ORYA_LLM_TRACE_EXPORTER"] = "stdout"
+    monkeypatch.setenv("ORYA_LLM_TRACE_ENABLED", "true")
+    monkeypatch.setenv("ORYA_LLM_TRACE_EXPORTER", "stdout")
     clear_settings_cache()
 
     response = client.get("/health/observability")
@@ -391,10 +395,12 @@ def test_sampler_proxy_health_fallback_without_body(client: TestClient) -> None:
 # --- Auth exemption tests -------------------------------------------------------
 
 
-def test_health_endpoints_auth_exempt(client: TestClient):
+def test_health_endpoints_auth_exempt(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
     """Test that health endpoints are exempt from auth (no token required)."""
     # Set up minimal auth environment
-    os.environ["AUTH_SECRET_KEY"] = "test-secret-key-for-auth-exemption-test"
+    monkeypatch.setenv("AUTH_SECRET_KEY", "test-secret-key-for-auth-exemption-test")
     clear_settings_cache()
 
     # Test all health endpoints without token - should all return 200

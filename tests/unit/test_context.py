@@ -222,10 +222,14 @@ def test_trim_messages_truncates_tool_results_within_budget():
 
 
 def test_trim_messages_default_budget_from_settings(monkeypatch):
+    from app.core import context as context_mod
+
     monkeypatch.setenv("ORYA_CONTEXT_MAX_TOKENS", "200")
     clear_settings_cache()
     try:
-        assert get_settings().context_max_tokens == 200
+        settings = get_settings()
+        assert settings.context_max_tokens == 200
+        monkeypatch.setattr(context_mod, "get_settings", lambda: settings)
         history = _history(pairs=30, words=60)
         result = trim_messages(history, model=None)
         assert count_tokens(result, model=None) <= 200 + 60  # slack for msg overhead
