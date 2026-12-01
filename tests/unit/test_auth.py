@@ -217,7 +217,11 @@ async def test_auth_middleware_bypasses_public_paths(
 # --- HTTP: enforcement -------------------------------------------------------------
 
 
-def test_auth_off_by_default(client: TestClient) -> None:
+def test_auth_off_by_default(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("AUTH_ENABLED", raising=False)
+    clear_settings_cache()
     response = client.get("/memory/stats")
     assert response.status_code == 200
 
