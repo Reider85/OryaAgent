@@ -143,6 +143,7 @@ capabilities:
   # Local models vary by what the user pulled — assume tool support for
   # known coding models, verify at runtime via bind_tools errors otherwise.
   ollama:
+    "qwen3:3b": {supports_tools: true, supports_streaming: true, supports_system_prompt: true, context_window: 32768}
     "qwen2.5-coder:14b": {supports_tools: true, supports_streaming: true, supports_system_prompt: true, context_window: 32768}
     "qwen2.5-coder:7b": {supports_tools: true, supports_streaming: true, supports_system_prompt: true, context_window: 32768}
     "llama3.3:70b": {supports_tools: true, supports_streaming: true, supports_system_prompt: true, context_window: 131072}

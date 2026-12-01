@@ -96,6 +96,27 @@ Return only a JSON object:
   "args": {{}}
 }}"""
 
+#: P-22: background next-prompt prediction (no PII, no code execution).
+PREDICTIVE_PROMPT = """Predict the next coding prompt from the recent prompts.
+Use only the text below. Never include personal data, secrets, absolute user
+paths, emails or phone numbers. Keep hints short search queries (LSP symbols,
+UKB topics, memory topics), not full prompts.
+
+Recent prompts (oldest first):
+{recent_prompts}
+
+Last feedback:
+{last_feedback}
+
+Return only a JSON object:
+{{
+  "predicted_prompt": "short sanitized prediction",
+  "confidence": 0.0,
+  "prefetch_hints": ["short search query"],
+  "expected_tier": "small"
+}}
+expected_tier must be "small" or "large". Confidence is a number in [0, 1]."""
+
 
 class PlannerPrompt:
     """Prompt template for planner model."""

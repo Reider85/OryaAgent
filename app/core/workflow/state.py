@@ -119,6 +119,42 @@ class Verdict:
 
 
 @dataclass
+class Prediction:
+    """Next-prompt prediction produced by the P-22 background planner."""
+
+    predicted_prompt: str
+    confidence: float
+    prefetch_hints: list[str]
+    expected_tier: str = "small"
+    created_at: float | None = None
+
+    def __post_init__(self):
+        if self.created_at is None:
+            self.created_at = time.time()
+
+    def to_dict(self) -> dict[str, Any]:
+        """Convert to dictionary."""
+        return {
+            "predicted_prompt": self.predicted_prompt,
+            "confidence": self.confidence,
+            "prefetch_hints": self.prefetch_hints,
+            "expected_tier": self.expected_tier,
+            "created_at": self.created_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> Prediction:
+        """Create from dictionary."""
+        return cls(
+            predicted_prompt=str(data.get("predicted_prompt", "")),
+            confidence=float(data.get("confidence", 0.0)),
+            prefetch_hints=[str(h) for h in data.get("prefetch_hints", [])],
+            expected_tier=str(data.get("expected_tier", "small")),
+            created_at=data.get("created_at"),
+        )
+
+
+@dataclass
 class TurnState:
     """State for a single turn in Tri-Model Pipeline."""
 

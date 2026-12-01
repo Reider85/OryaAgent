@@ -85,7 +85,9 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     shutdown closes every pooled client. P-00 applies the effective MCP
     client config once at startup, runs a best-effort OriaHS readiness probe
     (a degraded backend only logs a warning) and closes both the facade and
-    backend clients on shutdown.
+    backend clients on shutdown. P-22 starts the predictive planner tick loop
+    only when ``PREDICTIVE_PLANNER_ENABLED`` is on; every tick error is logged
+    and counted, and shutdown always cancels the task.
     """
     from app.core.auth.rate_limit import close_rate_limiter, init_rate_limiter
     from app.core.cache import close_cache, init_cache
@@ -118,6 +120,10 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     from app.core.observability.langfuse import init_exporter, shutdown_exporter
     from app.core.observability.sdk import init_observability_sdk
     from app.core.oriahs_client import close_oriahs_client, get_oriahs_client
+    from app.core.workflow.predictive_planner import (
+        start_predictive_planner,
+        stop_predictive_planner,
+    )
     from app.db.session_log import projection_worker
     from app.mcp.client import close_mcp_client, set_mcp_config
 
@@ -154,6 +160,11 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     pool_task: asyncio.Task | None = None
     if pool.enabled and pool_interval > 0:
         pool_task = asyncio.create_task(pool_health_worker(pool_interval))
+    if get_settings().predictive_planner_enabled:
+        from app.core.dfc.dfc import initialize_dfc
+
+        initialize_dfc()
+        start_predictive_planner()
     try:
         yield
     finally:
@@ -171,6 +182,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
             with suppress(asyncio.CancelledError):
                 await pool_task
             await pool.aclose()
+        await stop_predictive_planner()
         await close_rate_limiter()
         await close_cost_store()
         await close_github_actions_monitor()

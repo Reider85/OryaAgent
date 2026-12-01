@@ -337,6 +337,14 @@ models:
     description: OpenCode Go (DeepSeek V4.1 Flash - needs Global region in console privacy)
 
   # ------------------------------------------------------------------ local
+  - alias: qwen-3b
+    provider: ollama
+    model_id: qwen3:3b
+    context_window: 32768
+    supports_tools: true
+    supports_streaming: true
+    description: Small local model for background prediction (P-22)
+
   - alias: ollama-coder
     provider: ollama
     model_id: qwen2.5-coder:14b

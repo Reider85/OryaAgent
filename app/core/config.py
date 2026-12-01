@@ -1025,6 +1025,67 @@ class Settings(BaseSettings):
             "files requires human confirmation"
         ),
     )
+    # PRODUCTION: predictive planner (P-22)
+    predictive_planner_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "PREDICTIVE_PLANNER_ENABLED", "ORYA_PREDICTIVE_PLANNER_ENABLED"
+        ),
+        description=(
+            "Kill-switch: background predictive planner and Heat Cache warming "
+            "(P-22); off by default so dev/tests never call a local model"
+        ),
+    )
+    predictive_planner_model: str = Field(
+        default="qwen-3b",
+        validation_alias=AliasChoices(
+            "PREDICTIVE_PLANNER_MODEL", "ORYA_PREDICTIVE_PLANNER_MODEL"
+        ),
+        description="models.yaml alias for the P-22 background prediction model",
+    )
+    predictive_planner_tick_s: float = Field(
+        default=1.0,
+        ge=0,
+        validation_alias=AliasChoices(
+            "PREDICTIVE_PLANNER_TICK_S", "ORYA_PREDICTIVE_PLANNER_TICK_S"
+        ),
+        description="P-22 seconds between background prediction ticks (0 disables)",
+    )
+    predictive_confidence_threshold: float = Field(
+        default=0.6,
+        ge=0.0,
+        le=1.0,
+        validation_alias=AliasChoices(
+            "PREDICTIVE_CONFIDENCE_THRESHOLD", "ORYA_PREDICTIVE_CONFIDENCE_THRESHOLD"
+        ),
+        description="P-22 minimum prediction confidence required to warm Heat Cache",
+    )
+    predictive_heat_ttl_s: float = Field(
+        default=300.0,
+        ge=0,
+        validation_alias=AliasChoices(
+            "PREDICTIVE_HEAT_TTL_S", "ORYA_PREDICTIVE_HEAT_TTL_S"
+        ),
+        description="P-22 Heat Cache entry TTL in seconds (0 = no expiry)",
+    )
+    predictive_false_positive_penalty: float = Field(
+        default=0.8,
+        ge=0.0,
+        le=1.0,
+        validation_alias=AliasChoices(
+            "PREDICTIVE_FALSE_POSITIVE_PENALTY",
+            "ORYA_PREDICTIVE_FALSE_POSITIVE_PENALTY",
+        ),
+        description="P-22 confidence multiplier applied after a prediction MISS",
+    )
+    predictive_dpo_interval: int = Field(
+        default=100,
+        ge=1,
+        validation_alias=AliasChoices(
+            "PREDICTIVE_DPO_INTERVAL", "ORYA_PREDICTIVE_DPO_INTERVAL"
+        ),
+        description="P-22 number of feedback pairs between in-process DPO updates",
+    )
     sampler_proxy_url: str = Field(
         default="http://sampler-proxy:4321",
         validation_alias=AliasChoices("ORYA_SAMPLER_PROXY_URL"),

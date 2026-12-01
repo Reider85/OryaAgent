@@ -49,6 +49,13 @@ _MANAGED_ENV_VARS = frozenset(
         "SYMBOLIC_SHORTCUT_ENABLED",
         "SYMBOLIC_CLASSIFIER_MODEL",
         "SYMBOLIC_RENAME_MAX_FILES",
+        "PREDICTIVE_PLANNER_ENABLED",
+        "PREDICTIVE_PLANNER_MODEL",
+        "PREDICTIVE_PLANNER_TICK_S",
+        "PREDICTIVE_CONFIDENCE_THRESHOLD",
+        "PREDICTIVE_HEAT_TTL_S",
+        "PREDICTIVE_FALSE_POSITIVE_PENALTY",
+        "PREDICTIVE_DPO_INTERVAL",
     }
 )
 
@@ -183,6 +190,36 @@ def test_oriahs_p04_defaults_and_env_overrides(monkeypatch: pytest.MonkeyPatch):
     assert s.oriahs_delete_enabled is False
     assert s.oriahs_delete_on_rm_enabled is False
     assert s.oriahs_docid_cache_ttl_s == 120
+
+
+def test_predictive_planner_p22_defaults_and_env_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    s = get_settings()
+    assert s.predictive_planner_enabled is False
+    assert s.predictive_planner_model == "qwen-3b"
+    assert s.predictive_planner_tick_s == 1.0
+    assert s.predictive_confidence_threshold == 0.6
+    assert s.predictive_heat_ttl_s == 300.0
+    assert s.predictive_false_positive_penalty == 0.8
+    assert s.predictive_dpo_interval == 100
+
+    monkeypatch.setenv("PREDICTIVE_PLANNER_ENABLED", "true")
+    monkeypatch.setenv("ORYA_PREDICTIVE_PLANNER_MODEL", "ollama-coder")
+    monkeypatch.setenv("PREDICTIVE_PLANNER_TICK_S", "2.5")
+    monkeypatch.setenv("PREDICTIVE_CONFIDENCE_THRESHOLD", "0.75")
+    monkeypatch.setenv("PREDICTIVE_HEAT_TTL_S", "120")
+    monkeypatch.setenv("PREDICTIVE_FALSE_POSITIVE_PENALTY", "0.5")
+    monkeypatch.setenv("PREDICTIVE_DPO_INTERVAL", "10")
+    clear_settings_cache()
+    s = get_settings()
+    assert s.predictive_planner_enabled is True
+    assert s.predictive_planner_model == "ollama-coder"
+    assert s.predictive_planner_tick_s == 2.5
+    assert s.predictive_confidence_threshold == 0.75
+    assert s.predictive_heat_ttl_s == 120.0
+    assert s.predictive_false_positive_penalty == 0.5
+    assert s.predictive_dpo_interval == 10
 
 
 def test_get_settings_is_singleton():

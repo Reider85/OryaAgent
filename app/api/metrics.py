@@ -58,6 +58,8 @@ P-20 adds ``orya_batch_run_total{status}`` / ``orya_batch_run_duration_ms`` /
 ``orya_batch_pass_rate`` from the built-in benchmark runner (``app.batch``).
 P-21 adds ``orya_symbolic_shortcut_usage`` / ``orya_symbolic_shortcut_fallback_total``
 from the deterministic-intent classifier (``app.core.workflow.symbolic_metrics``).
+P-22 adds ``orya_predictive_planner_accuracy`` / ``orya_predictive_planner_miss_total``
+and ``orya_dfc_heat_hit_rate`` from the background planner and Heat Cache.
 """
 
 from __future__ import annotations
@@ -83,6 +85,7 @@ from app.core.prefetch import get_prefetch_stats
 from app.core.security import get_injection_stats
 from app.core.shadow_traffic import get_shadow_stats
 from app.core.workflow.metrics import get_tri_model_stats
+from app.core.workflow.predictive_metrics import get_predictive_stats
 from app.core.workflow.symbolic_metrics import get_symbolic_stats
 
 router = APIRouter(tags=["metrics"])
@@ -519,6 +522,35 @@ def _render_symbolic_metrics() -> list[str]:
     ]
 
 
+def _render_predictive_metrics() -> list[str]:
+    """Render the P-22 planner accuracy / miss counters (HELP/TYPE always)."""
+    stats = get_predictive_stats()
+    return [
+        "# HELP orya_predictive_planner_accuracy Share of predictions that matched (P-22).",
+        "# TYPE orya_predictive_planner_accuracy gauge",
+        f"orya_predictive_planner_accuracy {float(stats['accuracy']):.4f}",
+        "# HELP orya_predictive_planner_miss_total Prediction misses and failed ticks (P-22).",
+        "# TYPE orya_predictive_planner_miss_total counter",
+        f"orya_predictive_planner_miss_total {stats['miss_total']}",
+    ]
+
+
+def _render_heat_metrics() -> list[str]:
+    """Render the DFC Heat Cache hit rate; DFC may not be initialized."""
+    rate = 0.0
+    try:
+        from app.core.dfc.dfc import get_dfc
+
+        rate = float(get_dfc().heat.get_stats().get("hit_rate", 0.0))
+    except Exception:
+        pass
+    return [
+        "# HELP orya_dfc_heat_hit_rate Share of Heat Cache lookups that hit (P-22).",
+        "# TYPE orya_dfc_heat_hit_rate gauge",
+        f"orya_dfc_heat_hit_rate {rate:.4f}",
+    ]
+
+
 def _render_learn_metrics() -> list[str]:
     """Render the P-19 learn-reuse gauges (HELP/TYPE always present)."""
     report = get_learn_eval_report()
@@ -548,7 +580,7 @@ def _render_learn_metrics() -> list[str]:
 
 @router.get("/metrics")
 async def metrics() -> Response:
-    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13), spans (P-15), prefetch (P-16), tri-model (B-25), learn-reuse (P-19), batch (P-20), symbolic shortcut (P-21)."""
+    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13), spans (P-15), prefetch (P-16), tri-model (B-25), learn-reuse (P-19), batch (P-20), symbolic shortcut (P-21), predictive planner (P-22)."""
     lines = (
         _render_prometheus(get_cache_stats())
         + _render_chaos_metrics()
@@ -566,6 +598,8 @@ async def metrics() -> Response:
         + _render_prefetch_metrics()
         + _render_tri_model_metrics()
         + _render_symbolic_metrics()
+        + _render_predictive_metrics()
+        + _render_heat_metrics()
         + _render_learn_metrics()
         + _render_batch_metrics()
     )

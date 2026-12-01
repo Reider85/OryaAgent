@@ -625,6 +625,23 @@ async def _record_experiment_outcome(
         logger.warning("experiment outcome skipped: %s", exc)
 
 
+async def _record_predictive_feedback(prompt: str) -> None:
+    """Best-effort P-22 turn feedback; never affects the streamed reply."""
+    if not get_settings().predictive_planner_enabled:
+        return
+    try:
+        from app.core.workflow.predictive_planner import get_predictive_planner
+
+        planner = get_predictive_planner()
+        prediction = planner.last_prediction()
+        await planner.feedback(
+            prompt,
+            prediction.predicted_prompt if prediction else None,
+        )
+    except Exception as exc:
+        logger.warning("predictive planner feedback skipped: %s", exc)
+
+
 async def _resolve_turn_model_or_raise(
     identity: str,
     requested_model: str | None,
@@ -868,6 +885,7 @@ async def post_message(
 
         async def record_stream(status: str) -> None:
             await _record_experiment_outcome(session_id, assignment, status)
+            await _record_predictive_feedback(body.content)
             await _record_migration_outcome(session_id, migration, status)
             cost, _ = _turn_usage()
             record_primary_event(
@@ -904,6 +922,7 @@ async def post_message(
         raise HTTPException(status_code=502, detail=f"run failed: {exc}") from exc
 
     await _record_experiment_outcome(session_id, assignment, result.status)
+    await _record_predictive_feedback(body.content)
     await _record_migration_outcome(session_id, migration, result.status)
     cost, _ = _turn_usage()
     record_primary_event(
@@ -1055,6 +1074,31 @@ async def post_experiment_feedback(session_id: str, body: ExperimentFeedback) ->
         logger.warning("experiment feedback skipped: %s", exc)
         recorded = False
     return {"session_id": session_id, "recorded": recorded}
+
+
+@router.post("/{session_id}/predict")
+async def post_predict(
+    session_id: str, refresh: bool = Query(default=False)
+) -> dict[str, Any]:
+    """Debug view of the P-22 planner; never surfaces degrade as an error."""
+    if not get_settings().predictive_planner_enabled:
+        return {"session_id": session_id, "enabled": False, "prediction": None}
+    try:
+        from app.core.workflow.predictive_planner import get_predictive_planner
+
+        planner = get_predictive_planner()
+        prediction = (
+            await planner.predict_now() if refresh else planner.last_prediction()
+        )
+        return {
+            "session_id": session_id,
+            "enabled": True,
+            "running": planner.running,
+            "prediction": prediction.to_dict() if prediction else None,
+        }
+    except Exception as exc:
+        logger.warning("predictive planner debug view skipped: %s", exc)
+        return {"session_id": session_id, "enabled": True, "prediction": None}
 
 
 @router.patch("/{session_id}")

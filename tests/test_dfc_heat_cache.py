@@ -32,7 +32,7 @@ class TestHeatCache:
 
     def test_heat_cache_order_maintenance(self):
         """Test that LRU order is maintained."""
-        cache = HeatCache(max_size=1000)
+        cache = HeatCache(max_size=18)
 
         # Add items
         cache.put("key1", "value1")
@@ -54,7 +54,7 @@ class TestHeatCache:
 
     def test_heat_cache_eviction(self):
         """Test cache eviction when over size."""
-        cache = HeatCache(max_size=10)
+        cache = HeatCache(max_size=12)
 
         # Add items until over size
         cache.put("key1", "value1")  # 6 chars

@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import threading
 import time
 from collections import OrderedDict
 from typing import Any
@@ -21,41 +22,75 @@ logger = logging.getLogger(__name__)
 
 
 class HeatCache:
-    """Predicted HOT layer (placeholder in BETA, full impl in PROD)."""
+    """Predicted HOT layer with optional TTL and hit/miss accounting (P-22)."""
 
-    def __init__(self, max_size: int = 4000):
+    def __init__(self, max_size: int = 4000, ttl_s: float | None = None):
         self.max_size = max_size
+        self.ttl_s = ttl_s
         self.cache: OrderedDict[str, str] = OrderedDict()
+        self._expires: dict[str, float] = {}
+        self._lock = threading.Lock()
+        self.hits = 0
+        self.misses = 0
 
     def get(self, key: str) -> str | None:
-        """Get value from heat cache."""
-        if key in self.cache:
+        """Get a live value; expired entries count as misses and are dropped."""
+        with self._lock:
+            value = self.cache.get(key)
+            if value is None:
+                self.misses += 1
+                return None
+            deadline = self._expires.get(key)
+            if deadline is not None and time.monotonic() >= deadline:
+                self.cache.pop(key, None)
+                self._expires.pop(key, None)
+                self.misses += 1
+                return None
             self.cache.move_to_end(key)
-            return self.cache[key]
-        return None
+            self.hits += 1
+            return value
 
-    def put(self, key: str, value: str) -> None:
-        """Put value into heat cache."""
-        self.cache[key] = value
-        self.cache.move_to_end(key)
+    def put(self, key: str, value: str, *, ttl_s: float | None = None) -> None:
+        """Store a value; a positive TTL overrides the cache default."""
+        ttl = self.ttl_s if ttl_s is None else ttl_s
+        with self._lock:
+            self.cache[key] = value
+            self.cache.move_to_end(key)
+            if ttl and ttl > 0:
+                self._expires[key] = time.monotonic() + ttl
+            else:
+                self._expires.pop(key, None)
 
-        # Evict oldest if over size
-        while self._get_size() > self.max_size:
-            oldest_key = next(iter(self.cache))
-            self.cache.pop(oldest_key)
+            while self._get_size() > self.max_size:
+                oldest_key = next(iter(self.cache))
+                self.cache.pop(oldest_key)
+                self._expires.pop(oldest_key, None)
 
     def _get_size(self) -> int:
         """Get current size in tokens (simplified)."""
         return sum(len(str(v)) for v in self.cache.values())
 
+    def snapshot(self) -> HeatCache:
+        """Copy the live cache state for an immutable DFC snapshot."""
+        with self._lock:
+            clone = HeatCache(max_size=self.max_size, ttl_s=self.ttl_s)
+            clone.cache = OrderedDict(self.cache)
+            clone._expires = dict(self._expires)
+            return clone
+
     def get_stats(self) -> dict[str, Any]:
-        """Get cache statistics."""
-        return {
-            "size": self._get_size(),
-            "max_size": self.max_size,
-            "hit_count": getattr(self, "hit_count", 0),
-            "miss_count": getattr(self, "miss_count", 0),
-        }
+        """Get cache statistics (older hit_count/miss_count keys preserved)."""
+        with self._lock:
+            total = self.hits + self.misses
+            return {
+                "size": self._get_size(),
+                "max_size": self.max_size,
+                "hits": self.hits,
+                "misses": self.misses,
+                "hit_count": self.hits,
+                "miss_count": self.misses,
+                "hit_rate": self.hits / total if total else 0.0,
+            }
 
 
 class DFC:
@@ -86,6 +121,7 @@ class DFC:
         self.hot: OrderedDict[str, str] = OrderedDict()
         self.warm: OrderedDict[str, str] = OrderedDict()
         self.cold: list[CompactSummary] = []
+        self._lock = threading.Lock()
 
         # Background compactor
         self.compactor = BackgroundCompactor(self)
@@ -176,16 +212,23 @@ class DFC:
 
     def promote_to_hot(self, key: str, value: str) -> None:
         """Promote item to HOT layer with demotion to WARM if needed."""
-        # Add to HOT
-        self.hot[key] = value
-        self.hot.move_to_end(key)
+        with self._lock:
+            self.hot[key] = value
+            self.hot.move_to_end(key)
 
-        # Demote oldest to WARM if over size
-        while self._get_hot_size() > self.max_hot_size:
-            oldest_key = next(iter(self.hot))
-            oldest_value = self.hot.pop(oldest_key)
-            self.warm[oldest_key] = oldest_value
-            self.warm.move_to_end(oldest_key)
+            while self._get_hot_size() > self.max_hot_size:
+                oldest_key = next(iter(self.hot))
+                oldest_value = self.hot.pop(oldest_key)
+                self.warm[oldest_key] = oldest_value
+                self.warm.move_to_end(oldest_key)
+
+    def promote_heat(self, key: str) -> bool:
+        """Move a warmed entry from HEAT into HOT; False on miss/expiry (P-22)."""
+        value = self.heat.get(key)
+        if value is None:
+            return False
+        self.promote_to_hot(key, value)
+        return True
 
     def snapshot(self) -> DFC:
         """Create immutable snapshot of DFC state."""
@@ -199,13 +242,11 @@ class DFC:
             heat_cache_size=self.heat_cache_size,
         )
 
-        # Copy layers (deep copy for immutability)
-        snapshot.heat = HeatCache(max_size=self.heat_cache_size)
-        snapshot.heat.cache = OrderedDict(self.heat.cache)
-
-        snapshot.hot = OrderedDict(self.hot)
-        snapshot.warm = OrderedDict(self.warm)
-        snapshot.cold = list(self.cold)
+        with self._lock:
+            snapshot.heat = self.heat.snapshot()
+            snapshot.hot = OrderedDict(self.hot)
+            snapshot.warm = OrderedDict(self.warm)
+            snapshot.cold = list(self.cold)
 
         return snapshot
 

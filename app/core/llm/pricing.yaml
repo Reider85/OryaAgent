@@ -38,6 +38,7 @@ pricing:
   llama-3.3-70b-versatile: {input_per_1k: 0.00059, output_per_1k: 0.00079}
   deepseek-ai/DeepSeek-V3: {input_per_1k: 0.00027, output_per_1k: 0.0011}
   # Local: zero API cost (electricity/hardware not tracked)
+  "qwen3:3b": {input_per_1k: 0.0, output_per_1k: 0.0}
   "qwen2.5-coder:14b": {input_per_1k: 0.0, output_per_1k: 0.0}
   qwen2.5-coder-7b-instruct: {input_per_1k: 0.0, output_per_1k: 0.0}
   Qwen/Qwen2.5-7B-Instruct: {input_per_1k: 0.0, output_per_1k: 0.0}

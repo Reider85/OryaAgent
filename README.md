@@ -630,6 +630,8 @@ A sidecar container (built from the sibling `../OryaObservability`) that fronts 
 - `orya_tool_cache_*` — hits / misses / evictions.
 - `orya_agent_spans_total{span_type,status}` — finished spans: throughput and error rate.
 - `orya_agent_span_duration_ms_avg/max{span_type}` — average/max span latency.
+- `orya_predictive_planner_accuracy` / `orya_predictive_planner_miss_total` — P-22 prediction quality.
+- `orya_dfc_heat_hit_rate` — warmed Heat Cache hit rate (P-22).
 
 `GET /tools/cache-stats` — per-tool cache stats (M-21).
 
@@ -974,6 +976,26 @@ agent loop, skipping the executor LLM. `agent.symbolic_shortcut` spans carry
 `orya_symbolic_shortcut_usage` and `orya_symbolic_shortcut_fallback_total`.
 Intents whose LSP tool is unavailable (e.g. `lsp.format` before P-32) or whose
 tester verdict fails fall back to the regular executor path.
+
+### Predictive planner (P-22)
+
+| Var | Effect |
+| --- | --- |
+| `PREDICTIVE_PLANNER_ENABLED` | Background planner + Heat Cache warming kill-switch (default `false`) |
+| `PREDICTIVE_PLANNER_MODEL` | `models.yaml` alias for the background small model (default `qwen-3b`) |
+| `PREDICTIVE_PLANNER_TICK_S` | Seconds between prediction ticks (default `1`, `0` disables) |
+| `PREDICTIVE_CONFIDENCE_THRESHOLD` | Minimum confidence to warm Heat Cache (default `0.6`) |
+| `PREDICTIVE_HEAT_TTL_S` | Heat Cache entry TTL in seconds (default `300`) |
+| `PREDICTIVE_FALSE_POSITIVE_PENALTY` | Confidence multiplier after a MISS (default `0.8`) |
+| `PREDICTIVE_DPO_INTERVAL` | Feedback pairs between in-process DPO updates (default `100`) |
+
+The planner predicts the next prompt from the last five turns in a detached
+asyncio task, prefetches LSP/UKB/memory hints into `dfc.heat` only above the
+confidence threshold and collects `(predicted, actual)` pairs for DPO.
+`predictive_planner.predict` spans carry `prediction.confidence` /
+`prediction.expected_tier` / post-hoc `prediction.match`; `/metrics` exposes
+`orya_predictive_planner_accuracy`, `orya_predictive_planner_miss_total` and
+`orya_dfc_heat_hit_rate`. LoRA fine-tuning remains a future extension.
 
 ### Auth / CORS (A-00)
 

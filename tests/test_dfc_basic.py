@@ -49,6 +49,13 @@ class TestDFC:
         assert dfc.hot["tool1"] == "result1"
         assert dfc.hot["tool2"] == "result2"
 
+    def test_promote_heat(self):
+        dfc = DFC()
+        assert dfc.promote_heat("missing") is False
+        dfc.heat.put("predictive:hint", "warmed", ttl_s=300)
+        assert dfc.promote_heat("predictive:hint") is True
+        assert dfc.hot["predictive:hint"] == "warmed"
+
     def test_hot_warm_demotion(self):
         """Test demotion from HOT to WARM when exceeding size."""
         dfc = DFC(max_hot_size=10)
@@ -130,6 +137,42 @@ class TestHeatCache:
         stats = cache.get_stats()
         assert stats["size"] > 0
         assert stats["max_size"] == 100
+
+    def test_heat_cache_hit_miss_stats(self):
+        cache = HeatCache(max_size=100)
+        cache.put("key1", "value1")
+        assert cache.get("key1") == "value1"
+        assert cache.get("missing") is None
+        stats = cache.get_stats()
+        assert stats["hits"] == 1
+        assert stats["misses"] == 1
+        assert stats["hit_count"] == 1
+        assert stats["miss_count"] == 1
+        assert stats["hit_rate"] == 0.5
+
+    def test_heat_cache_ttl_expiry(self, monkeypatch):
+        clock = [100.0]
+        monkeypatch.setattr("app.core.dfc.dfc.time.monotonic", lambda: clock[0])
+        cache = HeatCache(max_size=100, ttl_s=5)
+        cache.put("key1", "value1")
+        assert cache.get("key1") == "value1"
+        clock[0] += 6
+        assert cache.get("key1") is None
+        assert cache.get_stats()["size"] == 0
+        assert cache.get_stats()["misses"] == 1
+
+    def test_heat_cache_per_entry_ttl_and_snapshot(self, monkeypatch):
+        clock = [100.0]
+        monkeypatch.setattr("app.core.dfc.dfc.time.monotonic", lambda: clock[0])
+        cache = HeatCache(max_size=100)
+        cache.put("short", "value", ttl_s=1)
+        cache.put("long", "value", ttl_s=10)
+        clone = cache.snapshot()
+        clock[0] += 2
+        assert cache.get("short") is None
+        assert cache.get("long") == "value"
+        assert clone.get("short") is None
+        assert clone.get("long") == "value"
 
 
 class TestCompactSummary:

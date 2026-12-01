@@ -153,6 +153,14 @@ def test_tier_models_aliases_exist_in_models_yaml() -> None:
             assert spec.model_id, f"{tier}: alias {alias!r} did not resolve"
 
 
+def test_predictive_planner_default_alias_resolves() -> None:
+    """P-22: qwen-3b is a real Ollama alias, not a spec-only placeholder."""
+    spec = resolve_model(None, "qwen-3b")
+    assert spec.provider == "ollama"
+    assert spec.model_id == "qwen3:3b"
+    assert spec.supports_tools
+
+
 # --- normalize_tier -------------------------------------------------------------
 
 
