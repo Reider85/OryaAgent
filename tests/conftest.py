@@ -14,8 +14,21 @@ from fastapi.testclient import TestClient
 # from a test lifespan. The non-ORYA spelling survives the standard
 # ``ORYA_*`` env sandboxes, so the session ``client`` fixture keeps it.
 os.environ.setdefault("LLM_POOL_HEALTH_INTERVAL", "0")
+# P-18/M-27: background memory workers must not touch tmp_path memory dirs
+# left over from an earlier test while the session-scoped client is alive.
+os.environ.setdefault("ORYA_MEMORY_COMPACT_INTERVAL_SECONDS", "0")
+os.environ.setdefault("ORYA_MEMORY_L2_DRAIN_INTERVAL_SECONDS", "0")
 
+from app.core.memory.md_store import clear_md_store_cache  # noqa: E402
 from app.main import app  # noqa: E402 - env must be set before import
+
+
+@pytest.fixture(autouse=True)
+def _isolated_md_store_cache():
+    """Keep the path-keyed MDStore cache from leaking between tests."""
+    clear_md_store_cache()
+    yield
+    clear_md_store_cache()
 
 
 # FastAPI test client for all tests

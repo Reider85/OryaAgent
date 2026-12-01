@@ -361,6 +361,8 @@ class TestOriaHSHTTPTransport:
             "rerank",
             "fusion",
             "explain",
+            "collection",
+            "project",
         }
 
     def test_call_unwraps_textcontent_into_flat_dicts(self):

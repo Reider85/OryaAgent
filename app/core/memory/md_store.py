@@ -37,6 +37,7 @@ through this seam.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 import threading
@@ -101,6 +102,12 @@ def get_md_store(memory_dir: Path | str | None = None) -> MDStore:
         if store is None:
             store = _STORES[key] = MDStore(path)
         return store
+
+
+def clear_md_store_cache() -> None:
+    """Drop the cached stores (config-isolated tests)."""
+    with _locks_guard:
+        _STORES.clear()
 
 
 class MDStore:
@@ -314,6 +321,22 @@ class MDStore:
         task.add_done_callback(self._pending.discard)
 
     # -- helpers -------------------------------------------------------------
+
+    def get_session_memory_dir(self, session_id: str) -> Path:
+        """Session-scoped memory directory used by branch fork/merge (B-09).
+
+        The six L0 files are project-global; a branch keeps its own copies in
+        an isolated ``sessions/<id>`` subtree. The directory is deliberately
+        not created here — callers create it on demand, so forking a session
+        without session-scoped files stays a no-op and ``delete_branch`` can
+        only remove that branch's subtree, never the global memory dir.
+        """
+        safe = "".join(
+            ch for ch in session_id if ch.isascii() and (ch.isalnum() or ch in "-_")
+        )
+        if not safe or safe != session_id:
+            safe = "s-" + hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:16]
+        return self.memory_dir / "sessions" / safe
 
     def _resolve(self, file: str) -> Path:
         if file not in FILES:
