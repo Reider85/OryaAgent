@@ -59,6 +59,16 @@ def _module_available(module: str, symbol: str | None = None) -> bool:
     return symbol is None or hasattr(loaded, symbol)
 
 
+def _p19_dataset() -> list[dict[str, Any]]:
+    """Read the synthetic learn-quality dataset (P-19), fail-closed."""
+    path = _REPO_ROOT / "eval" / "datasets" / "agent_learn_quality.jsonl"
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        return [json.loads(line) for line in lines if line.strip()]
+    except (OSError, json.JSONDecodeError):
+        return []
+
+
 def _sse_frames(text: str) -> list[tuple[str, Any]]:
     """Parse an SSE body into ``(event, data)`` frames."""
     frames: list[tuple[str, Any]] = []
@@ -647,8 +657,14 @@ def test_dod_streaming_partial_results(client: TestClient) -> None:
         ),
         (
             "P-19",
-            lambda: (_REPO_ROOT / "eval/nightly_agent_learn_eval.py").is_file(),
-            lambda: (_REPO_ROOT / "eval/datasets/agent_learn_quality.jsonl").is_file(),
+            lambda: _module_available("eval.nightly_agent_learn_eval", "main"),
+            lambda: (
+                len(_p19_dataset()) == 20
+                and (
+                    _REPO_ROOT
+                    / "grafana/provisioning/dashboards/orya_memory_health.json"
+                ).is_file()
+            ),
         ),
     ],
     ids=["P-18-memory-search", "P-19-offline-eval"],

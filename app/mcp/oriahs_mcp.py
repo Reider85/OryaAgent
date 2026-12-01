@@ -23,7 +23,7 @@ import logging
 from typing import Any
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp.types import (
@@ -36,6 +36,10 @@ from mcp.types import (
 from pydantic import BaseModel
 
 from app.core.config import get_settings
+from app.core.observability.propagation import (
+    inbound_trace_context,
+    inject_trace_headers,
+)
 from app.core.oriahs_client import OriaHSClient
 
 logger = logging.getLogger(__name__)
@@ -235,6 +239,8 @@ class OriaHSMCPServer:
                 fusion=fusion,
                 explain=explain,
                 collection=collection,
+                # P-19: forward the joined trace to the OriaHS REST boundary.
+                headers=inject_trace_headers(),
             )
         except httpx.HTTPStatusError as e:
             error_msg = f"OriaHS API error: {e.response.status_code}"
@@ -362,32 +368,37 @@ def create_http_app(config: OriaHSConfig) -> FastAPI:
         return {"tools": [tool.model_dump() for tool in result.tools]}
 
     @app.post("/call")
-    async def call_tool_http(payload: CallPayload) -> dict[str, Any]:
-        request = CallToolRequest(
-            params={"name": payload.name, "arguments": payload.arguments}
-        )
-        result = await server.call_tool(request)
-        if result.isError:
-            detail = (
-                " | ".join(
-                    getattr(block, "text", str(block)) for block in result.content
-                )
-                or f"tool {payload.name!r} failed"
+    async def call_tool_http(
+        payload: CallPayload, http_request: Request
+    ) -> dict[str, Any]:
+        # P-19: join the caller's trace for the whole tool call; downstream
+        # OriaHS REST calls re-inject with the MCP span as parent.
+        with inbound_trace_context(dict(http_request.headers)):
+            request = CallToolRequest(
+                params={"name": payload.name, "arguments": payload.arguments}
             )
-            logger.error("OriaHS tool %r failed: %s", payload.name, detail)
-            raise HTTPException(status_code=502, detail=detail)
+            result = await server.call_tool(request)
+            if result.isError:
+                detail = (
+                    " | ".join(
+                        getattr(block, "text", str(block)) for block in result.content
+                    )
+                    or f"tool {payload.name!r} failed"
+                )
+                logger.error("OriaHS tool %r failed: %s", payload.name, detail)
+                raise HTTPException(status_code=502, detail=detail)
 
-        content: list[Any] = []
-        for block in result.content:
-            text = getattr(block, "text", None)
-            if text is None:
-                content.append(block.model_dump())
-                continue
-            try:
-                content.append(json.loads(text))
-            except (json.JSONDecodeError, TypeError):
-                content.append(text)
-        return {"content": content}
+            content: list[Any] = []
+            for block in result.content:
+                text = getattr(block, "text", None)
+                if text is None:
+                    content.append(block.model_dump())
+                    continue
+                try:
+                    content.append(json.loads(text))
+                except (json.JSONDecodeError, TypeError):
+                    content.append(text)
+            return {"content": content}
 
     return app
 

@@ -183,7 +183,12 @@ class OriaHSClient:
                 error=str(exc),
             )
 
-    async def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+    async def _post(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         """POST with bounded retry on transport errors and 5xx responses."""
         last_error: Exception | None = None
         for attempt in range(self.max_retries):
@@ -193,7 +198,9 @@ class OriaHSClient:
                     httpx.ConnectError,
                     "chaos: OriaHS down",
                 )
-                response = await self._http_client.post(path, json=payload)
+                response = await self._http_client.post(
+                    path, json=payload, headers=headers
+                )
                 if response.status_code >= 500 and attempt + 1 < self.max_retries:
                     last_error = httpx.HTTPStatusError(
                         f"HTTP {response.status_code}",
@@ -255,6 +262,7 @@ class OriaHSClient:
         fusion: str | None = None,
         explain: bool | None = None,
         collection: str | None = None,
+        headers: dict[str, str] | None = None,
     ) -> list[dict[str, Any]]:
         """Hybrid search against ``POST /search`` using the fresh schema."""
         settings = get_settings()
@@ -275,7 +283,7 @@ class OriaHSClient:
         }
         if collection:
             payload["collection"] = collection
-        body = await self._post("/search", payload)
+        body = await self._post("/search", payload, headers=headers)
         hits = body.get("hits", body.get("results", []))
         if not isinstance(hits, list):
             return []

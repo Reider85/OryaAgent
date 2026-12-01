@@ -1,4 +1,4 @@
-"""Unit tests for P-15 — Grafana file-provisioned datasource and dashboards."""
+"""Unit tests for P-15/P-19 — Grafana file-provisioned datasource and dashboards."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ EXPECTED_DASHBOARDS = (
     "orya-latency",
     "orya-cost",
     "orya-errors",
+    "orya_memory_health",
 )
 METRIC_RE = re.compile(r"\borya_[a-z0-9_]+\b")
 
@@ -49,7 +50,7 @@ def _exposed_metrics() -> set[str]:
     return exposed
 
 
-def test_four_dashboards_exist_and_are_valid_json():
+def test_provisioned_dashboards_exist_and_are_valid_json():
     assert DASHBOARDS_DIR.is_dir()
     files = sorted(path.name for path in DASHBOARDS_DIR.glob("*.json"))
     assert files == sorted(f"{stem}.json" for stem in EXPECTED_DASHBOARDS)

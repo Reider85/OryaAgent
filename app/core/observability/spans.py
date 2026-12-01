@@ -37,6 +37,11 @@ A-17: Pending span attributes and incident tracking for sampler-proxy always-kee
 P-15: every finalized span also feeds app.core.observability.span_metrics —
 the throughput/latency/error counters behind the Grafana dashboards.
 
+P-19: a duration span binds its (W3C-width) id while it is open so a
+nested MCP call can build a real ``traceparent`` child via
+``app.core.observability.propagation``. ``timed_span`` owns the binding;
+synchronous ``emit_span`` calls keep their existing behaviour.
+
 Usage::
 
     from app.core.observability.spans import emit_span, get_span_buffer
@@ -95,6 +100,13 @@ _span_buffer: deque[SpanRecord] = deque(maxlen=SPAN_BUFFER_MAX)
 #: Turn-level trace id (A-06): bound once per agent turn so every span
 #: of the turn shares one Langfuse trace. ``None`` outside a turn.
 _turn_trace_id: ContextVar[str | None] = ContextVar("orya_turn_trace_id", default=None)
+
+# P-19: the id of the duration span currently open in this task. Used to
+# derive a real parent span id when propagating a trace across the MCP
+# boundary (``traceparent`` / ``MCP-Parent-Span-Id``).
+_active_span_id: ContextVar[str | None] = ContextVar(
+    "orya_active_span_id", default=None
+)
 
 # A-17: Pending span attributes for cost/security attributes
 # Set in cost_router (before agent.loop span), consumed in agent._agent_loop_span
@@ -174,6 +186,39 @@ def new_trace_id() -> str:
     return secrets.token_hex(16)
 
 
+@contextmanager
+def turn_trace_context(trace_id: str | None) -> Iterator[None]:
+    """Bind ``trace_id`` for one inbound request (P-19), then restore.
+
+    Unlike :func:`set_turn_trace` (which deliberately writes ``None`` for
+    streaming tasks), this token-based variant is for synchronous request
+    scopes such as the ``oriahs-mcp`` HTTP boundary.
+    """
+    token = _turn_trace_id.set(trace_id)
+    try:
+        yield
+    finally:
+        _turn_trace_id.reset(token)
+
+
+def peek_active_span_id() -> str | None:
+    """Id of the open duration span in this task, or ``None`` (P-19)."""
+    return _active_span_id.get()
+
+
+@contextmanager
+def active_span_context(span_id: str) -> Iterator[None]:
+    """Bind ``span_id`` as the current span for the duration of the block (P-19).
+
+    Mirrors :func:`incident_scope`: token-based reset keeps nesting safe.
+    """
+    token = _active_span_id.set(span_id)
+    try:
+        yield
+    finally:
+        _active_span_id.reset(token)
+
+
 def _new_ids() -> tuple[str, str]:
     """Generate span ids; reuse the turn trace when one is active (A-06).
 
@@ -221,6 +266,7 @@ def emit_span(
     provider: str = "",
     model: str = "",
     start_time: float | None = None,
+    span_id: str | None = None,
 ) -> str | None:
     """Emit a span record into the buffer (never raises).
 
@@ -233,12 +279,15 @@ def emit_span(
         model: Model name (e.g. "gpt-4", "claude-3") — for llm.call spans.
         start_time: Optional earlier start (POSIX seconds) for duration spans;
             defaults to now. End time is always set at emission.
+        span_id: Pre-allocated W3C-width id (P-19, used by :func:`timed_span`);
+            a fresh one is generated when omitted.
 
     Returns:
         The emitted span's id (for cross-linking, e.g. A-16 tool.call →
         ToolMessage stamp) — or ``None`` if emission failed (never raises).
     """
-    trace_id, span_id = _new_ids()
+    trace_id, new_span_id = _new_ids()
+    span_id = span_id or new_span_id
     record = SpanRecord(
         provider=provider,
         model=model,
@@ -273,8 +322,10 @@ def timed_span(
     start = time.time()
     attrs: dict[str, Any] = dict(attributes or {})
     final_status = status
+    _, span_id = _new_ids()
     try:
-        yield attrs
+        with active_span_context(span_id):
+            yield attrs
     except BaseException:
         final_status = "error"
         raise
@@ -287,6 +338,7 @@ def timed_span(
             provider=provider,
             model=model,
             start_time=start,
+            span_id=span_id,
         )
 
 

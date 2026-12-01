@@ -1139,6 +1139,26 @@ require approval in `auto` mode; the deny-list is always enforced.
 | `ORYA_MEMORY_L2_DRAIN_INTERVAL_SECONDS` | Drain-worker poll interval (default `1.0`) |
 | `ORYA_MEMORY_EMBEDDING_URL` | Optional bge-m3 HTTP embedding endpoint; unset = skip L2 indexing |
 
+### Distributed tracing & `/learn` offline-eval (P-19)
+
+Every MCP call injects a W3C `traceparent` plus `MCP-Trace-Id`/`MCP-Span-Id`/
+`MCP-Parent-Span-Id` via the OpenTelemetry propagator (`orya-memory` Grafana
+dashboard is provisioned). The nightly job reads only synthetic fixtures:
+
+```bash
+python -m eval.nightly_agent_learn_eval          # writes ~/.orya/eval/agent_learn_quality.json
+```
+
+`orya_learn_reuse_rate` (share of learned patterns reused at least once in
+30 days, target > 30%) is exposed on `/metrics`; the snapshot is read at
+scrape time and computed lazily when absent.
+
+| Var | Effect |
+| --- | --- |
+| `ORYA_MCP_TRACE_PROPAGATION_ENABLED` | Kill-switch for W3C/MCP trace headers at the MCP boundary (default `true`) |
+| `ORYA_LEARN_EVAL_SNAPSHOT` | Nightly learn-eval snapshot path (default `~/.orya/eval/agent_learn_quality.json`) |
+| `ORYA_LEARN_EVAL_WINDOW_DAYS` | Look-back window for `learn_reuse_rate` (default `30`) |
+
 ### Backup & DR (P-13)
 
 | Var | Effect |
@@ -1394,7 +1414,7 @@ uv run pytest tests/unit/test_llm_providers_yaml.py
 | --- | --- | --- |
 | **MVP** | ✅ done | `M-00` (bootstrap) → `M-28` (failure recovery) + `MVP-POLISH` |
 | **ALPHA** | ✅ done | `A-00` auth · `A-01` rate-limit · `A-02` LLM trace · `A-03` perm audit · `A-04` health · `A-05` session-log encryption · `A-06` JSONL span cross-link · `A-07` cache LRU+Redis · `A-08` smoke v2 · `A-09` README v2 · `A-10` compose v2 · `A-11` Alembic · `A-12` Settings v2 + `orya config` · `A-13` CostAwareRouter · `A-14` cost spans · `A-15` Langfuse OTLP · `A-16` OryaObs SDK + PII · `A-17` sampler-proxy · `A-18` TieredModelRouter · `A-19` prompt cache · `A-20` connection pool |
-| **PROD (v6 baseline)** | 🔄 in progress | `P-00` OriaHS bootstrap · `P-01` search · `P-02` index · `P-03` chunker · `P-04` wait/delete · `P-05` reindex · `P-06` multi-tenant RLS · `P-07` A/B framework · `P-08` sandbox · `P-09` context epoch · `P-10`…`P-19` pending |
+| **PROD (v6 baseline)** | 🔄 in progress | `P-00` OriaHS bootstrap · `P-01` search · `P-02` index · `P-03` chunker · `P-04` wait/delete · `P-05` reindex · `P-06` multi-tenant RLS · `P-07` A/B framework · `P-08` sandbox · `P-09` context epoch · `P-10`…`P-17` pending · `P-18` memory_search · `P-19` W3C/MCP tracing + `/learn` offline-eval |
 | **BETA (v7)** | 📋 designed | see `analytics/ARCHITECT7.md`, `analytics/ROADMAP7.md`, `analytics/BACKLOG7.md` |
 
 Design docs live in `analytics/` (`ARCHITECT.md` → `ARCHITECT7.md`, `ROADMAP4` → `ROADMAP7`, `BACKLOG4` → `BACKLOG7`, `MVP-POLISH.md`, `PROMPT_MVP.md` / `PROMPT_ALPHA.md` / `PROMPT_BETA.md`) plus 15 v0.1 ADRs in `analytics/adr/` and 10 v0.2 ADRs in `analytics/orya-architect2/adr/`.

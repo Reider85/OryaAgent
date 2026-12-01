@@ -1,6 +1,8 @@
 """MCP client infrastructure for B-02 oriahs_search tool.
 
 Provides the MCPClient class for communicating with oriahs-mcp server.
+P-19: every ``call_tool`` injects W3C/MCP trace headers through the shared
+``app.core.observability.propagation`` helper (fail-soft outside a turn).
 """
 
 from __future__ import annotations
@@ -11,6 +13,8 @@ from typing import Any
 
 import httpx
 from pydantic import BaseModel
+
+from app.core.observability.propagation import inject_trace_headers
 
 logger = logging.getLogger(__name__)
 
@@ -83,11 +87,14 @@ class MCPClient:
     async def call_tool(
         self, tool_name: str, arguments: dict[str, Any]
     ) -> list[dict[str, Any]]:
-        """Call a tool on the MCP server."""
+        """Call a tool on the MCP server (P-19: per-call trace headers)."""
+        trace_headers = inject_trace_headers()
         async with self._lock:
             try:
                 response = await self._http_client.post(
-                    "/call", json={"name": tool_name, "arguments": arguments}
+                    "/call",
+                    json={"name": tool_name, "arguments": arguments},
+                    headers=trace_headers,
                 )
                 response.raise_for_status()
                 # httpx Response.json() is synchronous — awaiting it raises

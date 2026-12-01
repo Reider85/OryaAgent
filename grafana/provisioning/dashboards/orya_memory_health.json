@@ -1,0 +1,89 @@
+{
+  "uid": "orya_memory_health",
+  "title": "OryaAgent — Memory Health",
+  "tags": ["orya", "prod", "p19", "memory"],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "1m",
+  "time": {"from": "now-30d", "to": "now"},
+  "templating": {"list": []},
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "L0 / L1 footprint (bytes) — L2 lives in OriaHS",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "orya-prometheus"},
+          "expr": "orya_memory_l0_bytes",
+          "legendFormat": "L0 markdown"
+        },
+        {
+          "refId": "B",
+          "datasource": {"type": "prometheus", "uid": "orya-prometheus"},
+          "expr": "orya_memory_l1_bytes",
+          "legendFormat": "L1 SQLite"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "/learn writes per second",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "orya-prometheus"},
+          "expr": "sum(rate(orya_agent_spans_total{span_type=\"memory.write\"}[5m]))",
+          "legendFormat": "memory.write"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "learn_reuse_rate (target > 30% / 30 days)",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "red", "value": null},
+              {"color": "orange", "value": 0.3},
+              {"color": "green", "value": 0.5}
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "orya-prometheus"},
+          "expr": "orya_learn_reuse_rate",
+          "legendFormat": "reuse rate"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Retrieval latency (tool.call avg ms, proxy for memory_search)",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "orya-prometheus"},
+          "expr": "orya_agent_span_duration_ms_avg{span_type=\"tool.call\"}",
+          "legendFormat": "tool.call"
+        }
+      ]
+    }
+  ]
+}

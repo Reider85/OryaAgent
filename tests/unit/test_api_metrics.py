@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from app.core.cache import MemoryCache, set_cache
 from app.core.config import clear_settings_cache
 from app.core.cost_tracker import add_cost_total, reset_cost_totals
+from app.core.memory.learn_eval import reset_learn_eval_cache
 from app.core.observability.span_metrics import clear_span_metrics, record_span
 from app.core.prefetch import reset_prefetch_stats
 
@@ -39,11 +40,13 @@ def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     reset_cost_totals()
     clear_span_metrics()
     reset_prefetch_stats()
+    reset_learn_eval_cache()
     yield
     set_cache(None)
     reset_cost_totals()
     clear_span_metrics()
     reset_prefetch_stats()
+    reset_learn_eval_cache()
     clear_settings_cache()
 
 
@@ -98,6 +101,12 @@ def test_metrics_is_prometheus_text(client: TestClient):
     assert "# TYPE orya_prefetch_skip_total counter" in body
     assert "orya_prefetch_hit_total 0" in body
     assert "orya_prefetch_miss_total 0" in body
+    # P-19: learn-reuse feedback loop (HELP/TYPE always present)
+    assert "# TYPE orya_learn_reuse_rate gauge" in body
+    assert "# TYPE orya_learn_patterns_total gauge" in body
+    assert "# TYPE orya_learn_reused_total gauge" in body
+    assert "# TYPE orya_memory_l0_bytes gauge" in body
+    assert "# TYPE orya_memory_l1_bytes gauge" in body
 
 
 def test_metrics_reports_epoch_counters(client: TestClient):

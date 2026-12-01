@@ -384,6 +384,24 @@ class Settings(BaseSettings):
         description="P-18: optional HTTP embedding endpoint (bge-m3) for L2 indexing",
     )
 
+    # --- Distributed tracing + offline-eval (P-19) -------------------------
+    mcp_trace_propagation_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("ORYA_MCP_TRACE_PROPAGATION_ENABLED"),
+        description="P-19: inject W3C traceparent + MCP trace headers at the MCP boundary",
+    )
+    learn_eval_snapshot: Path = Field(
+        default=Path.home() / ".orya" / "eval" / "agent_learn_quality.json",
+        validation_alias=AliasChoices("ORYA_LEARN_EVAL_SNAPSHOT"),
+        description="P-19: nightly learn-eval snapshot path read by /metrics",
+    )
+    learn_eval_window_days: int = Field(
+        default=30,
+        ge=1,
+        validation_alias=AliasChoices("ORYA_LEARN_EVAL_WINDOW_DAYS"),
+        description="P-19: look-back window for the learn_reuse_rate metric",
+    )
+
     # --- Memory extractor (B-22) -------------------------------------------
     llm_memory_extractor_model: str = Field(
         default="claude-haiku",

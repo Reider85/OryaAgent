@@ -49,6 +49,9 @@ latency and error-rate sources of the Grafana dashboards.
 P-16 adds ``orya_prefetch_hit_total`` / ``orya_prefetch_miss_total`` /
 ``orya_prefetch_skip_total{reason}`` from the speculative read-ahead
 prefetcher (``app.core.prefetch``) — cache payoff and silent skips.
+P-19 adds ``orya_learn_reuse_rate`` / ``orya_learn_patterns_total`` /
+``orya_learn_reused_total`` from the nightly ``/learn`` offline-eval snapshot
+(``app.core.memory.learn_eval``) — the pattern-reuse feedback loop.
 """
 
 from __future__ import annotations
@@ -66,6 +69,7 @@ from app.core.experiments import get_experiment_stats
 from app.core.llm.connection_pool import get_pool_stats
 from app.core.llm.cost_router import get_switch_stats
 from app.core.llm_migration import get_migration_stats
+from app.core.memory.learn_eval import get_learn_eval_report
 from app.core.observability.langfuse import get_export_stats
 from app.core.observability.span_metrics import get_span_metrics
 from app.core.prefetch import get_prefetch_stats
@@ -447,9 +451,36 @@ def _render_span_metrics() -> list[str]:
     return lines
 
 
+def _render_learn_metrics() -> list[str]:
+    """Render the P-19 learn-reuse gauges (HELP/TYPE always present)."""
+    report = get_learn_eval_report()
+    rate_metric = "orya_learn_reuse_rate"
+    total_metric = "orya_learn_patterns_total"
+    reused_metric = "orya_learn_reused_total"
+    l0_metric = "orya_memory_l0_bytes"
+    l1_metric = "orya_memory_l1_bytes"
+    return [
+        f"# HELP {l0_metric} L0 markdown memory footprint in bytes (P-19).",
+        f"# TYPE {l0_metric} gauge",
+        f"{l0_metric} {report.l0_bytes}",
+        f"# HELP {l1_metric} L1 SQLite FTS5 footprint in bytes (P-19).",
+        f"# TYPE {l1_metric} gauge",
+        f"{l1_metric} {report.l1_bytes}",
+        f"# HELP {rate_metric} Share of learned patterns reused in the look-back window (P-19).",
+        f"# TYPE {rate_metric} gauge",
+        f"{rate_metric} {report.reuse_rate:.4f}",
+        f"# HELP {total_metric} Learned patterns considered by the nightly eval (P-19).",
+        f"# TYPE {total_metric} gauge",
+        f"{total_metric} {report.patterns_total}",
+        f"# HELP {reused_metric} Learned patterns reused at least once (P-19).",
+        f"# TYPE {reused_metric} gauge",
+        f"{reused_metric} {report.patterns_reused}",
+    ]
+
+
 @router.get("/metrics")
 async def metrics() -> Response:
-    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13), spans (P-15), prefetch (P-16)."""
+    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13), spans (P-15), prefetch (P-16), learn-reuse (P-19)."""
     lines = (
         _render_prometheus(get_cache_stats())
         + _render_chaos_metrics()
@@ -465,6 +496,7 @@ async def metrics() -> Response:
         + _render_shadow_metrics()
         + _render_span_metrics()
         + _render_prefetch_metrics()
+        + _render_learn_metrics()
     )
     return Response(content="\n".join(lines) + "\n", media_type=PROMETHEUS_MEDIA_TYPE)
 
