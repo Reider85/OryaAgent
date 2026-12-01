@@ -56,6 +56,8 @@ B-25 adds ``orya_tri_model_verdict{verdict}`` / ``orya_tri_model_replan_total``
 from the compiled plan → execute → test graph (``app.core.workflow.metrics``).
 P-20 adds ``orya_batch_run_total{status}`` / ``orya_batch_run_duration_ms`` /
 ``orya_batch_pass_rate`` from the built-in benchmark runner (``app.batch``).
+P-21 adds ``orya_symbolic_shortcut_usage`` / ``orya_symbolic_shortcut_fallback_total``
+from the deterministic-intent classifier (``app.core.workflow.symbolic_metrics``).
 """
 
 from __future__ import annotations
@@ -81,6 +83,7 @@ from app.core.prefetch import get_prefetch_stats
 from app.core.security import get_injection_stats
 from app.core.shadow_traffic import get_shadow_stats
 from app.core.workflow.metrics import get_tri_model_stats
+from app.core.workflow.symbolic_metrics import get_symbolic_stats
 
 router = APIRouter(tags=["metrics"])
 
@@ -503,6 +506,19 @@ def _render_tri_model_metrics() -> list[str]:
     return lines
 
 
+def _render_symbolic_metrics() -> list[str]:
+    """Render the P-21 shortcut gauge/fallback counter (HELP/TYPE always present)."""
+    stats = get_symbolic_stats()
+    return [
+        "# HELP orya_symbolic_shortcut_usage Share of turns with an executor bypass (P-21).",
+        "# TYPE orya_symbolic_shortcut_usage gauge",
+        f"orya_symbolic_shortcut_usage {float(stats['usage']):.4f}",
+        "# HELP orya_symbolic_shortcut_fallback_total Symbolic intents that fell back to the executor (P-21).",
+        "# TYPE orya_symbolic_shortcut_fallback_total counter",
+        f"orya_symbolic_shortcut_fallback_total {stats['fallbacks']}",
+    ]
+
+
 def _render_learn_metrics() -> list[str]:
     """Render the P-19 learn-reuse gauges (HELP/TYPE always present)."""
     report = get_learn_eval_report()
@@ -532,7 +548,7 @@ def _render_learn_metrics() -> list[str]:
 
 @router.get("/metrics")
 async def metrics() -> Response:
-    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13), spans (P-15), prefetch (P-16), tri-model (B-25), learn-reuse (P-19), batch (P-20)."""
+    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13), spans (P-15), prefetch (P-16), tri-model (B-25), learn-reuse (P-19), batch (P-20), symbolic shortcut (P-21)."""
     lines = (
         _render_prometheus(get_cache_stats())
         + _render_chaos_metrics()
@@ -549,6 +565,7 @@ async def metrics() -> Response:
         + _render_span_metrics()
         + _render_prefetch_metrics()
         + _render_tri_model_metrics()
+        + _render_symbolic_metrics()
         + _render_learn_metrics()
         + _render_batch_metrics()
     )

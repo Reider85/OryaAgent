@@ -82,6 +82,20 @@ JSON shape:
   "tier": "small"
 }}"""
 
+#: P-21: LLM-mini fallback for deterministic intents the regex table missed.
+SYMBOLIC_CLASSIFIER_PROMPT = """Classify a coding request as a deterministic
+LSP operation, or return no tool. Allowed tools: lsp.rename, lsp.format,
+lsp.organize_imports, lsp.extract_variable. Use a tool only when the request
+is unambiguous and fully mechanical; otherwise return null.
+
+Request: {prompt}
+
+Return only a JSON object:
+{{
+  "tool": "lsp.rename" | "lsp.format" | "lsp.organize_imports" | "lsp.extract_variable" | null,
+  "args": {{}}
+}}"""
+
 
 class PlannerPrompt:
     """Prompt template for planner model."""

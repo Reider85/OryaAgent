@@ -959,6 +959,22 @@ anthropic SDK gets its vendored `httpx2` fork), stamps `tcp.pool_hit` /
 `orya_llm_pool_size` / `orya_llm_pool_hit_rate` /
 `orya_llm_pool_unhealthy_total` on `/metrics`.
 
+### Symbolic shortcut (P-21)
+
+| Var | Effect |
+| --- | --- |
+| `SYMBOLIC_SHORTCUT_ENABLED` | Deterministic rename/format/imports bypass kill-switch (default `false`) |
+| `SYMBOLIC_CLASSIFIER_MODEL` | `models.yaml` alias for the LLM-mini fallback classifier (default `claude-haiku-3.5`) |
+| `SYMBOLIC_RENAME_MAX_FILES` | Rename touching more files than this needs human confirmation (default `100`) |
+
+The classifier recognizes four deterministic intents via `SYMBOLIC_PATTERNS` and
+runs the matching LSP tool directly in both the tri-model and the interactive
+agent loop, skipping the executor LLM. `agent.symbolic_shortcut` spans carry
+`tool.name` / `tool.args` / `bypass_executor`; `/metrics` exposes
+`orya_symbolic_shortcut_usage` and `orya_symbolic_shortcut_fallback_total`.
+Intents whose LSP tool is unavailable (e.g. `lsp.format` before P-32) or whose
+tester verdict fails fall back to the regular executor path.
+
 ### Auth / CORS (A-00)
 
 | Var | Effect |

@@ -25,6 +25,12 @@ class TriModelState(TypedDict, total=False):
     diff: str
     test_log: str
     models: dict[str, str]
+    symbolic_tool: str | None
+    symbolic_args: dict[str, Any] | None
+    symbolic_used: bool
+    symbolic_fallback: bool
+    symbolic_confirm: bool
+    executor_fallback_done: bool
     started_at: float
     plan_duration_ms: float
     execution_duration_ms: float

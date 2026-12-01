@@ -995,6 +995,36 @@ class Settings(BaseSettings):
             "(0 disables the lifespan worker)"
         ),
     )
+    # PRODUCTION: symbolic shortcut (P-21)
+    symbolic_shortcut_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "SYMBOLIC_SHORTCUT_ENABLED", "ORYA_SYMBOLIC_SHORTCUT_ENABLED"
+        ),
+        description=(
+            "Kill-switch: detect deterministic rename/format/imports intents "
+            "and bypass the executor LLM with a direct tool call (P-21); off "
+            "by default so dev/tests keep the regular tri-model path"
+        ),
+    )
+    symbolic_classifier_model: str = Field(
+        default="claude-haiku-3.5",
+        validation_alias=AliasChoices(
+            "SYMBOLIC_CLASSIFIER_MODEL", "ORYA_SYMBOLIC_CLASSIFIER_MODEL"
+        ),
+        description="models.yaml alias for the P-21 LLM-mini fallback classifier",
+    )
+    symbolic_rename_max_files: int = Field(
+        default=100,
+        ge=1,
+        validation_alias=AliasChoices(
+            "SYMBOLIC_RENAME_MAX_FILES", "ORYA_SYMBOLIC_RENAME_MAX_FILES"
+        ),
+        description=(
+            "P-21 LSP rename safety: a rename touching more than this many "
+            "files requires human confirmation"
+        ),
+    )
     sampler_proxy_url: str = Field(
         default="http://sampler-proxy:4321",
         validation_alias=AliasChoices("ORYA_SAMPLER_PROXY_URL"),

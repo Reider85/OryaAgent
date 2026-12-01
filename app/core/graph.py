@@ -77,6 +77,7 @@ import hashlib
 import json
 import logging
 import time
+import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Optional, Protocol
 
@@ -138,6 +139,10 @@ class RecoveryState(MessagesState):
     """
 
     recovery_rounds: int
+    #: P-21: set when a symbolic shortcut bypassed the executor LLM this turn.
+    symbolic_used: bool
+    #: P-21: a prepared rename exceeded the file cap and needs user approval.
+    symbolic_confirm: bool
 
 
 #: Name of the M-28 alternatives node — also used by the runtime to keep
@@ -694,6 +699,8 @@ def build_graph(
     *,
     system_prompt_fn: SystemPromptFn | None = None,
     trim_fn: TrimFn | None = None,
+    symbolic_classifier: Any = None,
+    session_id: str | None = None,
 ) -> CompiledStateGraph:
     """Build the agent-loop graph.
 
@@ -714,6 +721,13 @@ def build_graph(
             the history to the context-window budget before the model
             call. M-06 injects ``trim_messages`` here; the system prompt
             is built after trimming and never enters the state.
+        symbolic_classifier: Optional injected P-21 classifier; ``session_id``
+            is forwarded to its LSP tool calls for span attribution.
+
+    Symbolic shortcut (P-21): when enabled, a deterministic rename/format/
+    imports intent is executed directly before ``agent`` and the turn ends
+    without an executor LLM call. Any failure (missing tool, denied policy,
+    tool error) falls back to the regular path.
 
     Failure recovery (M-28): a tool batch containing an error result is
     routed by ``assess`` to ``recover``, which asks the model (up to
@@ -772,6 +786,73 @@ def build_graph(
         if isinstance(stamped, dict):
             return stamped
         return {"messages": stamped}
+
+    def _human_text(message: Any) -> str:
+        """Flatten a HumanMessage payload into plain text (P-21)."""
+        content = getattr(message, "content", "")
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            parts = []
+            for block in content:
+                if isinstance(block, dict):
+                    parts.append(str(block.get("text", "")))
+                else:
+                    parts.append(str(getattr(block, "text", "")))
+            return " ".join(part for part in parts if part)
+        return str(content)
+
+    async def symbolic_node(state: RecoveryState) -> dict[str, Any]:
+        """Execute a deterministic LSP intent before the executor LLM (P-21)."""
+        from app.core.workflow import symbolic_metrics
+        from app.core.workflow.symbolic_classifier import try_symbolic_shortcut
+
+        reset = {"symbolic_used": False, "symbolic_confirm": False}
+        if not get_settings().symbolic_shortcut_enabled:
+            return reset
+        messages = list(state.get("messages") or [])
+        if not messages or not isinstance(messages[-1], HumanMessage):
+            return reset
+        symbolic_metrics.count_turn()
+        result = await try_symbolic_shortcut(
+            _human_text(messages[-1]),
+            tools=tool_list,
+            policy=policy,
+            classifier=symbolic_classifier,
+            session_id=session_id,
+        )
+        if result is None:
+            return reset
+        call = {
+            "name": result.tool.replace(".", "_"),
+            "args": result.args,
+            "id": f"symbolic-{uuid.uuid4().hex[:8]}",
+        }
+        if result.needs_confirm:
+            if policy is None:
+                return reset
+            return {
+                **reset,
+                "messages": [AIMessage(content="", tool_calls=[call])],
+                "symbolic_confirm": True,
+            }
+        return {
+            **reset,
+            "messages": [
+                AIMessage(content="", tool_calls=[call]),
+                ToolMessage(content=result.output or "ok", tool_call_id=call["id"]),
+                AIMessage(content=f"Applied {result.tool} via symbolic shortcut."),
+            ],
+            "symbolic_used": True,
+        }
+
+    def route_after_symbolic(state: RecoveryState) -> str:
+        """A bypassed turn ends; otherwise the regular agent path runs."""
+        if state.get("symbolic_used"):
+            return END
+        if state.get("symbolic_confirm") and policy is not None:
+            return "human"
+        return "agent"
 
     bound_model = _bind_tools(model, tool_list)
 
@@ -881,13 +962,15 @@ def build_graph(
 
     human_node = build_human_node(policy, can_interrupt=checkpointer is not None)
 
+    graph.add_node("symbolic", symbolic_node)
     graph.add_node("agent", agent_node)
     graph.add_node("tools", tools_node)
     graph.add_node("human", human_node)
     graph.add_node("assess", assess_node)
     graph.add_node(RECOVER_NODE_NAME, recover_node)
 
-    graph.add_edge(START, "agent")
+    graph.add_edge(START, "symbolic")
+    graph.add_conditional_edges("symbolic", route_after_symbolic)
     graph.add_conditional_edges(
         "agent",
         lambda state: route_after_agent(state, policy),

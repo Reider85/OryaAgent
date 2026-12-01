@@ -46,6 +46,9 @@ _MANAGED_ENV_VARS = frozenset(
         "ORIAHS_TIMEOUT_S",
         "CHAINLIT_PORT",
         "NEXTJS_PORT",
+        "SYMBOLIC_SHORTCUT_ENABLED",
+        "SYMBOLIC_CLASSIFIER_MODEL",
+        "SYMBOLIC_RENAME_MAX_FILES",
     }
 )
 

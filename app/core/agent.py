@@ -411,6 +411,7 @@ def build_session_graph(
         policy if policy else get_policy(),
         system_prompt_fn=system_prompt_fn or build_system_prompt,
         trim_fn=trim_messages,
+        session_id=thread_id,
     )
 
 

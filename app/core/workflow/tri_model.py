@@ -11,9 +11,11 @@ from typing import Any
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
 
+from app.core.config import get_settings
 from app.core.cost_tracker import price_usd
 from app.core.observability.spans import timed_span
 from app.core.security import detect_injection, wrap_untrusted
+from app.core.workflow import symbolic_metrics
 from app.core.workflow.metrics import count_replan, count_turn, count_verdict
 from app.core.workflow.prompts import (
     EXECUTE_PROMPT,
@@ -22,6 +24,11 @@ from app.core.workflow.prompts import (
     TESTER_PROMPT,
 )
 from app.core.workflow.state import Plan, TriModelState, Verdict
+from app.core.workflow.symbolic_classifier import (
+    SymbolicClassifier,
+    get_symbolic_classifier,
+    try_symbolic_shortcut,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -131,6 +138,7 @@ class TriModelPipeline:
         policy: Any = None,
         identity: str | None = None,
         model_resolver: ModelResolver | None = None,
+        symbolic_classifier: SymbolicClassifier | None = None,
     ) -> None:
         self.planner = planner if planner is not None else planner_model
         self.executor = executor if executor is not None else executor_model
@@ -142,6 +150,7 @@ class TriModelPipeline:
         self.policy = policy
         self.identity = identity
         self.model_resolver = model_resolver
+        self.symbolic_classifier = symbolic_classifier
         self._graph: Any = None
         self.total_turns = 0
         self.passed_turns = 0
@@ -154,16 +163,26 @@ class TriModelPipeline:
             return self._graph
         builder = StateGraph(TriModelState)
         builder.add_node("plan", self._plan_node)
+        builder.add_node("symbolic", self._symbolic_node)
         builder.add_node("execute", self._execute_node)
         builder.add_node("test", self._test_node)
         builder.add_node("replan", self._replan_node)
         builder.add_edge(START, "plan")
-        builder.add_edge("plan", "execute")
+        builder.add_conditional_edges(
+            "plan",
+            self._route_after_plan,
+            {"symbolic": "symbolic", "execute": "execute"},
+        )
+        builder.add_conditional_edges(
+            "symbolic",
+            self._route_after_symbolic,
+            {"test": "test", "execute": "execute"},
+        )
         builder.add_edge("execute", "test")
         builder.add_conditional_edges(
             "test",
             self._route_after_test,
-            {"replan": "replan", "end": END},
+            {"replan": "replan", "execute": "execute", "end": END},
         )
         builder.add_edge("replan", "execute")
         self._graph = builder.compile()
@@ -242,10 +261,102 @@ class TriModelPipeline:
         hot = str(self.dfc.assemble_hot(plan.to_dict()) or "")
         return hot[:MAX_HOT_CHARS]
 
+    def _route_after_plan(self, state: TriModelState) -> str:
+        """A symbolic match skips the executor path entirely (P-21)."""
+        if get_settings().symbolic_shortcut_enabled and state.get("symbolic_tool"):
+            return "symbolic"
+        return "execute"
+
+    def _route_after_symbolic(self, state: TriModelState) -> str:
+        """A usable shortcut goes straight to the tester; otherwise execute."""
+        if state.get("symbolic_used") and not state.get("symbolic_fallback"):
+            return "test"
+        return "execute"
+
+    async def _symbolic_node(self, state: TriModelState) -> dict[str, Any]:
+        """Run the classified LSP tool directly, bypassing the executor LLM."""
+        started = time.time()
+        result = await try_symbolic_shortcut(
+            str(state.get("task", "")),
+            tools=state.get("tools") or [],
+            policy=self.policy,
+            classifier=self.symbolic_classifier,
+            session_id=str(state.get("session_id", "")),
+            classification=(state.get("symbolic_tool"), state.get("symbolic_args")),
+        )
+        base = {
+            "executor_fallback_done": False,
+            "symbolic_duration_ms": (time.time() - started) * 1000,
+        }
+        if result is None:
+            return {
+                **base,
+                "symbolic_used": False,
+                "symbolic_fallback": True,
+                "test_log": "symbolic shortcut unavailable; executor fallback",
+            }
+        if result.needs_confirm:
+            symbolic_metrics.count_fallback()
+            return {
+                **base,
+                "symbolic_used": False,
+                "symbolic_fallback": True,
+                "symbolic_confirm": True,
+                "test_log": "symbolic rename requires human confirmation",
+            }
+        diff = f"### {result.tool}\n{result.output}"
+        return {
+            **base,
+            "symbolic_used": True,
+            "symbolic_fallback": False,
+            "execution_result": {
+                "success": True,
+                "message": result.output,
+                "tools_used": [result.tool],
+                "output": result.output,
+                "diff": diff,
+                "test_log": "",
+            },
+            "diff": diff,
+            "test_log": "",
+            "execution_duration_ms": (time.time() - started) * 1000,
+        }
+
     async def _plan_node(self, state: TriModelState) -> dict[str, Any]:
         """Planner phase: parse steps/criteria/prefetch hints/tier."""
         started = time.time()
         task = str(state.get("task", ""))
+        symbolic_metrics.count_turn()
+        symbolic_tool: str | None = None
+        symbolic_args: dict[str, Any] | None = None
+        if get_settings().symbolic_shortcut_enabled:
+            classifier = self.symbolic_classifier or get_symbolic_classifier()
+            symbolic_tool, symbolic_args = await classifier.classify_async(task)
+        if symbolic_tool is not None:
+            context = state.get("context") or {}
+            supplied_criteria = context.get("criteria")
+            criteria = (
+                [str(c) for c in supplied_criteria]
+                if isinstance(supplied_criteria, list) and supplied_criteria
+                else ["Task completed successfully"]
+            )
+            plan = Plan(
+                steps=[task],
+                criteria=criteria,
+                prefetch_hints=[],
+                tier="small",
+                cacheable_prefix=str(context.get("expected") or ""),
+                session_id=str(state.get("session_id", "")) or None,
+            )
+            return {
+                "plan": plan,
+                "symbolic_tool": symbolic_tool,
+                "symbolic_args": symbolic_args,
+                "symbolic_used": False,
+                "symbolic_fallback": False,
+                "executor_fallback_done": False,
+                "plan_duration_ms": (time.time() - started) * 1000,
+            }
         tools = state.get("tools") or []
         text, _, _ = await self._invoke(
             state,
@@ -286,6 +397,11 @@ class TriModelPipeline:
         )
         return {
             "plan": plan,
+            "symbolic_tool": None,
+            "symbolic_args": None,
+            "symbolic_used": False,
+            "symbolic_fallback": False,
+            "executor_fallback_done": False,
             "plan_duration_ms": (time.time() - started) * 1000,
         }
 
@@ -409,6 +525,9 @@ class TriModelPipeline:
             "execution_result": execution_result,
             "diff": diff,
             "test_log": tool_log,
+            "symbolic_fallback": False,
+            "executor_fallback_done": bool(state.get("symbolic_fallback"))
+            or bool(state.get("executor_fallback_done")),
             "execution_duration_ms": (time.time() - started) * 1000,
         }
 
@@ -454,12 +573,20 @@ class TriModelPipeline:
         return {
             "verdict": verdict,
             "test_duration_ms": (time.time() - started) * 1000,
+            "symbolic_fallback": bool(
+                state.get("symbolic_used")
+                and verdict_value == "fail"
+                and not state.get("executor_fallback_done")
+            ),
         }
 
     def _route_after_test(self, state: TriModelState) -> str:
-        """pass → END; fail with replans left → replan; exhausted → END."""
+        """pass → END; symbolic fail → one executor retry; else replan/END."""
         verdict = state.get("verdict")
         value = verdict.verdict if verdict else "fail"
+        if state.get("symbolic_fallback") and not state.get("executor_fallback_done"):
+            symbolic_metrics.count_fallback()
+            return "execute"
         if value == "fail" and int(state.get("replan_count", 0)) < self.max_replans:
             count_verdict("replan")
             return "replan"
@@ -556,6 +683,7 @@ class TriModelPipeline:
             diff=str(state.get("diff", "")),
             test_log=str(state.get("test_log", "")),
             models=dict(state.get("models") or {}),
+            symbolic_used=bool(state.get("symbolic_used", False)),
         )
         self.total_turns += 1
         if verdict.verdict == "pass":
@@ -602,6 +730,7 @@ class TurnResult:
         diff: str = "",
         test_log: str = "",
         models: dict[str, str] | None = None,
+        symbolic_used: bool = False,
     ) -> None:
         self.plan = plan
         self.execution_result = execution_result
@@ -617,6 +746,7 @@ class TurnResult:
         self.diff = diff
         self.test_log = test_log
         self.models = models or {}
+        self.symbolic_used = symbolic_used
 
     def to_dict(self) -> dict[str, Any]:
         """JSON-ready view of the turn."""
@@ -635,6 +765,7 @@ class TurnResult:
             "diff": self.diff,
             "test_log": self.test_log,
             "models": self.models,
+            "symbolic_used": self.symbolic_used,
         }
 
 
