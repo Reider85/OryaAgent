@@ -18,6 +18,9 @@ os.environ.setdefault("LLM_POOL_HEALTH_INTERVAL", "0")
 # left over from an earlier test while the session-scoped client is alive.
 os.environ.setdefault("ORYA_MEMORY_COMPACT_INTERVAL_SECONDS", "0")
 os.environ.setdefault("ORYA_MEMORY_L2_DRAIN_INTERVAL_SECONDS", "0")
+# M-14: the projection worker is hard-wired into the lifespan; disable it in
+# tests so it cannot race tests that monkeypatch projection helpers.
+os.environ.setdefault("ORYA_SESSION_LOG_PROJECTION_INTERVAL_S", "0")
 
 from app.core.memory.md_store import clear_md_store_cache  # noqa: E402
 from app.main import app  # noqa: E402 - env must be set before import

@@ -981,6 +981,19 @@ class Settings(BaseSettings):
         ),
         description="Symmetric passphrase for pgp_sym_encrypt (>= 16 chars)",
     )
+    session_log_projection_interval_s: float = Field(
+        default=30.0,
+        validation_alias=AliasChoices(
+            "ORYA_SESSION_LOG_PROJECTION_INTERVAL_S",
+            "SESSION_LOG_PROJECTION_INTERVAL_S",
+        ),
+        ge=0.0,
+        description=(
+            "Seconds between session-log projection passes; 0 disables the "
+            "background worker (tests pin 0 so it cannot race monkeypatched "
+            "projection helpers)"
+        ),
+    )
     # ALPHA: observability
     langsmith_api_key: SecretStr | None = Field(
         default=None,

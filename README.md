@@ -557,7 +557,7 @@ curl -H "X-Tenant-ID: 11111111-1111-1111-1111-111111111111" \
 
 ### Session-log encryption at rest (A-05)
 
-`ORYA_SESSION_LOG_ENCRYPTION_ENABLED=true` + `ORYA_SESSION_LOG_ENCRYPTION_KEY` (32 bytes). Migrated via `app/db/migrations/0002_session_log_encryption.sql`.
+`ORYA_SESSION_LOG_ENCRYPTION_ENABLED=true` + `ORYA_SESSION_LOG_ENCRYPTION_KEY` (32 bytes). Migrated via `app/db/migrations/0002_session_log_encryption.sql`. The background projection worker polls every `ORYA_SESSION_LOG_PROJECTION_INTERVAL_S` seconds (default `30`; `0` disables it — tests pin `0`).
 
 ### Path & workspace safety
 

@@ -146,7 +146,10 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     init_hybrid_runner_router()
     init_local_runner_health()
     await integrate_github_actions_monitoring()
-    task = asyncio.create_task(projection_worker())
+    projection_interval = get_settings().session_log_projection_interval_s
+    task: asyncio.Task | None = None
+    if projection_interval > 0:
+        task = asyncio.create_task(projection_worker(interval_s=projection_interval))
     interval = get_settings().memory_compact_interval_s
     compact_task: asyncio.Task | None = None
     if interval > 0:
@@ -168,9 +171,10 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
-        task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
+        if task is not None:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
         if compact_task is not None:
             compact_task.cancel()
             with suppress(asyncio.CancelledError):
