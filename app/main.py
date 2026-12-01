@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 
+from app.api.batch import router as batch_router
 from app.api.experiments import router as experiments_router
 from app.api.github_actions import router as github_actions_router
 from app.api.health import router as health_router
@@ -177,6 +178,9 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await close_local_runner_health()
         await close_oriahs_client()
         await close_mcp_client()
+        from app.batch.jobs import get_batch_jobs
+
+        await get_batch_jobs().shutdown()
         await asyncio.to_thread(shutdown_exporter)
         await close_cache()
 
@@ -204,6 +208,7 @@ app.include_router(workspace_router)
 app.include_router(health_router)
 app.include_router(sqlite_store_router)
 app.include_router(web_sessions_router)
+app.include_router(batch_router)
 
 # UI routers
 app.include_router(branch_manager_ui_router)
@@ -281,8 +286,10 @@ def main() -> None:
     )
 
     from app.core.backup_cli import add_backup_parser
+    from app.core.batch_cli import add_batch_parser
 
     add_backup_parser(sub)
+    add_batch_parser(sub)
 
     args = parser.parse_args()
     if args.sandbox:
@@ -359,6 +366,10 @@ def main() -> None:
         from app.core.backup_cli import run_backup_command
 
         raise SystemExit(run_backup_command(args))
+    elif args.command == "batch":
+        from app.core.batch_cli import run_batch_command
+
+        raise SystemExit(run_batch_command(args))
     elif args.command == "auth" and args.auth_command == "token":
         from app.core.auth import AuthError, create_token
 

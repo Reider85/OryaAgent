@@ -1,620 +1,679 @@
-"""Tri-Model Pipeline - plan → execute → test with concurrent execution."""
+"""Tri-Model Pipeline: compiled LangGraph plan → execute → test (B-25)."""
 
 from __future__ import annotations
 
-import asyncio
+import json
 import logging
 import time
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable
 from typing import Any
 
+from langchain_core.messages import HumanMessage, SystemMessage
+from langgraph.graph import END, START, StateGraph
+
+from app.core.cost_tracker import price_usd
 from app.core.observability.spans import timed_span
+from app.core.security import detect_injection, wrap_untrusted
+from app.core.workflow.metrics import count_replan, count_turn, count_verdict
+from app.core.workflow.prompts import (
+    EXECUTE_PROMPT,
+    PLAN_PROMPT,
+    REPLAN_PROMPT,
+    TESTER_PROMPT,
+)
+from app.core.workflow.state import Plan, TriModelState, Verdict
 
 logger = logging.getLogger(__name__)
 
+VALID_TIERS = ("small", "large", "tournament")
+#: HOT context is capped at ~16K tokens (4 chars/token, ADR-0003).
+MAX_HOT_CHARS = 16 * 1024 * 4
 
-@dataclass
-class Plan:
-    """Plan dataclass for Tri-Model Pipeline."""
-
-    steps: list[str]
-    criteria: list[str]
-    prefetch_hints: list[str]
-    tier: str  # small|large|tournament
-    cacheable_prefix: str = ""
-    dynamic_suffix: str = ""
-    session_id: str | None = None
-    created_at: float | None = None
-
-    def __post_init__(self):
-        if self.created_at is None:
-            self.created_at = time.time()
-
-    def to_dict(self) -> dict[str, Any]:
-        """Convert to dictionary."""
-        return {
-            "steps": self.steps,
-            "criteria": self.criteria,
-            "prefetch_hints": self.prefetch_hints,
-            "tier": self.tier,
-            "cacheable_prefix": self.cacheable_prefix,
-            "dynamic_suffix": self.dynamic_suffix,
-            "session_id": self.session_id,
-            "created_at": self.created_at,
-        }
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> Plan:
-        """Create from dictionary."""
-        return cls(
-            steps=data.get("steps", []),
-            criteria=data.get("criteria", []),
-            prefetch_hints=data.get("prefetch_hints", []),
-            tier=data.get("tier", "small"),
-            cacheable_prefix=data.get("cacheable_prefix", ""),
-            dynamic_suffix=data.get("dynamic_suffix", ""),
-            session_id=data.get("session_id"),
-            created_at=data.get("created_at"),
-        )
+ModelResolver = Callable[[str, str], Awaitable[tuple[Any, str]]]
 
 
-@dataclass
-class Verdict:
-    """Test verdict for Tri-Model Pipeline."""
-
-    verdict: str  # pass|fail|replan
-    message: str = ""
-    confidence: float = 1.0
-    failed_criteria: list[str] = field(default_factory=list)
-    execution_diff: str | None = None
-    test_duration_ms: float = 0.0
-
-    def to_dict(self) -> dict[str, Any]:
-        """Convert to dictionary."""
-        return {
-            "verdict": self.verdict,
-            "message": self.message,
-            "confidence": self.confidence,
-            "failed_criteria": self.failed_criteria,
-            "execution_diff": self.execution_diff,
-            "test_duration_ms": self.test_duration_ms,
-        }
+class BudgetBlockedError(RuntimeError):
+    """The identity exhausted its daily budget (429 equivalent)."""
 
 
-@dataclass
-class TurnResult:
-    """Result of a turn in Tri-Model Pipeline."""
+def _response_text(response: Any) -> str:
+    """Flatten a chat-model response into plain text."""
+    content = getattr(response, "content", response)
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and isinstance(block.get("text"), str):
+                parts.append(block["text"])
+            elif hasattr(block, "text"):
+                parts.append(str(block.text))
+        return "\n".join(parts)
+    return str(content)
 
-    plan: Plan
-    execution_result: dict[str, Any]
-    verdict: Verdict
-    replan_count: int = 0
-    total_duration_ms: float = 0.0
-    plan_duration_ms: float = 0.0
-    execution_duration_ms: float = 0.0
-    test_duration_ms: float = 0.0
 
-    def to_dict(self) -> dict[str, Any]:
-        """Convert to dictionary."""
-        return {
-            "plan": self.plan.to_dict(),
-            "execution_result": self.execution_result,
-            "verdict": self.verdict.to_dict(),
-            "replan_count": self.replan_count,
-            "total_duration_ms": self.total_duration_ms,
-            "plan_duration_ms": self.plan_duration_ms,
-            "execution_duration_ms": self.execution_duration_ms,
-            "test_duration_ms": self.test_duration_ms,
-        }
+def _parse_json(text: str) -> dict[str, Any]:
+    """Parse a JSON object, tolerating ```json fences and leading prose."""
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.split("```", 2)[1]
+        if cleaned.lower().startswith("json"):
+            cleaned = cleaned[4:]
+    start, end = cleaned.find("{"), cleaned.rfind("}")
+    if start >= 0 and end > start:
+        cleaned = cleaned[start : end + 1]
+    try:
+        parsed = json.loads(cleaned)
+    except (ValueError, TypeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _usage(response: Any) -> tuple[int, int]:
+    """Read input/output token counts from a LangChain response."""
+    usage = getattr(response, "usage_metadata", None) or {}
+    if hasattr(usage, "get"):
+        input_tokens = usage.get("input_tokens", 0)
+        output_tokens = usage.get("output_tokens", 0)
+    else:
+        input_tokens = getattr(usage, "input_tokens", 0)
+        output_tokens = getattr(usage, "output_tokens", 0)
+    try:
+        return int(input_tokens or 0), int(output_tokens or 0)
+    except (TypeError, ValueError):
+        return 0, 0
+
+
+def _model_name(model: Any, alias: str) -> str:
+    """Best-effort pricing key for a resolved model object."""
+    for attr in ("llm_model", "model_name", "model", "model_id"):
+        value = getattr(model, attr, None)
+        if isinstance(value, str) and value:
+            return value
+    return alias
+
+
+def _tool_text(result: Any) -> str:
+    """Normalize one tool result to text."""
+    content = getattr(result, "content", result)
+    if isinstance(content, str):
+        return content
+    try:
+        return json.dumps(content, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        return str(content)
 
 
 class TriModelPipeline:
-    """Tri-Model Pipeline: plan → execute → test."""
+    """Three-model turn: small planner → large executor → small tester.
+
+    The compiled graph is available via :meth:`build`; :meth:`execute_turn`
+    is the convenience wrapper used by the batch runner (P-20). Models may
+    be injected directly (tests) or through ``model_resolver``, which maps
+    ``(identity, tier)`` to ``(chat_model, alias)`` via the A-18 seam.
+    """
 
     def __init__(
         self,
-        planner_model: Any,
-        executor_model: Any,
-        tester_model: Any,
+        planner: Any = None,
+        executor: Any = None,
+        tester: Any = None,
         dfc: Any = None,
         max_replans: int = 2,
-        concurrent_tester: bool = False,  # False in BETA, True in PROD
-    ):
-        self.planner_model = planner_model
-        self.executor_model = executor_model
-        self.tester_model = tester_model
+        concurrent_tester: bool = False,
+        *,
+        planner_model: Any = None,
+        executor_model: Any = None,
+        tester_model: Any = None,
+        tools: list[Any] | None = None,
+        policy: Any = None,
+        identity: str | None = None,
+        model_resolver: ModelResolver | None = None,
+    ) -> None:
+        self.planner = planner if planner is not None else planner_model
+        self.executor = executor if executor is not None else executor_model
+        self.tester = tester if tester is not None else tester_model
         self.dfc = dfc
-        self.max_replans = max_replans
+        self.max_replans = max(0, min(max_replans, 2))
         self.concurrent_tester = concurrent_tester
-
-        # Statistics
+        self.tools = list(tools or [])
+        self.policy = policy
+        self.identity = identity
+        self.model_resolver = model_resolver
+        self._graph: Any = None
         self.total_turns = 0
         self.passed_turns = 0
         self.failed_turns = 0
         self.replan_turns = 0
 
+    def build(self) -> Any:
+        """Build and cache the compiled LangGraph subgraph (B-25)."""
+        if self._graph is not None:
+            return self._graph
+        builder = StateGraph(TriModelState)
+        builder.add_node("plan", self._plan_node)
+        builder.add_node("execute", self._execute_node)
+        builder.add_node("test", self._test_node)
+        builder.add_node("replan", self._replan_node)
+        builder.add_edge(START, "plan")
+        builder.add_edge("plan", "execute")
+        builder.add_edge("execute", "test")
+        builder.add_conditional_edges(
+            "test",
+            self._route_after_test,
+            {"replan": "replan", "end": END},
+        )
+        builder.add_edge("replan", "execute")
+        self._graph = builder.compile()
+        return self._graph
+
     async def build_graph(self) -> Any:
-        """Build LangGraph subgraph for Tri-Model Pipeline."""
-        # In a real implementation, this would build a LangGraph subgraph
-        # For now, we'll return a mock graph structure
-        return MockTriModelGraph(self)
+        """Async compatibility alias for :meth:`build`."""
+        return self.build()
+
+    async def _resolve_model(
+        self, state: TriModelState, role: str, tier: str
+    ) -> tuple[Any, str]:
+        """Pick a model through the A-18 seam or use the injected one."""
+        identity = self.identity or state.get("identity") or "tri-model"
+        if self.model_resolver is not None:
+            model, alias = await self.model_resolver(identity, tier)
+            if alias:
+                state.setdefault("models", {})[role] = alias
+            return model, alias or _model_name(model, role)
+        model = self._models_for(role)
+        alias = _model_name(model, role)
+        state.setdefault("models", {})[role] = alias
+        return model, alias
+
+    def _models_for(self, role: str) -> Any:
+        attr = {
+            "plan": "planner",
+            "replan": "planner",
+            "test": "tester",
+        }.get(role, role)
+        model = getattr(self, attr, None)
+        if model is None:
+            raise RuntimeError(f"tri-model: no {role} model configured")
+        return model
+
+    async def _invoke(
+        self,
+        state: TriModelState,
+        role: str,
+        tier: str,
+        system_prompt: str,
+        user_prompt: str,
+        attributes: dict[str, Any],
+    ) -> tuple[str, Any, str]:
+        """Call one phase model and accumulate token/cost accounting."""
+        model, alias = await self._resolve_model(state, role, tier)
+        with timed_span(
+            span_type=f"agent.{role if role in ('plan', 'test', 'replan') else 'execute'}",
+            name=f"agent.{role}",
+            attributes={"concurrent": False, **attributes},
+        ) as span:
+            response = await model.ainvoke(
+                [
+                    SystemMessage(content=system_prompt),
+                    HumanMessage(content=user_prompt),
+                ]
+            )
+            text = _response_text(response)
+            input_tokens, output_tokens = _usage(response)
+            span["tokens.input"] = input_tokens
+            span["tokens.output"] = output_tokens
+            span["model"] = alias
+            usd = price_usd(alias, input_tokens, output_tokens)
+            span["cost.usd"] = usd
+            tokens = state.setdefault("tokens", {})
+            phase = tokens.setdefault(role, {"input": 0, "output": 0})
+            phase["input"] += input_tokens
+            phase["output"] += output_tokens
+            state["cost_usd"] = float(state.get("cost_usd", 0.0)) + usd
+            return text, response, alias
+
+    def _hot_context(self, plan: Plan) -> str:
+        """Build a bounded HOT suffix from the per-task DFC instance."""
+        if self.dfc is None:
+            return plan.dynamic_suffix[:MAX_HOT_CHARS]
+        hot = str(self.dfc.assemble_hot(plan.to_dict()) or "")
+        return hot[:MAX_HOT_CHARS]
+
+    async def _plan_node(self, state: TriModelState) -> dict[str, Any]:
+        """Planner phase: parse steps/criteria/prefetch hints/tier."""
+        started = time.time()
+        task = str(state.get("task", ""))
+        tools = state.get("tools") or []
+        text, _, _ = await self._invoke(
+            state,
+            "plan",
+            "small",
+            "You structure tasks; you never write code.",
+            PLAN_PROMPT.format(
+                task=task,
+                session_id=state.get("session_id", ""),
+                context=str(state.get("context", "")),
+                tools=", ".join(str(getattr(t, "name", t)) for t in tools),
+                max_steps=5,
+            ),
+            {"session_id": state.get("session_id", ""), "task": task[:500]},
+        )
+        data = _parse_json(text)
+        steps = [str(s) for s in data.get("steps", []) if str(s).strip()]
+        criteria = [str(c) for c in data.get("criteria", []) if str(c).strip()]
+        hints = [str(h) for h in data.get("prefetch_hints", []) if str(h).strip()]
+        tier = str(data.get("tier", "small"))
+        if tier not in VALID_TIERS:
+            tier = "small"
+        if not steps:
+            steps = [task] if task else ["Execute the task"]
+        context = state.get("context") or {}
+        supplied_criteria = context.get("criteria")
+        if isinstance(supplied_criteria, list) and supplied_criteria:
+            criteria = [str(c) for c in supplied_criteria]
+        elif not criteria:
+            criteria = ["Task completed successfully"]
+        plan = Plan(
+            steps=steps,
+            criteria=criteria,
+            prefetch_hints=hints,
+            tier=tier,
+            cacheable_prefix=str(context.get("expected") or ""),
+            session_id=str(state.get("session_id", "")) or None,
+        )
+        return {
+            "plan": plan,
+            "plan_duration_ms": (time.time() - started) * 1000,
+        }
+
+    async def _execute_tool_calls(
+        self, response: Any, tools: list[Any], state: TriModelState
+    ) -> tuple[list[str], str, str]:
+        """Run permitted tool calls; return (names, rendered diff, log)."""
+        used: list[str] = []
+        chunks: list[str] = []
+        log: list[str] = []
+        by_name = {getattr(t, "name", None): t for t in tools}
+        for call in getattr(response, "tool_calls", None) or []:
+            if isinstance(call, dict):
+                name, args = call.get("name"), call.get("args") or {}
+            else:
+                name, args = (
+                    getattr(call, "name", None),
+                    getattr(call, "args", {}) or {},
+                )
+            if not name:
+                continue
+            if self.policy is not None:
+                try:
+                    decision = self.policy.check({"name": name, "args": args})
+                except Exception as exc:  # fail-closed
+                    decision = "deny"
+                    log.append(f"{name}: permission check failed: {exc}")
+                action = getattr(decision, "action", decision)
+                if action != "allow":
+                    log.append(f"{name}: skipped ({action})")
+                    continue
+            tool = by_name.get(name)
+            if tool is None:
+                log.append(f"{name}: tool not found")
+                continue
+            used.append(str(name))
+            with timed_span(
+                span_type="tool.call",
+                name=f"tool.call:{name}",
+                attributes={"tool.name": str(name)},
+            ) as span:
+                try:
+                    text = _tool_text(await tool.ainvoke(args))
+                except Exception as exc:
+                    text = f"error: {exc}"
+                    span["status"] = "error"
+                pattern = detect_injection(text)
+                if pattern:
+                    span["security.incident"] = "true"
+                    text = f"[injection:{pattern}]\n{text}"
+            chunks.append(f"### {name}\n{wrap_untrusted(text)}")
+        return used, "\n".join(chunks), "\n".join(log)
+
+    async def _execute_node(self, state: TriModelState) -> dict[str, Any]:
+        """Executor phase: HOT context + real tool calls + diff."""
+        started = time.time()
+        plan = state["plan"]
+        tools = state.get("tools") or []
+        tier = "large" if plan.tier == "tournament" else plan.tier
+        prompt = EXECUTE_PROMPT.format(
+            task=state.get("task", ""),
+            steps="\n".join(f"{i + 1}. {s}" for i, s in enumerate(plan.steps)),
+            criteria="\n".join(f"- {c}" for c in plan.criteria),
+            prefetch_hints="\n".join(f"- {h}" for h in plan.prefetch_hints),
+            tier=tier,
+            hot_context=self._hot_context(plan),
+        )
+        model, _ = await self._resolve_model(state, "executor", tier)
+        with timed_span(
+            span_type="agent.execute",
+            name="agent.execute",
+            attributes={
+                "concurrent": False,
+                "session_id": state.get("session_id", ""),
+                "agent.execute.tier": tier,
+                "plan.steps": len(plan.steps),
+            },
+        ) as span:
+            bound = model
+            if tools:
+                bind_tools = getattr(model, "bind_tools", None)
+                if callable(bind_tools):
+                    try:
+                        bound = bind_tools(tools)
+                    except (NotImplementedError, TypeError):  # fake/incompatible
+                        bound = model
+            response = await bound.ainvoke(
+                [
+                    SystemMessage(content="Execute the plan. Use tools when needed."),
+                    HumanMessage(content=prompt),
+                ]
+            )
+            text = _response_text(response)
+            input_tokens, output_tokens = _usage(response)
+            span["tokens.input"] = input_tokens
+            span["tokens.output"] = output_tokens
+            usd = price_usd(
+                state.get("models", {}).get("executor", ""), input_tokens, output_tokens
+            )
+            span["cost.usd"] = usd
+            tokens = state.setdefault("tokens", {})
+            phase = tokens.setdefault("executor", {"input": 0, "output": 0})
+            phase["input"] += input_tokens
+            phase["output"] += output_tokens
+            state["cost_usd"] = float(state.get("cost_usd", 0.0)) + usd
+            used, tool_diff, tool_log = await self._execute_tool_calls(
+                response, tools, state
+            )
+            diff = "\n".join(part for part in (text, tool_diff) if part)
+            span["tool.count"] = len(used)
+            span["diff.chars"] = len(diff)
+        execution_result = {
+            "success": True,
+            "message": text,
+            "tools_used": used,
+            "output": text,
+            "diff": diff,
+            "test_log": tool_log,
+        }
+        return {
+            "execution_result": execution_result,
+            "diff": diff,
+            "test_log": tool_log,
+            "execution_duration_ms": (time.time() - started) * 1000,
+        }
+
+    async def _test_node(self, state: TriModelState) -> dict[str, Any]:
+        """Tester phase: narrow criteria-only verdict."""
+        started = time.time()
+        plan = state["plan"]
+        execution = state.get("execution_result") or {}
+        text, _, _ = await self._invoke(
+            state,
+            "test",
+            "small",
+            "You check success criteria only; never execute code.",
+            TESTER_PROMPT.format(
+                steps="\n".join(f"{i + 1}. {s}" for i, s in enumerate(plan.steps)),
+                criteria="\n".join(f"- {c}" for c in plan.criteria),
+                diff=str(execution.get("diff", ""))[:8000],
+                test_log=str(execution.get("test_log", ""))[:4000],
+                run_tests=False,
+            ),
+            {"session_id": state.get("session_id", ""), "concurrent": False},
+        )
+        data = _parse_json(text)
+        raw = str(data.get("verdict", "fail")).lower()
+        verdict_value = "pass" if raw == "pass" else "fail"
+        verdict = Verdict(
+            verdict=verdict_value,
+            message=str(data.get("message", "")),
+            confidence=float(data.get("confidence", 1.0) or 1.0),
+            failed_criteria=[str(c) for c in data.get("failed_criteria", [])],
+            execution_diff=str(data.get("execution_diff", "")),
+        )
+        with timed_span(
+            span_type="agent.test",
+            name="agent.test",
+            attributes={
+                "concurrent": False,
+                "verdict": verdict_value,
+                "failed_criteria": len(verdict.failed_criteria),
+            },
+        ) as span:
+            span["confidence"] = verdict.confidence
+        return {
+            "verdict": verdict,
+            "test_duration_ms": (time.time() - started) * 1000,
+        }
+
+    def _route_after_test(self, state: TriModelState) -> str:
+        """pass → END; fail with replans left → replan; exhausted → END."""
+        verdict = state.get("verdict")
+        value = verdict.verdict if verdict else "fail"
+        if value == "fail" and int(state.get("replan_count", 0)) < self.max_replans:
+            count_verdict("replan")
+            return "replan"
+        count_verdict(value)
+        return "end"
+
+    async def _replan_node(self, state: TriModelState) -> dict[str, Any]:
+        """Bounded replan: ask the small planner for an improved plan."""
+        replan_count = int(state.get("replan_count", 0)) + 1
+        count_replan()
+        plan = state["plan"]
+        verdict = state.get("verdict")
+        text, _, _ = await self._invoke(
+            state,
+            "replan",
+            "small",
+            "You improve a failed plan; you never write code.",
+            REPLAN_PROMPT.format(
+                task=state.get("task", ""),
+                steps="\n".join(plan.steps),
+                criteria="\n".join(plan.criteria),
+                message=verdict.message if verdict else "",
+                failed_criteria=", ".join(verdict.failed_criteria) if verdict else "",
+                output=str((state.get("execution_result") or {}).get("output", ""))[
+                    :6000
+                ],
+            ),
+            {"replan_count": replan_count, "concurrent": False},
+        )
+        data = _parse_json(text)
+        tier = str(data.get("tier", plan.tier))
+        if tier not in VALID_TIERS:
+            tier = plan.tier
+        improved = Plan(
+            steps=[str(s) for s in data.get("steps", []) if str(s).strip()]
+            or plan.steps,
+            criteria=[str(c) for c in data.get("criteria", []) if str(c).strip()]
+            or plan.criteria,
+            prefetch_hints=[
+                str(h) for h in data.get("prefetch_hints", []) if str(h).strip()
+            ],
+            tier=tier,
+            session_id=plan.session_id,
+        )
+        return {"plan": improved, "replan_count": replan_count, "verdict": None}
 
     async def execute_turn(
         self,
-        session_state: dict[str, Any],
-        tools: list[Any],
-        task: str,
-        context: dict[str, Any] = None,
+        session_state: dict[str, Any] | None = None,
+        tools: list[Any] | None = None,
+        task: str | None = None,
+        context: dict[str, Any] | None = None,
+        *,
+        identity: str | None = None,
     ) -> TurnResult:
-        """Execute a single turn with Tri-Model Pipeline."""
-        start_time = time.time()
-        context = context or {}
+        """Run one task through the compiled graph and return a flat result."""
+        session_state = session_state or {}
+        if task is None and isinstance(session_state.get("task"), str):
+            task = session_state["task"]
+        task = task or ""
+        state: TriModelState = {
+            "task": task,
+            "session_id": str(session_state.get("session_id", "")),
+            "context": context or {},
+            "tools": tools if tools is not None else self.tools,
+            "identity": identity or self.identity or "tri-model",
+            "tokens": {},
+            "cost_usd": 0.0,
+            "models": {},
+            "replan_count": 0,
+            "attempts": 1,
+            "started_at": time.time(),
+        }
+        started = time.time()
+        final = await self.build().ainvoke(state)
+        return self._to_result(final, started)
 
-        with timed_span(
-            span_type="tri_model",
-            name="tri_model.execute_turn",
-            attributes={
-                "task": task,
-                "session_id": session_state.get("session_id"),
-                "concurrent_tester": self.concurrent_tester,
-            },
-        ) as span:
-            # Step 1: Plan
-            plan_result = await self._plan_step(
-                session_state=session_state,
-                tools=tools,
-                task=task,
-                context=context,
-            )
-            plan_duration = time.time() - start_time
-
-            # Step 2: Execute
-            execution_result = await self._execute_step(
-                plan=plan_result,
-                session_state=session_state,
-                tools=tools,
-                context=context,
-            )
-            execution_duration = time.time() - start_time - plan_duration
-
-            # Step 3: Test
-            if self.concurrent_tester:
-                # In PROD, tester runs concurrently with executor
-                # In BETA, we run it sequentially
-                test_task = asyncio.create_task(
-                    self._test_step(
-                        plan=plan_result,
-                        execution_result=execution_result,
-                        session_state=session_state,
-                        context=context,
-                    )
-                )
-                # Wait for execution to complete, then test
-                await asyncio.sleep(0.1)  # Simulate concurrent execution
-                verdict = await test_task
-            else:
-                # Sequential execution (BETA)
-                verdict = await self._test_step(
-                    plan=plan_result,
-                    execution_result=execution_result,
-                    session_state=session_state,
-                    context=context,
-                )
-            test_duration = (
-                time.time() - start_time - plan_duration - execution_duration
-            )
-
-            # Determine verdict and handle replanning
-            turn_result = TurnResult(
-                plan=plan_result,
-                execution_result=execution_result,
-                verdict=verdict,
-                plan_duration_ms=plan_duration * 1000,
-                execution_duration_ms=execution_duration * 1000,
-                test_duration_ms=test_duration * 1000,
-                total_duration_ms=(time.time() - start_time) * 1000,
-            )
-
-            # Handle replanning if needed
-            if (
-                verdict.verdict == "fail"
-                and turn_result.replan_count < self.max_replans
-            ):
-                turn_result = await self._replan(
-                    turn_result=turn_result,
-                    session_state=session_state,
-                    tools=tools,
-                    task=task,
-                    context=context,
-                )
-
-            # Update statistics
-            self.total_turns += 1
-            if verdict.verdict == "pass":
-                self.passed_turns += 1
-            elif verdict.verdict == "fail":
-                self.failed_turns += 1
-            if turn_result.replan_count > 0:
-                self.replan_turns += 1
-
-            span.set_attribute("verdict", verdict.verdict)
-            span.set_attribute("replan_count", turn_result.replan_count)
-            span.set_attribute("total_duration_ms", turn_result.total_duration_ms)
-
-            return turn_result
-
-    async def _plan_step(
-        self,
-        session_state: dict[str, Any],
-        tools: list[Any],
-        task: str,
-        context: dict[str, Any],
-    ) -> Plan:
-        """Execute planning step."""
-        with timed_span(
-            span_type="tri_model",
-            name="tri_model.plan",
-            attributes={
-                "task": task,
-                "session_id": session_state.get("session_id"),
-            },
-        ) as span:
-            # Build prompt for planner
-            prompt = self._build_planner_prompt(
-                session_state=session_state,
-                tools=tools,
-                task=task,
-                context=context,
-            )
-
-            # Call planner model
-            planning_response = await self.planner_model.generate(prompt)
-
-            # Parse plan response
-            plan = self._parse_planning_response(planning_response.content)
-
-            span.set_attribute("steps_count", len(plan.steps))
-            span.set_attribute("criteria_count", len(plan.criteria))
-            span.set_attribute("tier", plan.tier)
-
-            # Integrate with DFC if available
-            if self.dfc:
-                hot_context = self.dfc.assemble_hot(plan.to_dict())
-                plan.dynamic_suffix = hot_context
-
-            return plan
-
-    async def _execute_step(
-        self,
-        plan: Plan,
-        session_state: dict[str, Any],
-        tools: list[Any],
-        context: dict[str, Any],
-    ) -> dict[str, Any]:
-        """Execute planning step."""
-        with timed_span(
-            span_type="tri_model",
-            name="tri_model.execute",
-            attributes={
-                "tier": plan.tier,
-                "session_id": session_state.get("session_id"),
-            },
-        ) as span:
-            # Build prompt for executor
-            prompt = self._build_executor_prompt(
-                plan=plan,
-                session_state=session_state,
-                tools=tools,
-                context=context,
-            )
-
-            # Call executor model
-            execution_response = await self.executor_model.generate(prompt)
-
-            # Parse execution result
-            result = self._parse_execution_response(execution_response.content)
-
-            span.set_attribute("execution_success", result.get("success", True))
-            span.set_attribute("tools_used", len(result.get("tools_used", [])))
-
-            return result
-
-    async def _test_step(
-        self,
-        plan: Plan,
-        execution_result: dict[str, Any],
-        session_state: dict[str, Any],
-        context: dict[str, Any],
-    ) -> Verdict:
-        """Execute testing step."""
-        with timed_span(
-            span_type="tri_model",
-            name="tri_model.test",
-            attributes={
-                "session_id": session_state.get("session_id"),
-            },
-        ) as span:
-            # Build prompt for tester
-            prompt = self._build_tester_prompt(
-                plan=plan,
-                execution_result=execution_result,
-                session_state=session_state,
-                context=context,
-            )
-
-            # Call tester model
-            test_response = await self.tester_model.generate(prompt)
-
-            # Parse verdict
-            verdict = self._parse_test_response(test_response.content)
-
-            span.set_attribute("verdict", verdict.verdict)
-            span.set_attribute("confidence", verdict.confidence)
-            span.set_attribute("failed_criteria_count", len(verdict.failed_criteria))
-
-            return verdict
-
-    async def _replan(
-        self,
-        turn_result: TurnResult,
-        session_state: dict[str, Any],
-        tools: list[Any],
-        task: str,
-        context: dict[str, Any],
-    ) -> TurnResult:
-        """Handle replanning."""
-        with timed_span(
-            span_type="tri_model",
-            name="tri_model.replan",
-            attributes={
-                "replan_count": turn_result.replan_count + 1,
-                "session_id": session_state.get("session_id"),
-            },
-        ) as span:
-            start_time = time.time()
-            logger.info(f"Replanning turn (attempt {turn_result.replan_count + 1})")
-
-            # Update plan with feedback
-            updated_plan = self._update_plan_for_replan(
-                original_plan=turn_result.plan,
-                verdict=turn_result.verdict,
-                execution_result=turn_result.execution_result,
-            )
-
-            # Execute again with updated plan
-            turn_result.replan_count += 1
-
-            # Re-execute with updated plan
-            execution_result = await self._execute_step(
-                plan=updated_plan,
-                session_state=session_state,
-                tools=tools,
-                context=context,
-            )
-
-            # Test again
-            verdict = await self._test_step(
-                plan=updated_plan,
-                execution_result=execution_result,
-                session_state=session_state,
-                context=context,
-            )
-
-            # Update turn result
-            turn_result.plan = updated_plan
-            turn_result.execution_result = execution_result
-            turn_result.verdict = verdict
-            turn_result.total_duration_ms += (time.time() - start_time) * 1000
-
-            span.set_attribute("final_verdict", verdict.verdict)
-            span.set_attribute("total_replans", turn_result.replan_count)
-
-            return turn_result
-
-    def _build_planner_prompt(
-        self,
-        session_state: dict[str, Any],
-        tools: list[Any],
-        task: str,
-        context: dict[str, Any],
-    ) -> str:
-        """Build prompt for planner model."""
-        return f"""You are a planning assistant. Break down the following task into executable steps:
-
-Task: {task}
-
-Session Context:
-- Current directory: {session_state.get("current_dir", "/")}
-- Files in context: {len(session_state.get("files", []))} files
-- Recent activity: {session_state.get("recent_activity", "none")}
-
-Available Tools:
-{chr(10).join([f"- {tool.name}: {tool.description}" for tool in tools])}
-
-Planning Criteria:
-- Create clear, sequential steps
-- Include success criteria for each step
-- Provide prefetch hints for optimization
-- Select appropriate model tier (small/large/tournament)
-
-Return your plan in JSON format:
-{{
-  "steps": ["step1", "step2", "step3"],
-  "criteria": ["criterion1", "criterion2"],
-  "prefetch_hints": ["hint1", "hint2"],
-  "tier": "small"
-}}"""
-
-    def _build_executor_prompt(
-        self,
-        plan: Plan,
-        session_state: dict[str, Any],
-        tools: list[Any],
-        context: dict[str, Any],
-    ) -> str:
-        """Build prompt for executor model."""
-        return f"""You are an execution assistant. Execute the following plan:
-
-Plan:
-Steps:
-{chr(10).join([f"{i + 1}. {step}" for i, step in enumerate(plan.steps)])}
-
-Success Criteria:
-{chr(10).join([f"- {criterion}" for criterion in plan.criteria])}
-
-Prefetch Hints:
-{chr(10).join([f"- {hint}" for hint in plan.prefetch_hints])}
-
-Model Tier: {plan.tier}
-
-Context:
-- Current directory: {session_state.get("current_dir", "/")}
-- Files in context: {len(session_state.get("files", []))} files
-
-Execute the plan using the available tools and return the results."""
-
-    def _build_tester_prompt(
-        self,
-        plan: Plan,
-        execution_result: dict[str, Any],
-        session_state: dict[str, Any],
-        context: dict[str, Any],
-    ) -> str:
-        """Build prompt for tester model."""
-        return f"""You are a testing assistant. Evaluate the execution results against the plan criteria:
-
-Plan:
-Steps:
-{chr(10).join([f"{i + 1}. {step}" for i, step in enumerate(plan.steps)])}
-
-Success Criteria:
-{chr(10).join([f"- {criterion}" for criterion in plan.criteria])}
-
-Execution Results:
-{execution_result}
-
-Return your verdict in JSON format:
-{{
-  "verdict": "pass|fail",
-  "message": "explanation",
-  "confidence": 0.9,
-  "failed_criteria": ["criterion1", "criterion2"]
-}}"""
-
-    def _parse_planning_response(self, response: str) -> Plan:
-        """Parse planning response into Plan object."""
-        import json
-
-        try:
-            data = json.loads(response)
-            return Plan.from_dict(data)
-        except json.JSONDecodeError:
-            # Fallback parsing
-            return Plan(
-                steps=["Execute the task"],
-                criteria=["Task completed successfully"],
-                prefetch_hints=[],
-                tier="small",
-            )
-
-    def _parse_execution_response(self, response: str) -> dict[str, Any]:
-        """Parse execution response into result dict."""
-        import json
-
-        try:
-            return json.loads(response)
-        except json.JSONDecodeError:
-            # Fallback parsing
-            return {
-                "success": True,
-                "message": "Execution completed",
-                "tools_used": [],
-                "output": response,
-            }
-
-    def _parse_test_response(self, response: str) -> Verdict:
-        """Parse test response into Verdict object."""
-        import json
-
-        try:
-            data = json.loads(response)
-            return Verdict(
-                verdict=data.get("verdict", "pass"),
-                message=data.get("message", ""),
-                confidence=data.get("confidence", 1.0),
-                failed_criteria=data.get("failed_criteria", []),
-            )
-        except json.JSONDecodeError:
-            # Fallback parsing
-            return Verdict(
-                verdict="pass",
-                message="Test passed",
-                confidence=1.0,
-                failed_criteria=[],
-            )
-
-    def _update_plan_for_replan(
-        self,
-        original_plan: Plan,
-        verdict: Verdict,
-        execution_result: dict[str, Any],
-    ) -> Plan:
-        """Update plan for replanning based on verdict."""
-        # Create updated plan with feedback
-        updated_steps = original_plan.steps.copy()
-
-        # Add feedback to steps
-        if verdict.failed_criteria:
-            updated_steps.append(
-                f"Address failed criteria: {', '.join(verdict.failed_criteria)}"
-            )
-
-        # Add any missing steps from execution
-        if execution_result.get("missing_steps"):
-            updated_steps.extend(execution_result["missing_steps"])
-
-        return Plan(
-            steps=updated_steps,
-            criteria=original_plan.criteria,
-            prefetch_hints=original_plan.prefetch_hints,
-            tier=original_plan.tier,
-            cacheable_prefix=original_plan.cacheable_prefix,
-            dynamic_suffix=original_plan.dynamic_suffix,
+    def _to_result(self, state: TriModelState, started: float) -> TurnResult:
+        """Map final graph state to the serializable turn result."""
+        replans = int(state.get("replan_count", 0))
+        verdict = state.get("verdict") or Verdict(verdict="fail", message="no verdict")
+        result = TurnResult(
+            plan=state["plan"],
+            execution_result=state.get("execution_result") or {},
+            verdict=verdict,
+            replan_count=replans,
+            attempts=replans + 1,
+            total_duration_ms=(time.time() - started) * 1000,
+            plan_duration_ms=float(state.get("plan_duration_ms", 0.0)),
+            execution_duration_ms=float(state.get("execution_duration_ms", 0.0)),
+            test_duration_ms=float(state.get("test_duration_ms", 0.0)),
+            tokens=dict(state.get("tokens") or {}),
+            cost_usd=float(state.get("cost_usd", 0.0)),
+            diff=str(state.get("diff", "")),
+            test_log=str(state.get("test_log", "")),
+            models=dict(state.get("models") or {}),
         )
+        self.total_turns += 1
+        if verdict.verdict == "pass":
+            self.passed_turns += 1
+        else:
+            self.failed_turns += 1
+        if replans:
+            self.replan_turns += 1
+        count_turn()
+        return result
 
     def get_statistics(self) -> dict[str, Any]:
-        """Get pipeline statistics."""
+        """Serializable pipeline statistics."""
         total = self.total_turns
-        pass_rate = (self.passed_turns / total) if total > 0 else 0
-        replan_rate = (self.replan_turns / total) if total > 0 else 0
-
         return {
             "total_turns": total,
             "passed_turns": self.passed_turns,
             "failed_turns": self.failed_turns,
             "replan_turns": self.replan_turns,
-            "pass_rate": pass_rate,
-            "replan_rate": replan_rate,
+            "pass_rate": (self.passed_turns / total) if total else 0.0,
+            "replan_rate": (self.replan_turns / total) if total else 0.0,
             "concurrent_tester": self.concurrent_tester,
             "max_replans": self.max_replans,
         }
 
 
+class TurnResult:
+    """Flat, serializable result of one tri-model turn (B-25/P-20)."""
+
+    def __init__(
+        self,
+        *,
+        plan: Plan,
+        execution_result: dict[str, Any],
+        verdict: Verdict,
+        replan_count: int = 0,
+        attempts: int = 1,
+        total_duration_ms: float = 0.0,
+        plan_duration_ms: float = 0.0,
+        execution_duration_ms: float = 0.0,
+        test_duration_ms: float = 0.0,
+        tokens: dict[str, dict[str, int]] | None = None,
+        cost_usd: float = 0.0,
+        diff: str = "",
+        test_log: str = "",
+        models: dict[str, str] | None = None,
+    ) -> None:
+        self.plan = plan
+        self.execution_result = execution_result
+        self.verdict = verdict
+        self.replan_count = replan_count
+        self.attempts = attempts
+        self.total_duration_ms = total_duration_ms
+        self.plan_duration_ms = plan_duration_ms
+        self.execution_duration_ms = execution_duration_ms
+        self.test_duration_ms = test_duration_ms
+        self.tokens = tokens or {}
+        self.cost_usd = cost_usd
+        self.diff = diff
+        self.test_log = test_log
+        self.models = models or {}
+
+    def to_dict(self) -> dict[str, Any]:
+        """JSON-ready view of the turn."""
+        return {
+            "plan": self.plan.to_dict(),
+            "execution_result": self.execution_result,
+            "verdict": self.verdict.to_dict(),
+            "replan_count": self.replan_count,
+            "attempts": self.attempts,
+            "total_duration_ms": self.total_duration_ms,
+            "plan_duration_ms": self.plan_duration_ms,
+            "execution_duration_ms": self.execution_duration_ms,
+            "test_duration_ms": self.test_duration_ms,
+            "tokens": self.tokens,
+            "cost_usd": self.cost_usd,
+            "diff": self.diff,
+            "test_log": self.test_log,
+            "models": self.models,
+        }
+
+
 class MockTriModelGraph:
-    """Mock LangGraph subgraph for Tri-Model Pipeline."""
+    """Compatibility shell around the compiled graph (legacy callers)."""
 
     def __init__(self, pipeline: TriModelPipeline):
         self.pipeline = pipeline
 
-    async def astream_events(self, *args, **kwargs):
-        """Mock async stream events."""
-        # In a real implementation, this would stream LangGraph events
+    async def astream_events(self, *args: Any, **kwargs: Any):
+        """Stream a minimal event sequence around one turn."""
         yield {"type": "start", "data": {}}
-        yield {"type": "planning", "data": {}}
-        yield {"type": "execution", "data": {}}
-        yield {"type": "testing", "data": {}}
-        yield {"type": "end", "data": {}}
+        result = await self.pipeline.execute_turn(*args, **kwargs)
+        yield {"type": "end", "data": result.to_dict()}
 
-    async def ainvoke(self, *args, **kwargs):
-        """Mock async invoke."""
+    async def ainvoke(self, *args: Any, **kwargs: Any) -> TurnResult:
+        """Delegate to the pipeline's convenience wrapper."""
         return await self.pipeline.execute_turn(*args, **kwargs)
+
+
+async def resolve_batch_model(identity: str, tier: str) -> tuple[Any, str]:
+    """Default resolver: tier-aware model via the A-13/A-18 seam."""
+    from app.core.llm.cost_router import resolve_turn_model
+    from app.core.llm.factory import get_llm
+
+    selection = await resolve_turn_model(identity, tier=tier)
+    if selection.blocked:
+        raise BudgetBlockedError(f"budget exhausted for {identity}")
+    alias = selection.model or ""
+    return get_llm(model=alias), alias
+
+
+__all__ = [
+    "BudgetBlockedError",
+    "MAX_HOT_CHARS",
+    "MockTriModelGraph",
+    "Plan",
+    "TriModelPipeline",
+    "TurnResult",
+    "Verdict",
+    "resolve_batch_model",
+]

@@ -1,10 +1,86 @@
-"""Prompts for Tri-Model Pipeline."""
+"""Prompts for Tri-Model Pipeline (B-25)."""
 
 from __future__ import annotations
 
 import logging
 
 logger = logging.getLogger(__name__)
+
+#: Single source of prompts for the compiled plan → execute → test graph.
+PLAN_PROMPT = """You are a planning assistant. Break the task into executable steps.
+Return only a JSON object with keys steps, criteria, prefetch_hints and tier
+(small|large|tournament). Do not write code.
+
+Task: {task}
+Session: {session_id}
+Context: {context}
+Available tools: {tools}
+
+Aim for at most {max_steps} steps with measurable success criteria.
+JSON shape:
+{{
+  "steps": ["step1", "step2"],
+  "criteria": ["criterion1"],
+  "prefetch_hints": ["hint1"],
+  "tier": "small"
+}}"""
+
+EXECUTE_PROMPT = """Execute the plan below using the available tools when needed.
+Return a concise description of what you did and any diff you produced.
+
+Task: {task}
+Steps:
+{steps}
+Success criteria:
+{criteria}
+Prefetch hints:
+{prefetch_hints}
+Tier: {tier}
+HOT context:
+{hot_context}"""
+
+TESTER_PROMPT = """Check the execution result against the plan criteria only.
+Return only a JSON object: verdict (pass|fail), message, confidence,
+failed_criteria and execution_diff.
+
+Steps:
+{steps}
+Criteria:
+{criteria}
+Execution diff:
+{diff}
+Test/lint output:
+{test_log}
+Run tests: {run_tests}
+
+JSON shape:
+{{
+  "verdict": "pass",
+  "message": "explanation",
+  "confidence": 0.9,
+  "failed_criteria": [],
+  "execution_diff": "summary"
+}}"""
+
+REPLAN_PROMPT = """The previous execution failed. Produce an improved plan as a JSON
+object with keys steps, criteria, prefetch_hints and tier.
+
+Task: {task}
+Original steps:
+{steps}
+Original criteria:
+{criteria}
+Tester feedback: {message}
+Failed criteria: {failed_criteria}
+Execution output: {output}
+
+JSON shape:
+{{
+  "steps": ["step1"],
+  "criteria": ["criterion1"],
+  "prefetch_hints": [],
+  "tier": "small"
+}}"""
 
 
 class PlannerPrompt:

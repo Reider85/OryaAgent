@@ -795,6 +795,8 @@ orya --help
 | `orya auth token --user <sub> [--ttl <s>]` | Mint a Bearer JWT (A-00) |
 | `orya config show` | Print redacted effective settings with per-field source (A-12) |
 | `orya config check` | Validate `ORYA_ENV=prod` guardrails (exit 1 on violations) |
+| `orya batch run --input prompts.yml --output results.jsonl` | Start the async batch benchmark over HTTP and poll until results are written (P-20) |
+| `orya batch compare --current results.jsonl --baseline main/results.jsonl` | Diff two benchmark runs by status, latency and cost (P-20) |
 
 `orya config check` runs **before** logging setup, so a prod-guard violation is reported as a readable message, not a traceback.
 
@@ -1068,6 +1070,25 @@ match. Pre-fetch tasks are detached and bounded, path validation and failures
 are silent (UI unaffected, `prefetch.degraded=true` span), and
 `orya_prefetch_hit_total` / `orya_prefetch_miss_total` /
 `orya_prefetch_skip_total{reason}` are exposed on `GET /metrics`.
+
+### Batch pipeline (P-20)
+
+| Var | Effect |
+| --- | --- |
+| `BATCH_ENABLED` / `ORYA_BATCH_ENABLED` | Kill-switch (default off): enable `/batch/*` endpoints and `orya batch` |
+| `BATCH_PARALLEL` / `ORYA_BATCH_PARALLEL` | Default parallel prompts (default `4`, max `32`) |
+| `BATCH_TIMEOUT_S` / `ORYA_BATCH_TIMEOUT_S` | Max duration of one batch run (default `3600` s) |
+| `BATCH_OUTPUT_DIR` / `ORYA_BATCH_OUTPUT_DIR` | Directory for async job artifacts (default `~/.orya/batch`) |
+
+`prompts.yml` in the repository root ships 20 benchmark tasks (5 simple, 5
+medium, 5 hard, 5 cross-project). `POST /sessions/{id}/batch/run/async` returns
+a `job_id` immediately; poll `GET /batch/status/{job_id}`, then fetch
+`GET /batch/results/{job_id}` for the JSONL file. Each task runs the B-25
+tri-model pipeline with its own DFC snapshot, trace and cost identity; a failed
+task cannot fail the batch. `orya batch` uses these endpoints over HTTP
+(`ORYA_API_URL`, optional `ORYA_API_TOKEN`) and prints progress. The runner
+emits `batch.run` spans and `orya_batch_{run_total,run_duration_ms,pass_rate}`
+metrics on `GET /metrics`.
 
 ### Permissions & recovery
 

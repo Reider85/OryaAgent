@@ -1,0 +1,106 @@
+metadata:
+  name: orya-benchmark-v1
+  description: Built-in P-20 benchmark - 5 simple, 5 medium, 5 hard, 5 cross-project tasks
+  parallel: 4
+  default_timeout_s: 120
+tasks:
+  - id: simple-01
+    category: simple
+    prompt: "Explain what the /health endpoint of the FastAPI app does and list the three checks it performs."
+    criteria: ["Answer mentions liveness", "Answer mentions readiness", "Answer names the OriaHS check"]
+    tier: small
+  - id: simple-02
+    category: simple
+    prompt: "List the six core tools exposed by get_tools() in their exact order."
+    criteria: ["read is listed first", "glob is listed last", "exactly six tools"]
+    tier: small
+  - id: simple-03
+    category: simple
+    prompt: "State the precedence of OryaAgent configuration sources from highest to lowest."
+    criteria: ["env vars come first", ".env comes before user YAML", "defaults come last"]
+    tier: small
+  - id: simple-04
+    category: simple
+    prompt: "Describe when a ToolMessage with status=error is produced by the assess node."
+    criteria: ["mentions failed tool calls", "mentions recovery path"]
+    tier: small
+  - id: simple-05
+    category: simple
+    prompt: "Name the three metric families emitted by the P-20 batch runner."
+    criteria: ["orya_batch_run_total", "orya_batch_run_duration_ms", "orya_batch_pass_rate"]
+    tier: small
+  - id: medium-01
+    category: medium
+    prompt: "Review app/core/context.py and summarize the trim_messages contract without changing code."
+    criteria: ["signature preserved", "max_tokens mentioned", "model keyword mentioned"]
+    tier: small
+  - id: medium-02
+    category: medium
+    prompt: "Audit the permission precedence in app/core/permissions.py and report which rule wins."
+    criteria: ["deny wins", "session allowlist before global allowlist", "mode is last"]
+    tier: small
+  - id: medium-03
+    category: medium
+    prompt: "Inspect app/core/llm/ and explain where a new OpenAI-compatible provider must be declared."
+    criteria: ["providers.yaml named", "no Python adapter edit required"]
+    tier: small
+  - id: medium-04
+    category: medium
+    prompt: "Inspect app/core/memory/ and describe the safe way to append an L0 memory record."
+    criteria: ["MDStore.append used", "MemoryItem.create used", "no direct open(path, w)"]
+    tier: small
+  - id: medium-05
+    category: medium
+    prompt: "Explain how cost.input_tokens and cost.usd reach an llm.call span."
+    criteria: ["TracedChatModel named", "price_usd named", "usage_metadata named"]
+    tier: large
+  - id: hard-01
+    category: hard
+    prompt: "Design a per-identity daily budget check that lowers the model tier at 90% and blocks at 100%."
+    criteria: ["budget wins over requested model", "degrade only downward", "429 at 100%"]
+    tier: large
+  - id: hard-02
+    category: hard
+    prompt: "Plan a bounded replan loop for a failed tool batch with at most two retries and a final fail verdict."
+    criteria: ["two retries maximum", "tester feedback reaches replan", "final verdict fail when exhausted"]
+    tier: large
+  - id: hard-03
+    category: hard
+    prompt: "Propose an isolated DFC snapshot strategy for ten parallel benchmark prompts."
+    criteria: ["one snapshot per task", "no shared HOT/WARM state", "compactor lifecycle addressed"]
+    tier: large
+  - id: hard-04
+    category: hard
+    prompt: "Review the span seam and describe how to cross-link a tool.call span to a ToolMessage."
+    criteria: ["span id stamped on message", "trace id reused", "buffer lookup pattern"]
+    tier: large
+  - id: hard-05
+    category: hard
+    prompt: "Explain how to keep parallel batch tasks from polluting the interactive request cost identity."
+    criteria: ["per-task cost identity", "ContextVar isolation", "no global counter mutation"]
+    tier: large
+  - id: cross-01
+    category: cross_project
+    prompt: "Compare the A-20 connection pool metrics with the P-20 batch metrics and list their labels."
+    criteria: ["pool metrics named", "batch status label named", "both rendered by /metrics"]
+    tier: large
+  - id: cross-02
+    category: cross_project
+    prompt: "Trace one prompt from POST /sessions/{id}/batch/run/async to results.jsonl and name every seam crossed."
+    criteria: ["job registry mentioned", "semaphore mentioned", "tri-model mentioned"]
+    tier: large
+  - id: cross-03
+    category: cross_project
+    prompt: "Describe how a Langfuse export of a batch.run span differs from an llm.call span."
+    criteria: ["gen_ai enrichment only for llm.call", "orya.span_type always present", "trace per task"]
+    tier: large
+  - id: cross-04
+    category: cross_project
+    prompt: "Explain how the M-27 compactor and the P-20 DFC snapshot both protect shared state, and where they differ."
+    criteria: ["archive before rewrite", "snapshot copies layers", "locks named"]
+    tier: large
+  - id: cross-05
+    category: cross_project
+    prompt: "Plan an offline comparison of two benchmark runs that reports status flips, latency and cost deltas."
+    criteria: ["per-task rows", "aggregate pass-rate delta", "missing tasks handled"]
+    tier: large

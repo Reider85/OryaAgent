@@ -4,7 +4,32 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypedDict
+
+
+class TriModelState(TypedDict, total=False):
+    """Mutable LangGraph state for one tri-model turn (B-25)."""
+
+    task: str
+    session_id: str
+    context: dict[str, Any]
+    tools: list[Any]
+    identity: str
+    plan: Plan
+    execution_result: dict[str, Any]
+    verdict: Verdict
+    replan_count: int
+    attempts: int
+    tokens: dict[str, dict[str, int]]
+    cost_usd: float
+    diff: str
+    test_log: str
+    models: dict[str, str]
+    started_at: float
+    plan_duration_ms: float
+    execution_duration_ms: float
+    test_duration_ms: float
+    error: str | None
 
 
 @dataclass

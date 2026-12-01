@@ -52,6 +52,10 @@ prefetcher (``app.core.prefetch``) — cache payoff and silent skips.
 P-19 adds ``orya_learn_reuse_rate`` / ``orya_learn_patterns_total`` /
 ``orya_learn_reused_total`` from the nightly ``/learn`` offline-eval snapshot
 (``app.core.memory.learn_eval``) — the pattern-reuse feedback loop.
+B-25 adds ``orya_tri_model_verdict{verdict}`` / ``orya_tri_model_replan_total``
+from the compiled plan → execute → test graph (``app.core.workflow.metrics``).
+P-20 adds ``orya_batch_run_total{status}`` / ``orya_batch_run_duration_ms`` /
+``orya_batch_pass_rate`` from the built-in benchmark runner (``app.batch``).
 """
 
 from __future__ import annotations
@@ -60,6 +64,7 @@ from typing import Any
 
 from fastapi import APIRouter, Response
 
+from app.batch.metrics import get_batch_stats
 from app.core.backup import get_backup_stats
 from app.core.cache import get_cache_stats
 from app.core.chaos import stats as get_chaos_stats
@@ -75,6 +80,7 @@ from app.core.observability.span_metrics import get_span_metrics
 from app.core.prefetch import get_prefetch_stats
 from app.core.security import get_injection_stats
 from app.core.shadow_traffic import get_shadow_stats
+from app.core.workflow.metrics import get_tri_model_stats
 
 router = APIRouter(tags=["metrics"])
 
@@ -451,6 +457,52 @@ def _render_span_metrics() -> list[str]:
     return lines
 
 
+def _render_batch_metrics() -> list[str]:
+    """Render the P-20 benchmark counters (HELP/TYPE always present)."""
+    stats = get_batch_stats()
+    lines = [
+        "# HELP orya_batch_run_total Batch tasks by final status (P-20).",
+        "# TYPE orya_batch_run_total counter",
+    ]
+    for status in ("pass", "fail", "error", "timeout"):
+        lines.append(
+            f'orya_batch_run_total{{status="{status}"}} {stats["runs"].get(status, 0)}'
+        )
+    lines.extend(
+        [
+            "# HELP orya_batch_run_duration_ms Average batch task duration (P-20).",
+            "# TYPE orya_batch_run_duration_ms gauge",
+            f"orya_batch_run_duration_ms {stats['duration_ms_avg']:.3f}",
+            "# HELP orya_batch_pass_rate Share of passing tasks (P-20).",
+            "# TYPE orya_batch_pass_rate gauge",
+            f"orya_batch_pass_rate {stats['pass_rate']:.4f}",
+        ]
+    )
+    return lines
+
+
+def _render_tri_model_metrics() -> list[str]:
+    """Render the B-25 verdict/replan counters (HELP/TYPE always present)."""
+    stats = get_tri_model_stats()
+    lines = [
+        "# HELP orya_tri_model_verdict Tri-model verdicts by outcome (B-25).",
+        "# TYPE orya_tri_model_verdict counter",
+    ]
+    for verdict in ("pass", "fail", "replan"):
+        lines.append(
+            f'orya_tri_model_verdict{{verdict="{verdict}"}} '
+            f"{stats['verdicts'].get(verdict, 0)}"
+        )
+    lines.extend(
+        [
+            "# HELP orya_tri_model_replan_total Bounded replan executions (B-25).",
+            "# TYPE orya_tri_model_replan_total counter",
+            f"orya_tri_model_replan_total {stats['replans']}",
+        ]
+    )
+    return lines
+
+
 def _render_learn_metrics() -> list[str]:
     """Render the P-19 learn-reuse gauges (HELP/TYPE always present)."""
     report = get_learn_eval_report()
@@ -480,7 +532,7 @@ def _render_learn_metrics() -> list[str]:
 
 @router.get("/metrics")
 async def metrics() -> Response:
-    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13), spans (P-15), prefetch (P-16), learn-reuse (P-19)."""
+    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13), spans (P-15), prefetch (P-16), tri-model (B-25), learn-reuse (P-19), batch (P-20)."""
     lines = (
         _render_prometheus(get_cache_stats())
         + _render_chaos_metrics()
@@ -496,7 +548,9 @@ async def metrics() -> Response:
         + _render_shadow_metrics()
         + _render_span_metrics()
         + _render_prefetch_metrics()
+        + _render_tri_model_metrics()
         + _render_learn_metrics()
+        + _render_batch_metrics()
     )
     return Response(content="\n".join(lines) + "\n", media_type=PROMETHEUS_MEDIA_TYPE)
 

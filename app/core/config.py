@@ -854,6 +854,33 @@ class Settings(BaseSettings):
         ),
         description="P-12: injected LLM delay while the llm_delay fault is active",
     )
+    # PROD: batch prompt pipeline / built-in benchmark (P-20)
+    batch_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("BATCH_ENABLED", "ORYA_BATCH_ENABLED"),
+        description=(
+            "Kill-switch for the P-20 batch pipeline: enables the batch "
+            "endpoints and the built-in prompts.yml benchmark. Off by default"
+        ),
+    )
+    batch_parallel: int = Field(
+        default=4,
+        ge=1,
+        le=32,
+        validation_alias=AliasChoices("BATCH_PARALLEL", "ORYA_BATCH_PARALLEL"),
+        description="P-20: default number of benchmark prompts executed in parallel",
+    )
+    batch_timeout_s: int = Field(
+        default=3600,
+        ge=1,
+        validation_alias=AliasChoices("BATCH_TIMEOUT_S", "ORYA_BATCH_TIMEOUT_S"),
+        description="P-20: maximum duration of one batch run in seconds",
+    )
+    batch_output_dir: str = Field(
+        default="~/.orya/batch",
+        validation_alias=AliasChoices("BATCH_OUTPUT_DIR", "ORYA_BATCH_OUTPUT_DIR"),
+        description="P-20: directory used for results.jsonl and async job artifacts",
+    )
     # ALPHA: session-log encryption at rest (A-05)
     session_log_encryption_enabled: bool = Field(
         default=False,
