@@ -205,7 +205,7 @@ class SessionPatch(BaseModel):
 class ForkSessionRequest(BaseModel):
     """Request body for ``POST /sessions/{id}/fork``."""
 
-    turn_id: str | None = Field(
+    turn_id: str | int | None = Field(
         default=None, description="Specific turn to fork from (defaults to latest)"
     )
     branch_name: str | None = Field(
@@ -1142,6 +1142,8 @@ async def fork_session(
 @router.get("/{session_id}/branches")
 async def list_branches(session_id: str) -> BranchListResponse:
     """List all branches for a session (B-09)."""
+    if await _db(get_session(session_id)) is None:
+        raise HTTPException(status_code=404, detail=f"Session {session_id} not found")
     branch_manager = get_branch_manager()
     branches = await branch_manager.list_branches(session_id)
 
@@ -1152,7 +1154,7 @@ async def list_branches(session_id: str) -> BranchListResponse:
                 id=branch["id"],
                 name=branch["name"],
                 parent_session_id=branch["parent_session_id"],
-                parent_turn_id=branch["parent_turn_id"],
+                parent_turn_id=branch["parent_turn_id"] or "",
                 created_at=branch["created_at"].isoformat(),
                 status=branch["status"],
                 metadata=branch["metadata"],
@@ -1175,7 +1177,7 @@ async def get_branch_info(session_id: str, branch_id: str) -> BranchInfoResponse
         id=branch_info["id"],
         name=branch_info["name"],
         parent_session_id=branch_info["parent_session_id"],
-        parent_turn_id=branch_info["parent_turn_id"],
+        parent_turn_id=branch_info["parent_turn_id"] or "",
         created_at=branch_info["created_at"].isoformat(),
         status=branch_info["status"],
         metadata=branch_info["metadata"],

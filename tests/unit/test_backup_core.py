@@ -95,10 +95,10 @@ def test_create_backup_obeys_kill_switch(settings: Settings) -> None:
 
 def test_verify_backup_detects_tampering(settings: Settings) -> None:
     info = backup.create_backup(settings=settings, runner=FakeRunner())
-    assert backup.verify_backup(info.id, settings=settings).ok
+    assert backup.verify_backup(info.id, settings=settings, runner=FakeRunner()).ok
     sidecar = info.path.with_suffix(backup.ARCHIVE_SUFFIX + backup.SIDECAR_SUFFIX)
     sidecar.write_text("0" * 64 + "  tampered\n", encoding="utf-8")
-    result = backup.verify_backup(info.id, settings=settings)
+    result = backup.verify_backup(info.id, settings=settings, runner=FakeRunner())
     assert not result.ok
     assert any("SHA-256" in issue for issue in result.issues)
 

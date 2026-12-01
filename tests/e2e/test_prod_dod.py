@@ -389,14 +389,17 @@ async def test_dod_ab_framework(monkeypatch: pytest.MonkeyPatch) -> None:
 # --- DoD 5: P-08 — sandbox -----------------------------------------------------
 
 
-def test_dod_sandbox() -> None:
+def test_dod_sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
     """P-08: fail-closed default and egress-limited argv construction."""
+    from app.tools import sandbox
     from app.tools.sandbox import (
         SandboxSpec,
         build_sandbox_argv,
         egress_env,
         get_sandbox_spec,
     )
+
+    monkeypatch.setattr(sandbox, "_with_systemd_limits", lambda argv, spec: argv)
 
     assert get_sandbox_spec() is None
     spec = SandboxSpec(

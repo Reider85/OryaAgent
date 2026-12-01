@@ -1111,7 +1111,9 @@ async def test_bash_wraps_argv_and_injects_egress_when_sandboxed(
 ):
     """P-08: sandbox argv/egress env reach the subprocess seam."""
     bash_module = importlib.import_module("app.tools.bash")
-    spec = importlib.import_module("app.tools.sandbox").SandboxSpec(
+    sandbox_module = importlib.import_module("app.tools.sandbox")
+    monkeypatch.setattr(sandbox_module, "_with_systemd_limits", lambda argv, spec: argv)
+    spec = sandbox_module.SandboxSpec(
         workspace=tmp_path,
         temp_dir=tmp_path / "tmp",
         capability="bwrap",

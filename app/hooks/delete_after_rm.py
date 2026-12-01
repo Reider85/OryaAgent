@@ -65,7 +65,9 @@ def _targets_from_segment(segment: str, cwd: str | None) -> list[Path]:
         # A leading "/" is a flag only for Windows `del`; on POSIX every
         # absolute path starts with it (rm_targets runs on Linux in CI).
         if token.startswith("-") or (
-            command.startswith("del") and token.startswith("/")
+            command.startswith("del")
+            and token.startswith("/")
+            and not Path(token).is_absolute()
         ):
             return []
         candidate = Path(token)

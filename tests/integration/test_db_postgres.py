@@ -301,52 +301,73 @@ async def test_downgrade_base_and_reupgrade_roundtrip(pool: asyncpg.Pool):
 
 
 async def test_tenant_rls_isolates_rows(pool: asyncpg.Pool):
-    """P-06: a tenant sees only its own rows; cross-tenant writes are refused."""
-    from app.core.tenants import with_current_tenant
+    """P-06: a tenant sees only its own rows; cross-tenant writes are refused.
 
+    The CI/app role is a superuser, which bypasses RLS even with FORCE.
+    Exercise the policies through a NOSUPERUSER/NOBYPASSRLS probe role so the
+    assertions actually test row-level security.
+    """
     await apply_migrations()
     raw = getattr(pool, "_pool", pool)
+    await raw.execute(
+        "DO $$ BEGIN IF NOT EXISTS "
+        "(SELECT 1 FROM pg_roles WHERE rolname = 'orya_rls_probe') "
+        "THEN CREATE ROLE orya_rls_probe NOLOGIN NOSUPERUSER NOBYPASSRLS; "
+        "END IF; END $$;"
+    )
+    await raw.execute("ALTER ROLE orya_rls_probe NOLOGIN NOSUPERUSER NOBYPASSRLS")
+    await raw.execute("GRANT USAGE ON SCHEMA public TO orya_rls_probe")
+    await raw.execute("GRANT SELECT, INSERT, DELETE ON sessions TO orya_rls_probe")
+
     tenant_a = "44444444-4444-4444-4444-444444444444"
     tenant_b = "55555555-5555-5555-5555-555555555555"
     sid_a = f"rls-a-{uuid.uuid4().hex}"
     sid_b = f"rls-b-{uuid.uuid4().hex}"
 
-    async def as_tenant(tenant_id: str, sql: str, *args):
+    async def as_probe(tenant_id: str, sql: str, *args, fetch: bool = False):
         async with raw.acquire() as conn:
-            await conn.execute(
-                "SELECT set_config('app.current_tenant', $1, false)", tenant_id
-            )
-            return await conn.execute(sql, *args)
+            async with conn.transaction():
+                await conn.execute("SET LOCAL ROLE orya_rls_probe")
+                await conn.execute(
+                    "SELECT set_config('app.current_tenant', $1, true)", tenant_id
+                )
+                if fetch:
+                    return await conn.fetch(sql, *args)
+                return await conn.execute(sql, *args)
 
     try:
-        await as_tenant(
+        await as_probe(
             tenant_a,
             "INSERT INTO sessions (session_id, title) VALUES ($1, 'a')",
             sid_a,
         )
-        await as_tenant(
+        await as_probe(
             tenant_b,
             "INSERT INTO sessions (session_id, title) VALUES ($1, 'b')",
             sid_b,
         )
         ids = [sid_a, sid_b]
-        with with_current_tenant(tenant_a):
-            visible = await pool.fetch(
-                "SELECT session_id FROM sessions WHERE session_id = ANY($1)", ids
-            )
-            assert [row["session_id"] for row in visible] == [sid_a]
-        with with_current_tenant(tenant_b):
-            visible = await pool.fetch(
-                "SELECT session_id FROM sessions WHERE session_id = ANY($1)", ids
-            )
-            assert [row["session_id"] for row in visible] == [sid_b]
+        visible_a = await as_probe(
+            tenant_a,
+            "SELECT session_id FROM sessions WHERE session_id = ANY($1)",
+            ids,
+            fetch=True,
+        )
+        assert [row["session_id"] for row in visible_a] == [sid_a]
+        visible_b = await as_probe(
+            tenant_b,
+            "SELECT session_id FROM sessions WHERE session_id = ANY($1)",
+            ids,
+            fetch=True,
+        )
+        assert [row["session_id"] for row in visible_b] == [sid_b]
         with pytest.raises(asyncpg.PostgresError):
-            await as_tenant(
+            await as_probe(
                 tenant_a,
                 "INSERT INTO sessions (session_id, tenant_id) VALUES ($1, $2)",
                 f"rls-bad-{uuid.uuid4().hex}",
                 tenant_b,
             )
     finally:
-        await as_tenant(tenant_a, "DELETE FROM sessions WHERE session_id = $1", sid_a)
-        await as_tenant(tenant_b, "DELETE FROM sessions WHERE session_id = $1", sid_b)
+        await as_probe(tenant_a, "DELETE FROM sessions WHERE session_id = $1", sid_a)
+        await as_probe(tenant_b, "DELETE FROM sessions WHERE session_id = $1", sid_b)

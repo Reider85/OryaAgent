@@ -7,6 +7,7 @@ enabling parallel development and experimentation.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import uuid
 from datetime import datetime
@@ -19,6 +20,35 @@ from app.core.session import SessionManager
 from app.db import get_asyncpg_pool
 
 logger = logging.getLogger(__name__)
+
+
+def _pair(left: Any, right: Any) -> tuple[int, int] | tuple[str, str]:
+    try:
+        return int(left), int(right)
+    except (TypeError, ValueError):
+        return str(left), str(right)
+
+
+def _le(left: Any, right: Any) -> bool:
+    a, b = _pair(left, right)
+    return a <= b
+
+
+def _gt(left: Any, right: Any) -> bool:
+    a, b = _pair(left, right)
+    return a > b
+
+
+def _metadata(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except (TypeError, ValueError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
 
 
 class BranchManager:
@@ -136,7 +166,9 @@ class BranchManager:
             )
 
             # Filter turns up to the fork point
-            fork_turns = [turn for turn in parent_turns if turn["id"] <= parent_turn_id]
+            fork_turns = [
+                turn for turn in parent_turns if _le(turn["id"], parent_turn_id)
+            ]
 
             if bulk_copy:
                 # Use bulk insert for better performance
@@ -369,15 +401,21 @@ class BranchManager:
         """List all branches for a session."""
         try:
             query = """
-                SELECT id, name, created_at, status, metadata
-                FROM sessions
+                SELECT branch_id AS id, branch_name AS name, parent_session_id,
+                       parent_turn_id, created_at, status, metadata
+                FROM session_branches
                 WHERE parent_session_id = $1
                 ORDER BY created_at DESC
             """
             async with (await get_asyncpg_pool()).acquire() as conn:
                 branches = await conn.fetch(query, session_id)
 
-            return [dict(branch) for branch in branches]
+            result: list[dict[str, Any]] = []
+            for branch in branches:
+                item = dict(branch)
+                item["metadata"] = _metadata(item.get("metadata"))
+                result.append(item)
+            return result
 
         except Exception as e:
             logger.error(f"Failed to list branches: {e}")
@@ -477,7 +515,7 @@ class BranchManager:
 
             # Get new turns from source (after the common ancestor)
             new_source_turns = [
-                turn for turn in source_turns if turn["id"] > common_turn_id
+                turn for turn in source_turns if _gt(turn["id"], common_turn_id)
             ]
 
             # Merge turns based on strategy
