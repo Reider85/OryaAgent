@@ -17,6 +17,7 @@ import pytest
 
 from app.core.branch_manager import get_branch_manager
 from app.core.config import get_settings
+from app.core.memory.md_store import MDStore
 from app.db import apply_migrations, close_pool
 from app.db.session_log import create_session, get_session, list_messages, log_message
 from app.main import app
@@ -380,7 +381,7 @@ class TestBranchingIntegration:
         assert len(branches) == 0
 
     async def test_branch_with_memory_files(
-        self, client, tmp_path, sample_session_data
+        self, client, tmp_path, monkeypatch, sample_session_data
     ):
         """Test that branches properly copy memory files."""
         working_dir = tmp_path / "test_project"
@@ -393,10 +394,18 @@ class TestBranchingIntegration:
         assert session_response.status_code == 200
         main_session_id = session_response.json()["session_id"]
 
+        await log_message(main_session_id, "user", "Hello, memory test")
+
         memory_files = ["PROJECT.md", "LEARNED.md", "PREFERENCES.md"]
+        store = MDStore(tmp_path / "memory")
+        monkeypatch.setattr(get_branch_manager(), "md_store", store)
+
+        parent_memory_dir = store.get_session_memory_dir(main_session_id)
+        parent_memory_dir.mkdir(parents=True, exist_ok=True)
         for file_name in memory_files:
-            file_path = working_dir / file_name
-            file_path.write_text(f"# Content of {file_name}")
+            (parent_memory_dir / file_name).write_text(
+                f"# Content of {file_name}", encoding="utf-8"
+            )
 
         fork_response = await client.post(
             f"/sessions/{main_session_id}/fork",
@@ -404,6 +413,11 @@ class TestBranchingIntegration:
         )
         assert fork_response.status_code == 200
         branch_session_id = fork_response.json()["branch_session_id"]
+
+        branch_memory_dir = store.get_session_memory_dir(branch_session_id)
+        for file_name in memory_files:
+            copied = branch_memory_dir / file_name
+            assert copied.read_text(encoding="utf-8") == f"# Content of {file_name}"
 
         main_session = await get_session(main_session_id)
         branch_session = await get_session(branch_session_id)
