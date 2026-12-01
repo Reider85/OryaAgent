@@ -376,8 +376,8 @@ def wrap_with_tracing(
 ) -> BaseChatModel:
     """Wrap *model* for span emission; passthrough when tracing is off.
 
-    Reads the kill-switch at call time (``get_settings()`` is lru_cached —
-    tests sandbox the env and call ``clear_settings_cache()``).
+    Reads the kill-switch at call time (``get_settings()`` is a cached
+    singleton — tests sandbox the env and call ``clear_settings_cache()``).
     """
     settings = get_settings()
     if not settings.llm_trace_enabled:

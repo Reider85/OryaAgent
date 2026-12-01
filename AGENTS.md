@@ -24,7 +24,7 @@ Senior Python coding agent (FastAPI + LangGraph + LLM provider seam). MVP phase 
 - Suites: `tests/unit` (always run), `tests/integration` (infra-conditional), `tests/e2e` (fake-model HTTP/UI round trips — always run, no infra), `tests/smoke` (M-18 canonical tasks with a scripted fake model — always run). `asyncio_mode=auto` — no `@pytest.mark.asyncio` needed. No custom pytest markers registered.
 - Skips are conditional, not marker-based: Postgres tests probe asyncpg (2s) and self-skip unless `make db-up`; live-provider tests use `require_env("DEEPSEEK_API_KEY")` from `tests/integration/_helpers.py`; 3 grep tests skip if `rg` missing.
 - `tests/integration/test_tools_integration.py` always runs (mocks the `rg` subprocess seam via monkeypatch).
-- Config-touching tests MUST sandbox: `monkeypatch.chdir(tmp_path)`, delete `ORYA_*` env vars, call `clear_settings_cache()` (and `clear_registry_cache()` for LLM YAML registries) before and after — `get_settings()`/registry loaders are `lru_cache` singletons, and repo-root `.env` leaks otherwise. Copy the pattern from `tests/unit/test_config.py::isolated_config`.
+- Config-touching tests MUST sandbox: `monkeypatch.chdir(tmp_path)`, delete `ORYA_*` env vars, call `clear_settings_cache()` (and `clear_registry_cache()` for LLM YAML registries) before and after — `get_settings()` is a process-wide lock-guarded singleton and the registry loaders are `lru_cache`s, and repo-root `.env` leaks otherwise. Copy the pattern from `tests/unit/test_config.py::isolated_config`.
 
 ## Architecture (dependency direction matters)
 
@@ -50,7 +50,7 @@ Senior Python coding agent (FastAPI + LangGraph + LLM provider seam). MVP phase 
 
 ## Config
 
-Precedence: env vars → `.env` (cwd) → `~/.orya/config.yaml` → defaults. YAML fallback only applies to ~10 fields in `_YAML_FALLBACKS` and only when env/.env don't set them; `${ENV_VAR}` substitution, unresolved keys treated as missing. `get_settings()` is `@lru_cache` — never bind `settings` at import time; use `get_settings()`. `ORYA_CONFIG_PATH` relocates user config. Since A-12 `ORYA_ENV=prod` fail-fast-requires auth, rate-limit and non-wildcard CORS (validator in `Settings`; softer items via `prod_warnings()`); `orya config show|check` (`app/core/config_cli.py`) prints the redacted effective settings with per-field source.
+Precedence: env vars → `.env` (cwd) → `~/.orya/config.yaml` → defaults. YAML fallback only applies to ~10 fields in `_YAML_FALLBACKS` and only when env/.env don't set them; `${ENV_VAR}` substitution, unresolved keys treated as missing. `get_settings()` is a process-wide lock-guarded cached singleton — never bind `settings` at import time; use `get_settings()`. `ORYA_CONFIG_PATH` relocates user config. Since A-12 `ORYA_ENV=prod` fail-fast-requires auth, rate-limit and non-wildcard CORS (validator in `Settings`; softer items via `prod_warnings()`); `orya config show|check` (`app/core/config_cli.py`) prints the redacted effective settings with per-field source.
 
 ## Windows / agent shell
 

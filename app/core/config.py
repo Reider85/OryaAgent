@@ -27,7 +27,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from functools import lru_cache
+import threading
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -1750,13 +1750,12 @@ def _dotenv_only_differs(field: str) -> bool:
     return getattr(with_dotenv, field) != getattr(env_only, field)
 
 
-@lru_cache(maxsize=1)
-def get_settings() -> Settings:
-    """Return the application settings singleton.
+_settings_lock = threading.RLock()
+_settings_singleton: Settings | None = None
 
-    Env vars / ``.env`` win; ``~/.orya/config.yaml`` fills fields that were
-    not explicitly configured through the environment.
-    """
+
+def _build_settings() -> Settings:
+    """Construct the effective Settings (env > .env > user config > defaults)."""
     base = Settings()
     yaml_cfg = load_expanded_user_config()
 
@@ -1775,9 +1774,32 @@ def get_settings() -> Settings:
     return Settings(**overrides)
 
 
+def get_settings() -> Settings:
+    """Return the application settings singleton.
+
+    Env vars / ``.env`` win; ``~/.orya/config.yaml`` fills fields that were
+    not explicitly configured through the environment.
+
+    The lock serialises construction with :func:`clear_settings_cache`: an
+    in-flight build can no longer repopulate the cache after a clear, which
+    used to leak stale settings across tests (background workers call this
+    while test fixtures flip env vars).
+    """
+    global _settings_singleton
+    settings = _settings_singleton
+    if settings is not None:
+        return settings
+    with _settings_lock:
+        if _settings_singleton is None:
+            _settings_singleton = _build_settings()
+        return _settings_singleton
+
+
 def clear_settings_cache() -> None:
     """Drop the settings singleton (used by tests that mutate the env)."""
-    get_settings.cache_clear()
+    global _settings_singleton
+    with _settings_lock:
+        _settings_singleton = None
 
 
 def __getattr__(name: str) -> Any:

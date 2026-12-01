@@ -886,7 +886,7 @@ Multi-stage build on `ghcr.io/astral-sh/uv:python3.12-bookworm-slim`. Installs *
 
 ## ⚙️ Configuration
 
-**Precedence**: env vars → `.env` (cwd) → `~/.orya/config.yaml` → defaults. YAML fallback applies to ~10 fields in `_YAML_FALLBACKS` only when env/.env don't set them; `${ENV_VAR}` substitution, unresolved keys treated as missing. `get_settings()` is `@lru_cache` — never bind `settings` at import time. `ORYA_CONFIG_PATH` relocates the user config.
+**Precedence**: env vars → `.env` (cwd) → `~/.orya/config.yaml` → defaults. YAML fallback applies to ~10 fields in `_YAML_FALLBACKS` only when env/.env don't set them; `${ENV_VAR}` substitution, unresolved keys treated as missing. `get_settings()` is a process-wide cached singleton — never bind `settings` at import time. `ORYA_CONFIG_PATH` relocates the user config.
 
 ### LLM settings
 
@@ -1427,7 +1427,7 @@ OryaAgent/
 │   │   ├── security.py          # wrap_untrusted, detect_injection, validate_path
 │   │   ├── cache.py             # tool-result cache (M-21)
 │   │   ├── cost_tracker.py      # per-identity budget + price_usd() (A-13/A-14)
-│   │   ├── config.py            # Settings (pydantic-settings, lru_cache)
+│   │   ├── config.py            # Settings (pydantic-settings, cached singleton)
 │   │   ├── config_cli.py        # `orya config show|check` (A-12)
 │   │   ├── workspace.py         # workspace / folder picker
 │   │   ├── logging_setup.py     # file logger + uvicorn routing
