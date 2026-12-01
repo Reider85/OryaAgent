@@ -61,6 +61,7 @@ from app.core.observability.spans import (
     timed_span,
 )
 from app.core.permissions import get_policy
+from app.core.prefetch import get_prefetcher
 from app.core.prompt import build_system_prompt
 from app.core.security import check_injection, session_id_from_config
 from app.core.tools import get_tools
@@ -157,7 +158,7 @@ async def _stream_normalized(
     falls back to :func:`final_answer_text` when the recovery answer is
     the last word of the turn).
     """
-    async for event in graph.astream_events(payload, config, version="v2"):
+    async for event in get_prefetcher().stream_with_prefetch(graph, payload, config):
         kind = event.get("event")
         data = event.get("data") or {}
         run_id = str(event.get("run_id") or "")

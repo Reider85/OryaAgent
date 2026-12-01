@@ -299,6 +299,22 @@ class Settings(BaseSettings):
         description="Redis client socket timeout in seconds",
     )
 
+    # --- Speculative prefetch (P-16) --------------------------------------
+    prefetch_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("ORYA_PREFETCH_ENABLED"),
+        description=(
+            "P-16: watch the model stream for partial read tool calls and "
+            "warm the tool cache in detached tasks; default off"
+        ),
+    )
+    prefetch_max_concurrent: int = Field(
+        default=5,
+        ge=1,
+        validation_alias=AliasChoices("ORYA_PREFETCH_MAX_CONCURRENT"),
+        description="P-16: max concurrent prefetch reads; extra calls are skipped",
+    )
+
     # --- L0 memory (M-25, M-27) -------------------------------------------
     memory_dir: Path = Field(
         default=Path.home() / ".orya" / "memory",

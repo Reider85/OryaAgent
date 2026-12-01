@@ -46,6 +46,9 @@ P-15 adds ``orya_agent_spans_total{span_type,status}`` and
 ``orya_agent_span_duration_ms_avg/max{span_type}`` from the finalized-span
 aggregator (``app.core.observability.span_metrics``) — the throughput,
 latency and error-rate sources of the Grafana dashboards.
+P-16 adds ``orya_prefetch_hit_total`` / ``orya_prefetch_miss_total`` /
+``orya_prefetch_skip_total{reason}`` from the speculative read-ahead
+prefetcher (``app.core.prefetch``) — cache payoff and silent skips.
 """
 
 from __future__ import annotations
@@ -65,6 +68,7 @@ from app.core.llm.cost_router import get_switch_stats
 from app.core.llm_migration import get_migration_stats
 from app.core.observability.langfuse import get_export_stats
 from app.core.observability.span_metrics import get_span_metrics
+from app.core.prefetch import get_prefetch_stats
 from app.core.security import get_injection_stats
 from app.core.shadow_traffic import get_shadow_stats
 
@@ -346,6 +350,28 @@ def _render_shadow_metrics() -> list[str]:
     return lines
 
 
+def _render_prefetch_metrics() -> list[str]:
+    """Render P-16 read-ahead counters (HELP/TYPE always present)."""
+    stats = get_prefetch_stats()
+    hit = "orya_prefetch_hit_total"
+    miss = "orya_prefetch_miss_total"
+    skip = "orya_prefetch_skip_total"
+    lines = [
+        f"# HELP {hit} Read tool calls served from a prefetched cache entry (P-16).",
+        f"# TYPE {hit} counter",
+        f"{hit} {stats['hits']}",
+        f"# HELP {miss} Prefetches not reused by a cached read call (P-16).",
+        f"# TYPE {miss} counter",
+        f"{miss} {stats['misses']}",
+        f"# HELP {skip} Silent prefetch skips by reason (P-16).",
+        f"# TYPE {skip} counter",
+    ]
+    for reason, count in sorted(stats["skips"].items()):
+        labels = f'reason="{_escape_label(reason)}"'
+        lines.append(f"{skip}{{{labels}}} {count}")
+    return lines
+
+
 def _render_chaos_metrics() -> list[str]:
     """Render P-12 fault-injection counts (HELP/TYPE always present)."""
     metric = "orya_chaos_injection_total"
@@ -423,7 +449,7 @@ def _render_span_metrics() -> list[str]:
 
 @router.get("/metrics")
 async def metrics() -> Response:
-    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13), spans (P-15)."""
+    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13), spans (P-15), prefetch (P-16)."""
     lines = (
         _render_prometheus(get_cache_stats())
         + _render_chaos_metrics()
@@ -438,6 +464,7 @@ async def metrics() -> Response:
         + _render_llm_migration_metrics()
         + _render_shadow_metrics()
         + _render_span_metrics()
+        + _render_prefetch_metrics()
     )
     return Response(content="\n".join(lines) + "\n", media_type=PROMETHEUS_MEDIA_TYPE)
 

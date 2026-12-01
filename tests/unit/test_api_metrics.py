@@ -13,6 +13,7 @@ from app.core.cache import MemoryCache, set_cache
 from app.core.config import clear_settings_cache
 from app.core.cost_tracker import add_cost_total, reset_cost_totals
 from app.core.observability.span_metrics import clear_span_metrics, record_span
+from app.core.prefetch import reset_prefetch_stats
 
 _MANAGED_ENV_VARS = frozenset(
     {
@@ -37,10 +38,12 @@ def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     set_cache(MemoryCache())
     reset_cost_totals()
     clear_span_metrics()
+    reset_prefetch_stats()
     yield
     set_cache(None)
     reset_cost_totals()
     clear_span_metrics()
+    reset_prefetch_stats()
     clear_settings_cache()
 
 
@@ -89,6 +92,12 @@ def test_metrics_is_prometheus_text(client: TestClient):
     assert "# TYPE orya_agent_spans_total counter" in body
     assert "# TYPE orya_agent_span_duration_ms_avg gauge" in body
     assert "# TYPE orya_agent_span_duration_ms_max gauge" in body
+    # P-16: read-ahead payoff/skip families (HELP/TYPE always present)
+    assert "# TYPE orya_prefetch_hit_total counter" in body
+    assert "# TYPE orya_prefetch_miss_total counter" in body
+    assert "# TYPE orya_prefetch_skip_total counter" in body
+    assert "orya_prefetch_hit_total 0" in body
+    assert "orya_prefetch_miss_total 0" in body
 
 
 def test_metrics_reports_epoch_counters(client: TestClient):

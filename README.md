@@ -1055,6 +1055,20 @@ every injection emits a `chaos.injection` span and an
 `.github/workflows/chaos.yml` gate (Sunday 06:00 UTC, also manually
 dispatchable) runs `pytest tests/chaos` as the postcondition check.
 
+### Speculative prefetch (P-16)
+
+| Var | Effect |
+| --- | --- |
+| `ORYA_PREFETCH_ENABLED` | Kill-switch (default off): warm the read cache from partial model tool-call chunks |
+| `ORYA_PREFETCH_MAX_CONCURRENT` | Max concurrent prefetch reads (default `5`); extra calls are skipped without blocking |
+
+Only `read` calls are ever pre-fetched; the result goes through the M-21 tool
+cache, so the tool node's real `read` call is served immediately when the args
+match. Pre-fetch tasks are detached and bounded, path validation and failures
+are silent (UI unaffected, `prefetch.degraded=true` span), and
+`orya_prefetch_hit_total` / `orya_prefetch_miss_total` /
+`orya_prefetch_skip_total{reason}` are exposed on `GET /metrics`.
+
 ### Permissions & recovery
 
 | Var | Effect |
