@@ -67,6 +67,9 @@ P-23 adds ``orya_tournament_total{verdict}`` / ``orya_tournament_cost_usd`` /
 P-25 adds ``orya_rerank_skip_total{reason}`` / ``orya_rerank_fallback_total{level}`` /
 ``orya_rerank_cache_hit_rate`` from the policy-driven rerank skip + fallback
 chain (``app.core.retrieval.rerank_metrics``).
+P-26 adds ``orya_best_of_n_total{verdict}`` / ``orya_best_of_n_tie_break_total`` /
+``orya_best_of_n_cost_usd`` / ``orya_best_of_n_win_rate`` from the low-budget
+deterministic Best-of-N fan-out (``app.core.workflow.best_of_n_metrics``).
 """
 
 from __future__ import annotations
@@ -92,6 +95,7 @@ from app.core.prefetch import get_prefetch_stats
 from app.core.retrieval.rerank_metrics import get_rerank_stats
 from app.core.security import get_injection_stats
 from app.core.shadow_traffic import get_shadow_stats
+from app.core.workflow.best_of_n_metrics import get_best_of_n_stats
 from app.core.workflow.metrics import get_tri_model_stats
 from app.core.workflow.predictive_metrics import get_predictive_stats
 from app.core.workflow.symbolic_metrics import get_symbolic_stats
@@ -583,6 +587,35 @@ def _render_tournament_metrics() -> list[str]:
     return lines
 
 
+def _render_best_of_n_metrics() -> list[str]:
+    """Render the P-26 verdict/tie-break series (HELP/TYPE always present)."""
+    stats = get_best_of_n_stats()
+    lines = [
+        "# HELP orya_best_of_n_total Best-of-N outcomes by verdict (P-26).",
+        "# TYPE orya_best_of_n_total counter",
+    ]
+    for verdict in ("pass", "fail", "all_failed", "degraded"):
+        label = _escape_label(verdict)
+        lines.append(
+            f'orya_best_of_n_total{{verdict="{label}"}} '
+            f"{stats['verdicts'].get(verdict, 0)}"
+        )
+    lines.extend(
+        [
+            "# HELP orya_best_of_n_tie_break_total Deterministic ties won by models[0] (P-26).",
+            "# TYPE orya_best_of_n_tie_break_total counter",
+            f"orya_best_of_n_tie_break_total {stats['tie_breaks']}",
+            "# HELP orya_best_of_n_cost_usd USD spent by Best-of-N executors (P-26).",
+            "# TYPE orya_best_of_n_cost_usd counter",
+            f"orya_best_of_n_cost_usd {stats['cost_usd']}",
+            "# HELP orya_best_of_n_win_rate Share of runs with a deterministic winner (P-26).",
+            "# TYPE orya_best_of_n_win_rate gauge",
+            f"orya_best_of_n_win_rate {stats['win_rate']}",
+        ]
+    )
+    return lines
+
+
 def _render_symbolic_metrics() -> list[str]:
     """Render the P-21 shortcut gauge/fallback counter (HELP/TYPE always present)."""
     stats = get_symbolic_stats()
@@ -654,7 +687,7 @@ def _render_learn_metrics() -> list[str]:
 
 @router.get("/metrics")
 async def metrics() -> Response:
-    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13), spans (P-15), prefetch (P-16), tri-model (B-25), learn-reuse (P-19), batch (P-20), symbolic shortcut (P-21), predictive planner (P-22), tournament (P-23), rerank policy (P-25)."""
+    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13), spans (P-15), prefetch (P-16), tri-model (B-25), learn-reuse (P-19), batch (P-20), symbolic shortcut (P-21), predictive planner (P-22), tournament (P-23), rerank policy (P-25), best-of-N (P-26)."""
     lines = (
         _render_prometheus(get_cache_stats())
         + _render_chaos_metrics()
@@ -673,6 +706,7 @@ async def metrics() -> Response:
         + _render_rerank_metrics()
         + _render_tri_model_metrics()
         + _render_tournament_metrics()
+        + _render_best_of_n_metrics()
         + _render_symbolic_metrics()
         + _render_predictive_metrics()
         + _render_heat_metrics()

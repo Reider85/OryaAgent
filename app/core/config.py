@@ -868,6 +868,52 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("JUDGE_MCP_URL", "ORYA_JUDGE_MCP_URL"),
         description="judge-mcp HTTP facade base URL (P-23)",
     )
+    # PROD: Best-of-N — cheap simplified tournament (P-26)
+    best_of_n_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("BEST_OF_N_ENABLED", "ORYA_BEST_OF_N_ENABLED"),
+        description=(
+            "P-26 kill-switch: with tier=tournament and a per-turn budget below "
+            "best_of_n_budget_threshold_usd, run BestOfNExecutor instead of the "
+            "full judge-backed tournament; false keeps P-23 behaviour"
+        ),
+    )
+    best_of_n_budget_threshold_usd: float = Field(
+        default=0.05,
+        validation_alias=AliasChoices(
+            "BEST_OF_N_BUDGET_THRESHOLD_USD", "ORYA_BEST_OF_N_BUDGET_THRESHOLD_USD"
+        ),
+        ge=0.0,
+        description=(
+            "Budget below which tier=tournament uses the cheaper 2-executor "
+            "Best-of-N path instead of the full tournament (P-26)"
+        ),
+    )
+    best_of_n_n: int = Field(
+        default=2,
+        validation_alias=AliasChoices("BEST_OF_N_N", "ORYA_BEST_OF_N_N"),
+        ge=2,
+        le=8,
+        description="Number of parallel Best-of-N executors (P-26, default 2)",
+    )
+    best_of_n_model: str = Field(
+        default="claude-sonnet-3.5",
+        validation_alias=AliasChoices("BEST_OF_N_MODEL", "ORYA_BEST_OF_N_MODEL"),
+        description=(
+            "models.yaml alias shared by all Best-of-N executors (P-26); "
+            "temperatures differentiate the candidates"
+        ),
+    )
+    best_of_n_temperatures: str = Field(
+        default="0.3,0.7",
+        validation_alias=AliasChoices(
+            "BEST_OF_N_TEMPERATURES", "ORYA_BEST_OF_N_TEMPERATURES"
+        ),
+        description=(
+            "Comma-separated sampling temperatures aligned with the "
+            "Best-of-N executors (P-26)"
+        ),
+    )
     # PROD: multi-tenant row-level security (P-06)
     rls_enabled: bool = Field(
         default=False,

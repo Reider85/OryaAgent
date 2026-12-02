@@ -255,6 +255,16 @@ class FakeTournamentExecutor:
         return self.result
 
 
+class FakeBestOfNExecutor:
+    def __init__(self, result: Any) -> None:
+        self.result = result
+        self.calls: list[Any] = []
+
+    async def run(self, plan: Any, criteria: list[str], n: int | None = None) -> Any:
+        self.calls.append((plan, criteria, n))
+        return self.result
+
+
 def _tournament_result(verdict: str = "pass") -> Any:
     from app.core.workflow.tournament import ExecutorCandidate, TournamentResult
 
@@ -317,3 +327,61 @@ async def test_tournament_path_does_not_add_tri_model_replans() -> None:
     assert result.replan_count == 0
     assert get_tri_model_stats()["verdicts"]["fail"] == 1
     assert get_tri_model_stats()["replans"] == 0
+
+
+async def test_low_budget_activates_best_of_n(monkeypatch: Any) -> None:
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "tournament_max_cost_usd", 0.04, raising=False)
+    best = FakeBestOfNExecutor(_tournament_result())
+    tournament = FakeTournamentExecutor(_tournament_result())
+    pipeline = _pipeline(
+        planner=FakeModel([TOURNAMENT_PLAN_JSON]),
+        tester=FakeModel([PASS_JSON]),
+        best_of_n_executor=best,
+        tournament_executor=tournament,
+    )
+    result = await pipeline.execute_turn({}, [], "complex task")
+    assert result.verdict.verdict == "pass"
+    assert result.best_of_n_result is not None
+    assert result.best_of_n_result["verdict"] == "pass"
+    assert len(best.calls) == 1
+    assert best.calls[0][1] == ["tests pass"]
+    assert best.calls[0][2] == 2
+    assert tournament.calls == []
+    assert "best-of-n verdict=pass" in result.test_log
+
+
+async def test_default_budget_keeps_full_tournament() -> None:
+    best = FakeBestOfNExecutor(_tournament_result())
+    tournament = FakeTournamentExecutor(_tournament_result())
+    pipeline = _pipeline(
+        planner=FakeModel([TOURNAMENT_PLAN_JSON]),
+        tester=FakeModel([PASS_JSON]),
+        best_of_n_executor=best,
+        tournament_executor=tournament,
+    )
+    result = await pipeline.execute_turn({}, [], "complex task")
+    assert result.best_of_n_result is None
+    assert result.tournament_result is not None
+    assert len(tournament.calls) == 1
+    assert best.calls == []
+
+
+async def test_best_of_n_kill_switch_keeps_tournament(monkeypatch: Any) -> None:
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "tournament_max_cost_usd", 0.04, raising=False)
+    monkeypatch.setattr(settings, "best_of_n_enabled", False, raising=False)
+    best = FakeBestOfNExecutor(_tournament_result())
+    tournament = FakeTournamentExecutor(_tournament_result())
+    pipeline = _pipeline(
+        planner=FakeModel([TOURNAMENT_PLAN_JSON]),
+        tester=FakeModel([PASS_JSON]),
+        best_of_n_executor=best,
+        tournament_executor=tournament,
+    )
+    await pipeline.execute_turn({}, [], "complex task")
+    assert best.calls == []
+    assert len(tournament.calls) == 1

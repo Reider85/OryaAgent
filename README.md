@@ -632,6 +632,7 @@ A sidecar container (built from the sibling `../OryaObservability`) that fronts 
 - `orya_agent_span_duration_ms_avg/max{span_type}` — average/max span latency.
 - `orya_predictive_planner_accuracy` / `orya_predictive_planner_miss_total` — P-22 prediction quality.
 - `orya_dfc_heat_hit_rate` — warmed Heat Cache hit rate (P-22).
+- `orya_best_of_n_total{verdict}` / `orya_best_of_n_tie_break_total` — P-26 low-budget fan-out outcomes and deterministic ties.
 
 `GET /tools/cache-stats` — per-tool cache stats (M-21).
 
@@ -1033,6 +1034,30 @@ tournament:
 `orya_tournament_degraded_total`. In the `app` compose profile the
 `judge-mcp` service (HTTP facade on `8766`) is started alongside `oriahs-mcp`;
 bare `docker compose up -d` stays postgres+redis only.
+
+### Best-of-N (P-26)
+
+When `tier=tournament` but the turn budget is below the P-26 threshold, the
+tri-model graph runs `BestOfNExecutor` instead of the judge-backed tournament:
+N executors of the same alias at different temperatures, each with its own
+`dfc.snapshot()`. The winner is picked by a deterministic criteria-token match
+(no judge model) and an exact tie goes to `models[0]`. A cost estimate above
+the P-26 cap degrades to one executor before launch; failed executors stay in
+the result as error candidates instead of surfacing in the UI.
+
+| Var | Effect |
+| --- | --- |
+| `ORYA_BEST_OF_N_ENABLED` | Kill-switch — default on; `false` keeps the full tournament |
+| `ORYA_BEST_OF_N_BUDGET_THRESHOLD_USD` | Activate below this budget (default `0.05`) and cap the fan-out |
+| `ORYA_BEST_OF_N_N` | Parallel executors (default `2`, max `8`) |
+| `ORYA_BEST_OF_N_MODEL` | Shared `models.yaml` alias (default `claude-sonnet-3.5`) |
+| `ORYA_BEST_OF_N_TEMPERATURES` | Comma-separated temperatures (default `0.3,0.7`) |
+
+`agent.best_of_n` spans carry `best_of_n.n` / `best_of_n.models` /
+`best_of_n.winner_idx` / `best_of_n.verdict` / `best_of_n.degraded` and
+`agent.execute.parallel`. `/metrics` exposes `orya_best_of_n_total{verdict}`,
+`orya_best_of_n_tie_break_total`, `orya_best_of_n_cost_usd` and
+`orya_best_of_n_win_rate`.
 
 ### Concurrent tester (P-24)
 

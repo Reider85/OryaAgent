@@ -204,6 +204,7 @@ class TriModelPipeline:
         model_resolver: ModelResolver | None = None,
         symbolic_classifier: SymbolicClassifier | None = None,
         tournament_executor: Any = None,
+        best_of_n_executor: Any = None,
     ) -> None:
         self.planner = planner if planner is not None else planner_model
         self.executor = executor if executor is not None else executor_model
@@ -217,6 +218,7 @@ class TriModelPipeline:
         self.model_resolver = model_resolver
         self.symbolic_classifier = symbolic_classifier
         self.tournament_executor = tournament_executor
+        self.best_of_n_executor = best_of_n_executor
         self._graph: Any = None
         self.total_turns = 0
         self.passed_turns = 0
@@ -712,23 +714,43 @@ class TriModelPipeline:
             state["tournament_symbolic"] = shortcut  # type: ignore[typeddict-item]
             return True
 
-        executor = self.tournament_executor or TournamentExecutor(
-            dfc=self.dfc,
-            tools=state.get("tools") or [],
-            policy=self.policy,
-            identity=state.get("identity"),
-            budget_usd=settings.tournament_max_cost_usd,
-            run_candidate=run_candidate,
-            run_single=run_single,
-            symbolic_fallback=symbolic_fallback,
+        budget = float(settings.tournament_max_cost_usd)
+        best_of_n_used = settings.best_of_n_enabled and budget < float(
+            settings.best_of_n_budget_threshold_usd
         )
-        try:
-            result = await executor.run(
-                plan, criteria, budget_usd=settings.tournament_max_cost_usd
+        if best_of_n_used:
+            from app.core.workflow.best_of_n import BestOfNExecutor
+
+            executor = self.best_of_n_executor or BestOfNExecutor(
+                dfc=self.dfc,
+                tools=state.get("tools") or [],
+                policy=self.policy,
+                identity=state.get("identity"),
+                run_candidate=run_candidate,
+                run_single=run_single,
             )
+        else:
+            executor = self.tournament_executor or TournamentExecutor(
+                dfc=self.dfc,
+                tools=state.get("tools") or [],
+                policy=self.policy,
+                identity=state.get("identity"),
+                budget_usd=budget,
+                run_candidate=run_candidate,
+                run_single=run_single,
+                symbolic_fallback=symbolic_fallback,
+            )
+        try:
+            if best_of_n_used:
+                result = await executor.run(plan, criteria, n=settings.best_of_n_n)
+            else:
+                result = await executor.run(plan, criteria, budget_usd=budget)
         except Exception as exc:
             # Fail open: a misconfigured judge/model must not take down the turn.
-            logger.warning("tournament unavailable (P-23); regular executor: %s", exc)
+            logger.warning(
+                "tournament/best-of-n unavailable (P-23/P-26); regular executor: %s",
+                exc,
+            )
             return await self._execute_node(state)
         winner = result.winner
         shortcut = state.get("tournament_symbolic")
@@ -745,7 +767,8 @@ class TriModelPipeline:
             "output": winner_text,
             "diff": diff,
             "test_log": (
-                f"tournament verdict={result.verdict}, replans={result.replans}"
+                f"{'best-of-n' if best_of_n_used else 'tournament'} "
+                f"verdict={result.verdict}, replans={result.replans}"
             ),
             "tournament": result.to_dict(),
         }
@@ -776,6 +799,8 @@ class TriModelPipeline:
             "cost_usd": float(state.get("cost_usd", 0.0)) + result.cost_usd,
             "tournament_used": True,
             "tournament_result": result.to_dict(),
+            "best_of_n_used": best_of_n_used,
+            "best_of_n_result": result.to_dict() if best_of_n_used else None,
             "execution_duration_ms": (time.time() - started) * 1000,
         }
 
@@ -1279,6 +1304,7 @@ class TriModelPipeline:
             models=dict(state.get("models") or {}),
             symbolic_used=bool(state.get("symbolic_used", False)),
             tournament_result=state.get("tournament_result"),
+            best_of_n_result=state.get("best_of_n_result"),
         )
         self.total_turns += 1
         if verdict.verdict == "pass":
@@ -1327,6 +1353,7 @@ class TurnResult:
         models: dict[str, str] | None = None,
         symbolic_used: bool = False,
         tournament_result: dict[str, Any] | None = None,
+        best_of_n_result: dict[str, Any] | None = None,
     ) -> None:
         self.plan = plan
         self.execution_result = execution_result
@@ -1344,6 +1371,7 @@ class TurnResult:
         self.models = models or {}
         self.symbolic_used = symbolic_used
         self.tournament_result = tournament_result
+        self.best_of_n_result = best_of_n_result
 
     def to_dict(self) -> dict[str, Any]:
         """JSON-ready view of the turn."""
@@ -1364,6 +1392,7 @@ class TurnResult:
             "models": self.models,
             "symbolic_used": self.symbolic_used,
             "tournament_result": self.tournament_result,
+            "best_of_n_result": self.best_of_n_result,
         }
 
 

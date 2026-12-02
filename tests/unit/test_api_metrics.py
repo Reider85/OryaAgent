@@ -21,6 +21,7 @@ from app.core.retrieval.rerank_metrics import (
     record_cache,
     reset_rerank_stats,
 )
+from app.core.workflow.best_of_n_metrics import reset_best_of_n_stats
 
 _MANAGED_ENV_VARS = frozenset(
     {
@@ -47,6 +48,7 @@ def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     clear_span_metrics()
     reset_prefetch_stats()
     reset_rerank_stats()
+    reset_best_of_n_stats()
     reset_learn_eval_cache()
     yield
     set_cache(None)
@@ -54,6 +56,7 @@ def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     clear_span_metrics()
     reset_prefetch_stats()
     reset_rerank_stats()
+    reset_best_of_n_stats()
     reset_learn_eval_cache()
     clear_settings_cache()
 
@@ -122,6 +125,35 @@ def test_metrics_is_prometheus_text(client: TestClient):
     assert "# TYPE orya_tournament_win_rate gauge" in body
     assert "# TYPE orya_tournament_replan_total counter" in body
     assert "# TYPE orya_tournament_degraded_total counter" in body
+    # P-26: Best-of-N verdict/tie-break families (HELP/TYPE always present)
+    assert "# TYPE orya_best_of_n_total counter" in body
+    assert 'orya_best_of_n_total{verdict="pass"} 0' in body
+    assert "# TYPE orya_best_of_n_tie_break_total counter" in body
+    assert "orya_best_of_n_tie_break_total 0" in body
+    assert "# TYPE orya_best_of_n_cost_usd counter" in body
+    assert "# TYPE orya_best_of_n_win_rate gauge" in body
+
+
+def test_metrics_reports_best_of_n_counters(client: TestClient):
+    """P-26: seeded Best-of-N stats reach Prometheus text."""
+    from app.core.workflow.best_of_n_metrics import (
+        add_cost,
+        count_tie_break,
+        count_verdict,
+    )
+
+    reset_best_of_n_stats()
+    try:
+        count_verdict("pass")
+        count_tie_break()
+        add_cost(0.042)
+        body = client.get("/metrics").text
+        assert 'orya_best_of_n_total{verdict="pass"} 1' in body
+        assert "orya_best_of_n_tie_break_total 1" in body
+        assert "orya_best_of_n_cost_usd 0.042" in body
+        assert "orya_best_of_n_win_rate 1.0" in body
+    finally:
+        reset_best_of_n_stats()
 
 
 def test_metrics_reports_tournament_counters(client: TestClient):

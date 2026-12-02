@@ -35,6 +35,8 @@ class TriModelState(TypedDict, total=False):
     executor_fallback_done: bool
     tournament_used: bool
     tournament_result: dict[str, Any]
+    best_of_n_used: bool
+    best_of_n_result: dict[str, Any]
     dfc: Any
     partial_diff: PartialDiff | None
     partial_verdict: Verdict | None
