@@ -1034,6 +1034,30 @@ tournament:
 `judge-mcp` service (HTTP facade on `8766`) is started alongside `oriahs-mcp`;
 bare `docker compose up -d` stays postgres+redis only.
 
+### Concurrent tester (P-24)
+
+With the kill-switch on, the executor streams v2 model events; every accumulated
+candidate diff is validated by an AST-aware parser (`python` uses `ast.parse`,
+other languages go through `code_chunker`/tree-sitter). A tester starts on the
+first valid snapshot and checks only criteria observable without a final diff
+(e.g. "endpoint exists at /health"). An early fail stops the executor within
+100 ms and reuses the partial verdict; a malformed closed block aborts the
+tester and restarts verification on the final diff. Snapshots are frozen and
+per-run, never shared.
+
+| Var | Effect |
+| --- | --- |
+| `CONCURRENT_TESTER_ENABLED` | Kill-switch — default `false` (sequential tester) |
+| `CONCURRENT_TESTER_MAX_DIFF_CHARS` | Maximum characters in a partial-diff snapshot (default `8000`) |
+| `CONCURRENT_TESTER_ABORT_MS` | Deadline for stopping the executor after an early fail (default `100`) |
+| `CONCURRENT_TESTER_MIN_CONFIDENCE` | Minimum partial-verdict confidence for early abort (default `0.8`) |
+
+`agent.test.concurrent` / `agent.test.early_abort` spans carry
+`concurrent`, `partial_diff.sha256`, `verdict` and `is_early_fail`;
+`astream_turn()` forwards the graph's v2 events plus an `on_turn_end` result.
+`/metrics` exposes `orya_tri_model_early_abort_total`,
+`orya_tri_model_concurrent_total` and `orya_tri_model_partial_restart_total`.
+
 ### Auth / CORS (A-00)
 
 | Var | Effect |

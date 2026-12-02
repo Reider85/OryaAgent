@@ -509,6 +509,15 @@ def _render_tri_model_metrics() -> list[str]:
             "# HELP orya_tri_model_replan_total Bounded replan executions (B-25).",
             "# TYPE orya_tri_model_replan_total counter",
             f"orya_tri_model_replan_total {stats['replans']}",
+            "# HELP orya_tri_model_early_abort_total Executors stopped by partial early-fail verdicts (P-24).",
+            "# TYPE orya_tri_model_early_abort_total counter",
+            f"orya_tri_model_early_abort_total {stats['early_aborts']}",
+            "# HELP orya_tri_model_concurrent_total Testers started on a partial diff (P-24).",
+            "# TYPE orya_tri_model_concurrent_total counter",
+            f"orya_tri_model_concurrent_total {stats['concurrent_tests']}",
+            "# HELP orya_tri_model_partial_restart_total Testers restarted after a malformed partial diff (P-24).",
+            "# TYPE orya_tri_model_partial_restart_total counter",
+            f"orya_tri_model_partial_restart_total {stats['partial_restarts']}",
         ]
     )
     return lines

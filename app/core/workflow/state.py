@@ -6,6 +6,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, TypedDict
 
+from app.core.workflow.partial_diff_parser import PartialDiff
+
 
 class TriModelState(TypedDict, total=False):
     """Mutable LangGraph state for one tri-model turn (B-25)."""
@@ -33,6 +35,11 @@ class TriModelState(TypedDict, total=False):
     executor_fallback_done: bool
     tournament_used: bool
     tournament_result: dict[str, Any]
+    dfc: Any
+    partial_diff: PartialDiff | None
+    partial_verdict: Verdict | None
+    early_abort_executor: bool
+    test_restarted: bool
     started_at: float
     plan_duration_ms: float
     execution_duration_ms: float
@@ -95,6 +102,7 @@ class Verdict:
     failed_criteria: list[str] = field(default_factory=list)
     execution_diff: str | None = None
     test_duration_ms: float = 0.0
+    is_early_fail: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
@@ -105,6 +113,7 @@ class Verdict:
             "failed_criteria": self.failed_criteria,
             "execution_diff": self.execution_diff,
             "test_duration_ms": self.test_duration_ms,
+            "is_early_fail": self.is_early_fail,
         }
 
     @classmethod
@@ -117,6 +126,7 @@ class Verdict:
             failed_criteria=data.get("failed_criteria", []),
             execution_diff=data.get("execution_diff"),
             test_duration_ms=data.get("test_duration_ms", 0.0),
+            is_early_fail=bool(data.get("is_early_fail", False)),
         )
 
 

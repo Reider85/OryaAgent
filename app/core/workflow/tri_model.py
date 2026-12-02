@@ -1,22 +1,38 @@
-"""Tri-Model Pipeline: compiled LangGraph plan → execute → test (B-25)."""
+"""Tri-Model Pipeline: compiled LangGraph plan → execute → test (B-25, P-24)."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import suppress
+from dataclasses import dataclass, field, replace
+from types import SimpleNamespace
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
 
 from app.core.config import get_settings
-from app.core.cost_tracker import price_usd
-from app.core.observability.spans import timed_span
+from app.core.cost_tracker import price_usd, record_usage
+from app.core.observability.spans import emit_span, timed_span
 from app.core.security import detect_injection, wrap_untrusted
 from app.core.workflow import symbolic_metrics
-from app.core.workflow.metrics import count_replan, count_turn, count_verdict
+from app.core.workflow.metrics import (
+    count_concurrent_test,
+    count_early_abort,
+    count_partial_restart,
+    count_replan,
+    count_turn,
+    count_verdict,
+)
+from app.core.workflow.partial_diff_parser import (
+    PartialDiff,
+    parse_partial_diff,
+    partial_checkable_criteria,
+)
 from app.core.workflow.prompts import (
     EXECUTE_PROMPT,
     PLAN_PROMPT,
@@ -37,6 +53,54 @@ VALID_TIERS = ("small", "large", "tournament")
 MAX_HOT_CHARS = 16 * 1024 * 4
 
 ModelResolver = Callable[[str, str], Awaitable[tuple[Any, str]]]
+
+
+@dataclass
+class _ConcurrentSession:
+    """Per-turn, single-owner controller for a P-24 partial-diff tester."""
+
+    state: TriModelState
+    enabled: bool = False
+    abort_event: asyncio.Event = field(default_factory=asyncio.Event)
+    task: asyncio.Task[None] | None = None
+    snapshot: PartialDiff | None = None
+    verdict: Verdict | None = None
+    early_abort: bool = False
+    malformed: bool = False
+    degraded: bool = False
+    started: bool = False
+    streamed: bool = False
+    snapshots: int = 0
+
+
+def _merge_tool_call_chunk(into: dict[int, dict[str, Any]], chunk: Any) -> None:
+    """Accumulate streamed tool-call fragments by index (P-24)."""
+    for item in getattr(chunk, "tool_call_chunks", None) or []:
+        index = int(getattr(item, "index", 0) or 0)
+        entry = into.setdefault(index, {"name": "", "args": "", "id": ""})
+        name = getattr(item, "name", None)
+        if isinstance(name, str):
+            entry["name"] += name
+        args = getattr(item, "args", None)
+        if isinstance(args, str):
+            entry["args"] += args
+        call_id = getattr(item, "id", None)
+        if isinstance(call_id, str):
+            entry["id"] = call_id
+
+
+def _tool_calls_from_chunks(chunks: dict[int, dict[str, Any]]) -> list[Any]:
+    """Turn accumulated streamed fragments into tool calls."""
+    calls: list[Any] = []
+    for entry in chunks.values():
+        try:
+            args = json.loads(entry["args"]) if entry["args"] else {}
+        except (TypeError, ValueError):
+            args = {}
+        if not isinstance(args, dict):
+            args = {}
+        calls.append({"name": entry["name"], "args": args})
+    return calls
 
 
 class BudgetBlockedError(RuntimeError):
@@ -269,6 +333,282 @@ class TriModelPipeline:
             return plan.dynamic_suffix[:MAX_HOT_CHARS]
         hot = str(dfc.assemble_hot(plan.to_dict()) or "")
         return hot[:MAX_HOT_CHARS]
+
+    def _concurrent_enabled(self, state: TriModelState) -> bool:
+        """P-24: constructor opt-in or the process-wide kill-switch."""
+        settings = get_settings()
+        return bool(
+            self.concurrent_tester
+            or getattr(settings, "concurrent_tester_enabled", False)
+        )
+
+    async def _abort_concurrent_test(self, session: _ConcurrentSession) -> None:
+        """Cancel a partial tester without blocking the executor."""
+        task = session.task
+        if task is None or task.done():
+            return
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+    async def _stream_response(
+        self, bound: Any, messages: list[Any], session: _ConcurrentSession
+    ) -> Any:
+        """Stream an executor response, publishing immutable partial diffs."""
+        stream_events = getattr(bound, "astream_events", None)
+        if not session.enabled or not callable(stream_events):
+            return await bound.ainvoke(messages)
+        session.streamed = True
+
+        text_parts: list[str] = []
+        tool_chunks: dict[int, dict[str, Any]] = {}
+        direct_calls: list[Any] = []
+        final_output: Any = None
+        queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=256)
+
+        async def pump() -> None:
+            try:
+                async for event in stream_events(messages, version="v2"):
+                    await queue.put(("event", event))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("tri-model: executor stream failed: %s", exc)
+                await queue.put(("error", exc))
+            finally:
+                await queue.put(("done", None))
+
+        pump_task = asyncio.create_task(pump())
+        get_task = asyncio.create_task(queue.get())
+        abort_task = asyncio.create_task(session.abort_event.wait())
+        try:
+            while True:
+                done, _ = await asyncio.wait(
+                    {get_task, abort_task}, return_when=asyncio.FIRST_COMPLETED
+                )
+                if abort_task in done and session.early_abort:
+                    break
+                if get_task not in done:
+                    continue
+                kind, payload = get_task.result()
+                get_task = asyncio.create_task(queue.get())
+                if kind == "done":
+                    break
+                if kind == "error":
+                    logger.warning("tri-model: stream error: %s", payload)
+                    break
+                event = payload
+                name = event.get("event") if isinstance(event, dict) else ""
+                if name == "on_chat_model_stream":
+                    chunk = event.get("data", {}).get("chunk")
+                    if chunk is None:
+                        continue
+                    text_parts.append(_response_text(chunk))
+                    _merge_tool_call_chunk(tool_chunks, chunk)
+                    for call in getattr(chunk, "tool_calls", None) or []:
+                        if isinstance(call, dict) and call not in direct_calls:
+                            direct_calls.append(call)
+                    snapshot = parse_partial_diff(
+                        "".join(text_parts),
+                        max_chars=get_settings().concurrent_tester_max_diff_chars,
+                    )
+                    session.snapshots += 1
+                    if snapshot is not None:
+                        await self._observe_partial_diff(session, snapshot)
+                elif name == "on_chat_model_end":
+                    final_output = event.get("data", {}).get("output")
+        finally:
+            for task in (get_task, abort_task):
+                if not task.done():
+                    task.cancel()
+            with suppress(asyncio.CancelledError):
+                await asyncio.gather(get_task, abort_task, return_exceptions=True)
+            if not pump_task.done():
+                pump_task.cancel()
+            with suppress(asyncio.CancelledError, TimeoutError):
+                await asyncio.wait_for(
+                    pump_task,
+                    timeout=get_settings().concurrent_tester_abort_ms / 1000,
+                )
+
+        calls = _tool_calls_from_chunks(tool_chunks) + direct_calls
+        if final_output is not None:
+            if not (getattr(final_output, "tool_calls", None) or []) and calls:
+                return SimpleNamespace(
+                    content=_response_text(final_output),
+                    usage_metadata=getattr(final_output, "usage_metadata", None),
+                    tool_calls=calls,
+                )
+            return final_output
+        return SimpleNamespace(
+            content="".join(text_parts), usage_metadata={}, tool_calls=calls
+        )
+
+    async def _observe_partial_diff(
+        self, session: _ConcurrentSession, snapshot: PartialDiff
+    ) -> None:
+        """Start/abort the partial tester; snapshots are never shared."""
+        if session.malformed:
+            return
+        if snapshot.degraded:
+            session.degraded = True
+            return
+        if snapshot.malformed:
+            await self._abort_concurrent_test(session)
+            count_partial_restart()
+            emit_span(
+                span_type="agent.test.concurrent",
+                name="agent.test.concurrent",
+                attributes={
+                    "concurrent": True,
+                    "aborted": True,
+                    "reason": "malformed_partial_diff",
+                    "partial_diff.sha256": snapshot.sha256,
+                },
+            )
+            session.malformed = True
+            return
+        if session.started or not snapshot.early_checkable:
+            return
+        plan = session.state["plan"]
+        criteria = partial_checkable_criteria(plan.criteria)
+        if not criteria:
+            return
+        session.started = True
+        session.snapshot = snapshot
+        tester_state: TriModelState = dict(session.state)
+        tester_state.update(
+            {
+                "plan": replace(plan, criteria=criteria),
+                "tokens": {},
+                "cost_usd": 0.0,
+                "diff": snapshot.code,
+                "test_log": "",
+                "execution_result": {
+                    "diff": snapshot.code,
+                    "message": snapshot.text,
+                    "output": snapshot.text,
+                    "test_log": "",
+                },
+            }
+        )
+        emit_span(
+            span_type="agent.test.concurrent",
+            name="agent.test.concurrent",
+            attributes={
+                "concurrent": True,
+                "session_id": session.state.get("session_id", ""),
+                "partial_diff.sha256": snapshot.sha256,
+                "partial_diff.valid": True,
+                "criteria": len(criteria),
+            },
+        )
+        count_concurrent_test()
+        session.task = asyncio.create_task(
+            self._run_concurrent_test(tester_state, session)
+        )
+
+    async def _run_concurrent_test(
+        self, tester_state: TriModelState, session: _ConcurrentSession
+    ) -> None:
+        """Detached tester wrapper: never let a partial verdict break the turn."""
+        try:
+            await self._test_concurrent_node(tester_state, session)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            session.degraded = True
+            emit_span(
+                span_type="agent.test.concurrent",
+                name="agent.test.concurrent",
+                status="error",
+                attributes={
+                    "concurrent": True,
+                    "degraded": True,
+                    "error": type(exc).__name__,
+                },
+            )
+
+    async def _test_concurrent_node(
+        self, state: TriModelState, session: _ConcurrentSession
+    ) -> None:
+        """P-24: check only criteria visible in an AST-validated partial diff."""
+        snapshot = session.snapshot
+        if snapshot is None:
+            return
+        plan = state["plan"]
+        text, _, _ = await self._invoke(
+            state,
+            "test",
+            "small",
+            "You check only criteria visible in a partial diff; never execute code.",
+            TESTER_PROMPT.format(
+                steps="\n".join(f"{i + 1}. {s}" for i, s in enumerate(plan.steps)),
+                criteria="\n".join(f"- {c}" for c in plan.criteria),
+                diff=snapshot.code[:8000],
+                test_log="",
+                run_tests=False,
+            ),
+            {
+                "session_id": state.get("session_id", ""),
+                "concurrent": True,
+                "partial_diff.sha256": snapshot.sha256,
+            },
+        )
+        data = _parse_json(text)
+        value = "pass" if str(data.get("verdict", "fail")).lower() == "pass" else "fail"
+        confidence = float(data.get("confidence", 1.0) or 1.0)
+        is_early_fail = (
+            value == "fail"
+            and confidence >= get_settings().concurrent_tester_min_confidence
+        )
+        verdict = Verdict(
+            verdict=value,
+            message=str(data.get("message", "")),
+            confidence=confidence,
+            failed_criteria=[str(c) for c in data.get("failed_criteria", [])],
+            execution_diff=str(data.get("execution_diff", "")),
+            test_duration_ms=0.0,
+            is_early_fail=is_early_fail,
+        )
+        with timed_span(
+            span_type="agent.test.concurrent",
+            name="agent.test.concurrent",
+            attributes={
+                "concurrent": True,
+                "verdict": value,
+                "is_early_fail": is_early_fail,
+                "partial_diff.sha256": snapshot.sha256,
+            },
+        ) as span:
+            span["confidence"] = confidence
+
+        main = session.state
+        for phase, counts in (state.get("tokens") or {}).items():
+            target = main.setdefault("tokens", {}).setdefault(
+                phase, {"input": 0, "output": 0}
+            )
+            target["input"] += int(counts.get("input", 0))
+            target["output"] += int(counts.get("output", 0))
+        main["cost_usd"] = float(main.get("cost_usd", 0.0)) + float(
+            state.get("cost_usd", 0.0)
+        )
+        session.verdict = verdict
+        if is_early_fail:
+            session.early_abort = True
+            session.abort_event.set()
+            count_early_abort()
+            emit_span(
+                span_type="agent.test.early_abort",
+                name="agent.test.early_abort",
+                attributes={
+                    "concurrent": True,
+                    "verdict": "fail",
+                    "failed_criteria": len(verdict.failed_criteria),
+                    "partial_diff.sha256": snapshot.sha256,
+                    "stop_deadline_ms": get_settings().concurrent_tester_abort_ms,
+                },
+            )
 
     def _route_after_plan(self, state: TriModelState) -> str:
         """A symbolic match skips the executor path entirely (P-21)."""
@@ -648,11 +988,14 @@ class TriModelPipeline:
             state.setdefault("models", {})["executor"] = alias
         else:
             model, _ = await self._resolve_model(state, "executor", tier)
+        session = _ConcurrentSession(
+            state=state, enabled=self._concurrent_enabled(state)
+        )
         with timed_span(
             span_type="agent.execute",
             name="agent.execute",
             attributes={
-                "concurrent": False,
+                "concurrent": session.enabled,
                 "session_id": state.get("session_id", ""),
                 "agent.execute.tier": tier,
                 "plan.steps": len(plan.steps),
@@ -666,12 +1009,36 @@ class TriModelPipeline:
                         bound = bind_tools(tools)
                     except (NotImplementedError, TypeError):  # fake/incompatible
                         bound = model
-            response = await bound.ainvoke(
+            response = await self._stream_response(
+                bound,
                 [
                     SystemMessage(content="Execute the plan. Use tools when needed."),
                     HumanMessage(content=prompt),
-                ]
+                ],
+                session,
             )
+            if session.streamed and get_settings().llm_trace_enabled:
+                alias = state.get("models", {}).get("executor", "")
+                input_tokens, output_tokens = _usage(response)
+                emit_span(
+                    span_type="llm.call",
+                    name="llm.call",
+                    attributes={
+                        "concurrent": True,
+                        "model": alias,
+                        "tokens.input": input_tokens,
+                        "tokens.output": output_tokens,
+                        "cost.usd": price_usd(alias, input_tokens, output_tokens),
+                        "llm.call.streamed": True,
+                    },
+                )
+                await record_usage("", alias, input_tokens, output_tokens)
+            if session.enabled:
+                span["partial_diff.snapshots"] = session.snapshots
+                span["partial_diff.degraded"] = session.degraded
+                span["early_abort"] = session.early_abort
+            if session.task is not None and not session.task.done():
+                await self._abort_concurrent_test(session)
             text = _response_text(response)
             input_tokens, output_tokens = _usage(response)
             span["tokens.input"] = input_tokens
@@ -707,11 +1074,33 @@ class TriModelPipeline:
             "executor_fallback_done": bool(state.get("symbolic_fallback"))
             or bool(state.get("executor_fallback_done")),
             "execution_duration_ms": (time.time() - started) * 1000,
+            "partial_diff": session.snapshot,
+            "partial_verdict": session.verdict if session.early_abort else None,
+            "early_abort_executor": bool(session.early_abort and session.verdict),
+            "test_restarted": bool(session.malformed),
         }
 
     async def _test_node(self, state: TriModelState) -> dict[str, Any]:
-        """Tester phase: narrow criteria-only verdict."""
+        """Tester phase: narrow criteria-only verdict (P-24 early reuse)."""
         started = time.time()
+        partial = state.get("partial_verdict")
+        if state.get("early_abort_executor") and partial is not None:
+            with timed_span(
+                span_type="agent.test",
+                name="agent.test",
+                attributes={
+                    "concurrent": True,
+                    "early_abort": True,
+                    "verdict": partial.verdict,
+                    "failed_criteria": len(partial.failed_criteria),
+                },
+            ) as span:
+                span["confidence"] = partial.confidence
+            return {
+                "verdict": partial,
+                "test_duration_ms": partial.test_duration_ms,
+                "symbolic_fallback": False,
+            }
         plan = state["plan"]
         execution = state.get("execution_result") or {}
         text, _, _ = await self._invoke(
@@ -845,6 +1234,29 @@ class TriModelPipeline:
         started = time.time()
         final = await self.build().ainvoke(state)
         return self._to_result(final, started)
+
+    async def astream_turn(
+        self, state: TriModelState, *, version: str = "v2"
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Yield compiled-graph v2 events, including executor token streams.
+
+        The executor emits its own `astream_events(..., version="v2")` stream
+        inside the graph; forwarding those events here lets callers observe
+        partial output without a second model invocation (P-24).
+        """
+        started = time.time()
+        final: TriModelState | None = None
+        async for event in self.build().astream_events(state, version=version):
+            if isinstance(event, dict) and event.get("event") == "on_chain_end":
+                output = event.get("data", {}).get("output")
+                if isinstance(output, dict) and "plan" in output:
+                    final = output
+            yield event
+        if final is not None:
+            yield {
+                "event": "on_turn_end",
+                "data": {"output": self._to_result(final, started)},
+            }
 
     def _to_result(self, state: TriModelState, started: float) -> TurnResult:
         """Map final graph state to the serializable turn result."""

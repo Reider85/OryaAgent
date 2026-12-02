@@ -157,6 +157,28 @@ _YAML_FALLBACKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("GITHUB_ACTIONS_WORKFLOWS", "ORYA_GITHUB_ACTIONS_WORKFLOWS"),
         ("github_actions", "workflows"),
     ),
+    "concurrent_tester_enabled": (
+        ("CONCURRENT_TESTER_ENABLED", "ORYA_CONCURRENT_TESTER_ENABLED"),
+        ("workflow", "concurrent_tester_enabled"),
+    ),
+    "concurrent_tester_max_diff_chars": (
+        (
+            "CONCURRENT_TESTER_MAX_DIFF_CHARS",
+            "ORYA_CONCURRENT_TESTER_MAX_DIFF_CHARS",
+        ),
+        ("workflow", "concurrent_tester_max_diff_chars"),
+    ),
+    "concurrent_tester_abort_ms": (
+        ("CONCURRENT_TESTER_ABORT_MS", "ORYA_CONCURRENT_TESTER_ABORT_MS"),
+        ("workflow", "concurrent_tester_abort_ms"),
+    ),
+    "concurrent_tester_min_confidence": (
+        (
+            "CONCURRENT_TESTER_MIN_CONFIDENCE",
+            "ORYA_CONCURRENT_TESTER_MIN_CONFIDENCE",
+        ),
+        ("workflow", "concurrent_tester_min_confidence"),
+    ),
 }
 
 
@@ -1177,6 +1199,46 @@ class Settings(BaseSettings):
             "PREDICTIVE_DPO_INTERVAL", "ORYA_PREDICTIVE_DPO_INTERVAL"
         ),
         description="P-22 number of feedback pairs between in-process DPO updates",
+    )
+    # PRODUCTION: concurrent tester (P-24)
+    concurrent_tester_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "CONCURRENT_TESTER_ENABLED", "ORYA_CONCURRENT_TESTER_ENABLED"
+        ),
+        description=(
+            "Kill-switch: start the tester on an AST-validated partial diff and "
+            "early-abort the executor (P-24); off by default so existing tri-model "
+            "turns keep the sequential path"
+        ),
+    )
+    concurrent_tester_max_diff_chars: int = Field(
+        default=8000,
+        ge=256,
+        validation_alias=AliasChoices(
+            "CONCURRENT_TESTER_MAX_DIFF_CHARS",
+            "ORYA_CONCURRENT_TESTER_MAX_DIFF_CHARS",
+        ),
+        description="P-24 maximum characters of a streamed partial diff snapshot",
+    )
+    concurrent_tester_abort_ms: int = Field(
+        default=100,
+        ge=1,
+        le=1000,
+        validation_alias=AliasChoices(
+            "CONCURRENT_TESTER_ABORT_MS", "ORYA_CONCURRENT_TESTER_ABORT_MS"
+        ),
+        description="P-24 maximum executor-stop delay after an early fail",
+    )
+    concurrent_tester_min_confidence: float = Field(
+        default=0.8,
+        ge=0.0,
+        le=1.0,
+        validation_alias=AliasChoices(
+            "CONCURRENT_TESTER_MIN_CONFIDENCE",
+            "ORYA_CONCURRENT_TESTER_MIN_CONFIDENCE",
+        ),
+        description="P-24 minimum partial-verdict confidence for an early abort",
     )
     sampler_proxy_url: str = Field(
         default="http://sampler-proxy:4321",
