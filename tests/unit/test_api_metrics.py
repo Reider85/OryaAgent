@@ -15,6 +15,12 @@ from app.core.cost_tracker import add_cost_total, reset_cost_totals
 from app.core.memory.learn_eval import reset_learn_eval_cache
 from app.core.observability.span_metrics import clear_span_metrics, record_span
 from app.core.prefetch import reset_prefetch_stats
+from app.core.retrieval.rerank_metrics import (
+    count_fallback,
+    count_skip,
+    record_cache,
+    reset_rerank_stats,
+)
 
 _MANAGED_ENV_VARS = frozenset(
     {
@@ -40,12 +46,14 @@ def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     reset_cost_totals()
     clear_span_metrics()
     reset_prefetch_stats()
+    reset_rerank_stats()
     reset_learn_eval_cache()
     yield
     set_cache(None)
     reset_cost_totals()
     clear_span_metrics()
     reset_prefetch_stats()
+    reset_rerank_stats()
     reset_learn_eval_cache()
     clear_settings_cache()
 
@@ -300,3 +308,22 @@ def test_metrics_registered_on_app(client: TestClient):
     paths = set(app.openapi()["paths"])
     assert "/metrics" in paths
     assert "/tools/cache-stats" in paths
+
+
+def test_metrics_reports_rerank_p25_counters(client: TestClient):
+    count_skip("identifier_lookup")
+    count_skip("identifier_lookup")
+    count_skip("short_query")
+    count_fallback("lexical")
+    record_cache(True)
+    record_cache(True)
+    record_cache(False)
+
+    body = client.get("/metrics").text
+    assert "# TYPE orya_rerank_skip_total counter" in body
+    assert "# TYPE orya_rerank_fallback_total counter" in body
+    assert "# TYPE orya_rerank_cache_hit_rate gauge" in body
+    assert 'orya_rerank_skip_total{reason="identifier_lookup"} 2' in body
+    assert 'orya_rerank_skip_total{reason="short_query"} 1' in body
+    assert 'orya_rerank_fallback_total{level="lexical"} 1' in body
+    assert "orya_rerank_cache_hit_rate 0.6667" in body

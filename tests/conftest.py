@@ -23,6 +23,8 @@ os.environ.setdefault("ORYA_MEMORY_L2_DRAIN_INTERVAL_SECONDS", "0")
 os.environ.setdefault("ORYA_SESSION_LOG_PROJECTION_INTERVAL_S", "0")
 
 from app.core.memory.md_store import clear_md_store_cache  # noqa: E402
+from app.core.retrieval.rerank_metrics import reset_rerank_stats  # noqa: E402
+from app.core.retrieval.rerank_policy import set_rerank_policy  # noqa: E402
 from app.main import app  # noqa: E402 - env must be set before import
 
 
@@ -30,8 +32,12 @@ from app.main import app  # noqa: E402 - env must be set before import
 def _isolated_md_store_cache():
     """Keep the path-keyed MDStore cache from leaking between tests."""
     clear_md_store_cache()
+    set_rerank_policy(None)
+    reset_rerank_stats()
     yield
     clear_md_store_cache()
+    set_rerank_policy(None)
+    reset_rerank_stats()
 
 
 # FastAPI test client for all tests

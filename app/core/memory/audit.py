@@ -102,7 +102,17 @@ def record_memory_op(
     ``memory_audit_log`` table has no such columns, so they are folded
     into ``reason`` (``memory_id=... source=... trace_id=...``) — no
     migration, M-25 column set untouched.
+
+    Every L0 mutation also invalidates the P-25 rerank decision cache
+    before the early return / background write, fail-soft.
     """
+    try:
+        from app.hooks.cache_invalidation import invalidate_rerank_cache
+
+        invalidate_rerank_cache()
+    except Exception as exc:  # noqa: BLE001 - audit never raises
+        logger.warning("rerank cache invalidation failed (%s)", exc)
+
     extras = " ".join(
         f"{key}={value}"
         for key, value in (

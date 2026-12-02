@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from app.core.config import get_settings
 from app.core.dfc.integration import get_dfc_integration
 from app.core.observability.metrics import get_metric_collector
 from app.core.retrieval.heuristics import get_heuristics_engine
@@ -13,7 +14,9 @@ from app.core.retrieval.models import (
     RetrievedChunk,
     StrategyDecision,
 )
+from app.core.retrieval.rerank_policy import get_rerank_policy
 from app.core.retrieval.strategies import get_available_strategies, get_strategy
+from app.core.ukb.router import get_ukb_router
 
 logger = logging.getLogger(__name__)
 
@@ -147,21 +150,33 @@ class RetrievalOrchestrator:
         self,
         session_state: dict[str, Any],
         top_k: int = 5,
+        *,
+        query: str | None = None,
     ) -> list[RetrievedChunk]:
         """Full orchestration: decide strategy and execute it.
 
-        Args:
-            session_state: Current session state
-            top_k: Maximum number of results to return
-
-        Returns:
-            List of retrieved chunks
+        With an explicit ``query`` the P-25 policy decides (and its fallback
+        chain retrieves) before any UKB lookup; without one the legacy
+        seven-strategy path is untouched.
         """
         # with emit_span(
         #     "retrieval.orchestrate",
         #     {
         # Decide on strategy
         decision = self.decide(session_state)
+
+        if query and get_settings().rerank_policy_enabled:
+            policy = get_rerank_policy()
+            rerank_decision = policy.decide(query, session_state)
+            session_state["rerank_decision"] = rerank_decision.to_dict()
+            results = await policy.execute_with_fallback(
+                query, get_ukb_router(), top_k=top_k, state=session_state
+            )
+            for result in results:
+                result.strategy_used = decision.strategy
+            if results and self.dfc_integration:
+                await self._promote_results_to_dfc(results, decision.strategy.value)
+            return results
 
         # Execute the chosen strategy
         results = await self.execute(

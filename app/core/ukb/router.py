@@ -185,6 +185,91 @@ class UKBRouter:
 
             return final_results
 
+    async def hybrid_search(
+        self,
+        query: str,
+        *,
+        rerank: bool = True,
+        top_k: int = 5,
+        filters: dict[str, Any] | None = None,
+    ) -> list[RetrievedChunk]:
+        """P-25: OriaHS hybrid search adapter for the rerank fallback chain."""
+        from app.core.oriahs_client import get_oriahs_client
+        from app.core.retrieval.models import (
+            RerankUnavailableError,
+            VectorStoreUnavailableError,
+        )
+        from app.core.retrieval.models import (
+            RetrievedChunk as PolicyChunk,
+        )
+
+        try:
+            hits = await get_oriahs_client().search(
+                query, top_k=top_k, filters=filters, rerank=rerank
+            )
+        except Exception as exc:  # noqa: BLE001 - mapped to a typed fallback
+            if rerank:
+                raise RerankUnavailableError(str(exc)) from exc
+            raise VectorStoreUnavailableError(str(exc)) from exc
+
+        return [
+            PolicyChunk(
+                content=str(hit.get("content") or ""),
+                source=str(hit.get("path") or "oriahs"),
+                score=float(hit.get("score") or 0.0),
+                metadata=hit,
+            )
+            for hit in hits
+        ]
+
+    async def lexical_search(
+        self,
+        query: str,
+        *,
+        top_k: int = 5,
+        session_id: str | None = None,
+    ) -> list[RetrievedChunk]:
+        """P-25: L1 FTS5 lexical adapter for the rerank fallback chain."""
+        from app.core.memory.sqlitestore import get_sqlite_store
+        from app.core.retrieval.models import (
+            LexicalSearchUnavailableError,
+        )
+        from app.core.retrieval.models import (
+            RetrievedChunk as PolicyChunk,
+        )
+
+        try:
+            store = await get_sqlite_store()
+            rows: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for sid in dict.fromkeys(filter(None, (session_id, "global"))):
+                for row in await store.search_memories(sid, query, limit=top_k):
+                    if row["id"] in seen:
+                        continue
+                    seen.add(row["id"])
+                    rows.append(row)
+        except Exception as exc:  # noqa: BLE001 - mapped to a typed fallback
+            raise LexicalSearchUnavailableError(str(exc)) from exc
+
+        chunks = []
+        for row in rows[:top_k]:
+            try:
+                rank = max(0.0, float(row.get("relevance_score") or 0.0))
+            except (TypeError, ValueError):
+                rank = 0.0
+            chunks.append(
+                PolicyChunk(
+                    content=str(row.get("content") or ""),
+                    source="memory.lexical",
+                    score=1.0 / (1.0 + rank),
+                    metadata={
+                        "memory_id": row.get("id"),
+                        "session_id": row.get("session_id"),
+                    },
+                )
+            )
+        return chunks
+
     async def _lookup_single_namespace(
         self,
         query: str,

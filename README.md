@@ -1356,6 +1356,17 @@ scrape time and computed lazily when absent.
 | `ORYA_ORIAHS_SEARCH_FUSION` | Hybrid fusion: `rrf` or `weighted` (default `rrf`) |
 | `ORYA_ORIAHS_SEARCH_EXPLAIN` | Request backend score explanations (default false) |
 
+### RerankPolicy (P-25)
+
+| Var | Effect |
+| --- | --- |
+| `ORYA_RERANK_POLICY_ENABLED` | Kill-switch for policy-driven rerank skip + fallback chain (default true; `false` keeps the legacy always-on OriaHS rerank path) |
+| `ORYA_RERANK_SHORT_QUERY_MAX_WORDS` | Queries with fewer words skip rerank as `short_query` (default 3) |
+| `ORYA_RERANK_TOP_K_PRE` | Candidate depth before cross-encoder rerank (default 20) |
+| `ORYA_RERANK_TOP_K_POST` | Result depth after cross-encoder rerank (default 8) |
+| `ORYA_RERANK_CACHE_MAX_ENTRIES` | Thread-safe decision LRU capacity (default 1000) |
+| `ORYA_RERANK_CACHE_TTL_SECONDS` | Decision cache TTL in seconds (default 300; invalidated on L0 memory updates) |
+
 ### oriahs_index contract (P-02)
 
 | Var | Effect |

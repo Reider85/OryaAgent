@@ -8,14 +8,23 @@ from app.core.retrieval.heuristics import (
     get_heuristics_engine,
 )
 from app.core.retrieval.models import (
+    LexicalSearchUnavailableError,
+    RerankDecision,
+    RerankUnavailableError,
     RetrievalStrategy,
     RetrievedChunk,
     StrategyDecision,
+    VectorStoreUnavailableError,
 )
 from app.core.retrieval.orchestrator import (
     RetrievalOrchestrator,
     get_retrieval_orchestrator,
     initialize_retrieval_orchestrator,
+)
+from app.core.retrieval.rerank_policy import (
+    RerankPolicy,
+    get_rerank_policy,
+    set_rerank_policy,
 )
 from app.core.retrieval.strategies import (
     BaseStrategy,
@@ -39,6 +48,14 @@ __all__ = [
     "RetrievalStrategy",
     "StrategyDecision",
     "RetrievedChunk",
+    "RerankDecision",
+    "RerankUnavailableError",
+    "VectorStoreUnavailableError",
+    "LexicalSearchUnavailableError",
+    # RerankPolicy (P-25)
+    "RerankPolicy",
+    "get_rerank_policy",
+    "set_rerank_policy",
     # Heuristics
     "get_heuristics_engine",
     "HeuristicsEngine",

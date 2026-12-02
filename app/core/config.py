@@ -88,6 +88,30 @@ _YAML_FALLBACKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("ORYA_MEMORY_EMBEDDING_URL",),
         ("memory_search", "embedding_url"),
     ),
+    "rerank_policy_enabled": (
+        ("ORYA_RERANK_POLICY_ENABLED",),
+        ("rerank_policy", "enabled"),
+    ),
+    "rerank_short_query_max_words": (
+        ("ORYA_RERANK_SHORT_QUERY_MAX_WORDS",),
+        ("rerank_policy", "short_query_max_words"),
+    ),
+    "rerank_top_k_pre": (
+        ("ORYA_RERANK_TOP_K_PRE",),
+        ("rerank_policy", "top_k_pre"),
+    ),
+    "rerank_top_k_post": (
+        ("ORYA_RERANK_TOP_K_POST",),
+        ("rerank_policy", "top_k_post"),
+    ),
+    "rerank_cache_max_entries": (
+        ("ORYA_RERANK_CACHE_MAX_ENTRIES",),
+        ("rerank_policy", "cache_max_entries"),
+    ),
+    "rerank_cache_ttl_seconds": (
+        ("ORYA_RERANK_CACHE_TTL_SECONDS",),
+        ("rerank_policy", "cache_ttl_seconds"),
+    ),
     "sessions_dir": (("ORYA_SESSIONS_DIR",), ("sessions_dir",)),
     "backup_dir": (("ORYA_BACKUP_DIR",), ("backup", "dir")),
     "backup_enabled": (("ORYA_BACKUP_ENABLED",), ("backup", "enabled")),
@@ -1358,6 +1382,47 @@ class Settings(BaseSettings):
         default=False,
         validation_alias=AliasChoices("ORYA_ORIAHS_SEARCH_EXPLAIN"),
     )
+
+    # --- RerankPolicy (P-25) -------------------------------------------------
+    rerank_policy_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("ORYA_RERANK_POLICY_ENABLED"),
+        description=(
+            "P-25: policy-driven rerank skip + fallback chain; disabled keeps "
+            "the legacy always-on OriaHS rerank path untouched"
+        ),
+    )
+    rerank_short_query_max_words: int = Field(
+        default=3,
+        ge=1,
+        validation_alias=AliasChoices("ORYA_RERANK_SHORT_QUERY_MAX_WORDS"),
+        description="P-25: queries with fewer words skip rerank (short_query)",
+    )
+    rerank_top_k_pre: int = Field(
+        default=20,
+        ge=1,
+        validation_alias=AliasChoices("ORYA_RERANK_TOP_K_PRE"),
+        description="P-25: candidate depth before cross-encoder rerank",
+    )
+    rerank_top_k_post: int = Field(
+        default=8,
+        ge=1,
+        validation_alias=AliasChoices("ORYA_RERANK_TOP_K_POST"),
+        description="P-25: result depth after cross-encoder rerank",
+    )
+    rerank_cache_max_entries: int = Field(
+        default=1000,
+        ge=1,
+        validation_alias=AliasChoices("ORYA_RERANK_CACHE_MAX_ENTRIES"),
+        description="P-25: decision LRU capacity; thread-safe eviction",
+    )
+    rerank_cache_ttl_seconds: float = Field(
+        default=300.0,
+        ge=0.0,
+        validation_alias=AliasChoices("ORYA_RERANK_CACHE_TTL_SECONDS"),
+        description="P-25: decision LRU TTL in seconds (5 minutes by default)",
+    )
+
     # PROD: oriahs_index contract knobs (P-02) — same single-source-of-truth
     # pattern as P-01. Legacy ORIAHS_INDEX_* names remain working aliases.
     oriahs_index_enabled: bool = Field(

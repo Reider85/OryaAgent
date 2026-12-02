@@ -64,6 +64,9 @@ P-23 adds ``orya_tournament_total{verdict}`` / ``orya_tournament_cost_usd`` /
 ``orya_tournament_win_rate`` / ``orya_tournament_replan_total`` /
 ``orya_tournament_degraded_total`` from the parallel-executor tournament
 (``app.core.workflow.tournament_metrics``).
+P-25 adds ``orya_rerank_skip_total{reason}`` / ``orya_rerank_fallback_total{level}`` /
+``orya_rerank_cache_hit_rate`` from the policy-driven rerank skip + fallback
+chain (``app.core.retrieval.rerank_metrics``).
 """
 
 from __future__ import annotations
@@ -86,6 +89,7 @@ from app.core.memory.learn_eval import get_learn_eval_report
 from app.core.observability.langfuse import get_export_stats
 from app.core.observability.span_metrics import get_span_metrics
 from app.core.prefetch import get_prefetch_stats
+from app.core.retrieval.rerank_metrics import get_rerank_stats
 from app.core.security import get_injection_stats
 from app.core.shadow_traffic import get_shadow_stats
 from app.core.workflow.metrics import get_tri_model_stats
@@ -393,6 +397,30 @@ def _render_prefetch_metrics() -> list[str]:
     return lines
 
 
+def _render_rerank_metrics() -> list[str]:
+    """Render P-25 rerank skip/fallback counters and cache hit rate."""
+    stats = get_rerank_stats()
+    skip = "orya_rerank_skip_total"
+    fallback = "orya_rerank_fallback_total"
+    rate = "orya_rerank_cache_hit_rate"
+    lines = [
+        f"# HELP {skip} Silent rerank skips by reason (P-25).",
+        f"# TYPE {skip} counter",
+        f"# HELP {fallback} Retrieval fallback steps by level (P-25).",
+        f"# TYPE {fallback} counter",
+        f"# HELP {rate} Rerank decision cache hit ratio (P-25).",
+        f"# TYPE {rate} gauge",
+        f"{rate} {stats['cache_hit_rate']:.4f}",
+    ]
+    for reason, count in sorted(stats["skips"].items()):
+        labels = f'reason="{_escape_label(reason)}"'
+        lines.append(f"{skip}{{{labels}}} {count}")
+    for level, count in sorted(stats["fallbacks"].items()):
+        labels = f'level="{_escape_label(level)}"'
+        lines.append(f"{fallback}{{{labels}}} {count}")
+    return lines
+
+
 def _render_chaos_metrics() -> list[str]:
     """Render P-12 fault-injection counts (HELP/TYPE always present)."""
     metric = "orya_chaos_injection_total"
@@ -626,7 +654,7 @@ def _render_learn_metrics() -> list[str]:
 
 @router.get("/metrics")
 async def metrics() -> Response:
-    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13), spans (P-15), prefetch (P-16), tri-model (B-25), learn-reuse (P-19), batch (P-20), symbolic shortcut (P-21), predictive planner (P-22), tournament (P-23)."""
+    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13), spans (P-15), prefetch (P-16), tri-model (B-25), learn-reuse (P-19), batch (P-20), symbolic shortcut (P-21), predictive planner (P-22), tournament (P-23), rerank policy (P-25)."""
     lines = (
         _render_prometheus(get_cache_stats())
         + _render_chaos_metrics()
@@ -642,6 +670,7 @@ async def metrics() -> Response:
         + _render_shadow_metrics()
         + _render_span_metrics()
         + _render_prefetch_metrics()
+        + _render_rerank_metrics()
         + _render_tri_model_metrics()
         + _render_tournament_metrics()
         + _render_symbolic_metrics()

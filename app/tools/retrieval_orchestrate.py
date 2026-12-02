@@ -41,9 +41,11 @@ async def retrieval_orchestrate(
         orchestrator = get_retrieval_orchestrator()
 
         try:
+            query = str(session_state.get("last_message") or "").strip()
             results = await orchestrator.orchestrate(
                 session_state=session_state,
                 top_k=top_k,
+                query=query or None,
             )
 
             logger.info(f"Retrieval orchestration returned {len(results)} results")

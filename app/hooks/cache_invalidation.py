@@ -19,6 +19,20 @@ from app.core.cache import get_cache
 logger = logging.getLogger(__name__)
 
 
+def invalidate_rerank_cache() -> None:
+    """Drop cached rerank decisions after an L0 memory update (P-25).
+
+    Failures degrade to a warning: a stale policy cache must never fail a
+    memory write (``record_memory_op`` is explicitly never-raising).
+    """
+    try:
+        from app.core.retrieval.rerank_policy import get_rerank_policy
+
+        get_rerank_policy().invalidate()
+    except Exception as exc:  # noqa: BLE001 - invalidation must not fail writes
+        logger.warning("rerank cache invalidation failed (%s)", exc)
+
+
 async def invalidate_cache_for_path(path: str) -> None:
     """Drop all cached tool results registered for ``path`` (M-21).
 

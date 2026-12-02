@@ -45,6 +45,39 @@ class StrategyDecision:
 
 
 @dataclass
+class RerankDecision:
+    """Rerank policy outcome for one query (P-25)."""
+
+    apply_rerank: bool
+    from_cache: bool = False
+    top_k_pre: int = 20
+    top_k_post: int = 8
+    reason: str = "default"
+
+    def to_dict(self) -> dict[str, Any]:
+        """Convert to dictionary for serialization."""
+        return {
+            "apply_rerank": self.apply_rerank,
+            "from_cache": self.from_cache,
+            "top_k_pre": self.top_k_pre,
+            "top_k_post": self.top_k_post,
+            "reason": self.reason,
+        }
+
+
+class RerankUnavailableError(Exception):
+    """Cross-encoder rerank failed; fall back to plain hybrid search (P-25)."""
+
+
+class VectorStoreUnavailableError(Exception):
+    """Vector layer failed; fall back to lexical search (P-25)."""
+
+
+class LexicalSearchUnavailableError(Exception):
+    """Lexical layer failed; degrade to an empty result (P-25)."""
+
+
+@dataclass
 class RetrievedChunk:
     """Enhanced retrieved chunk with DFC integration."""
 

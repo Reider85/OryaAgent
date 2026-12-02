@@ -114,8 +114,54 @@ def test_defaults():
     # Future-phase placeholders
     assert s.auth_algorithm == "HS256"
     assert s.oriahs_timeout_s == 30.0
+    assert s.rerank_policy_enabled is True  # P-25
+    assert s.rerank_short_query_max_words == 3
+    assert s.rerank_top_k_pre == 20
+    assert s.rerank_top_k_post == 8
+    assert s.rerank_cache_max_entries == 1000
+    assert s.rerank_cache_ttl_seconds == 300.0
     assert s.chainlit_port == 8001
     assert s.nextjs_port == 3000
+
+
+def test_rerank_p25_env_overrides(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("ORYA_RERANK_POLICY_ENABLED", "false")
+    monkeypatch.setenv("ORYA_RERANK_SHORT_QUERY_MAX_WORDS", "5")
+    monkeypatch.setenv("ORYA_RERANK_TOP_K_PRE", "30")
+    monkeypatch.setenv("ORYA_RERANK_TOP_K_POST", "12")
+    monkeypatch.setenv("ORYA_RERANK_CACHE_MAX_ENTRIES", "50")
+    monkeypatch.setenv("ORYA_RERANK_CACHE_TTL_SECONDS", "60")
+    clear_settings_cache()
+    s = get_settings()
+    assert s.rerank_policy_enabled is False
+    assert s.rerank_short_query_max_words == 5
+    assert s.rerank_top_k_pre == 30
+    assert s.rerank_top_k_post == 12
+    assert s.rerank_cache_max_entries == 50
+    assert s.rerank_cache_ttl_seconds == 60.0
+
+
+def test_rerank_p25_yaml_fallback(tmp_path: Path):
+    _write_config(
+        {
+            "rerank_policy": {
+                "enabled": False,
+                "short_query_max_words": 4,
+                "top_k_pre": 25,
+                "top_k_post": 10,
+                "cache_max_entries": 64,
+                "cache_ttl_seconds": 120,
+            }
+        },
+        tmp_path,
+    )
+    s = get_settings()
+    assert s.rerank_policy_enabled is False
+    assert s.rerank_short_query_max_words == 4
+    assert s.rerank_top_k_pre == 25
+    assert s.rerank_top_k_post == 10
+    assert s.rerank_cache_max_entries == 64
+    assert s.rerank_cache_ttl_seconds == 120.0
 
 
 def test_tournament_p23_defaults_and_aliases(monkeypatch: pytest.MonkeyPatch):
