@@ -35,14 +35,21 @@ from app.core.config import get_settings, user_config_path
 from app.core.workspace import current_workspace
 
 
-def allowed_roots() -> list[Path]:
-    """Resolved directories the tools may touch."""
+def allowed_roots(extra_roots: list[str | Path] | None = None) -> list[Path]:
+    """Resolved directories the tools may touch.
+
+    ``extra_roots`` (P-28) adds the configured roots of an external MCP
+    server: its tools get a ``validate_path()``-equivalent check without
+    granting access to the whole filesystem.
+    """
     roots = [
         current_workspace(),
         Path.cwd(),
         user_config_path().parent,
         get_settings().memory_dir,
     ]
+    if extra_roots:
+        roots.extend(Path(root) for root in extra_roots)
     resolved: list[Path] = []
     for root in roots:
         try:
@@ -57,13 +64,15 @@ def _normalize(path: Path) -> Path:
     return Path(os.path.normcase(str(path.expanduser().resolve())))
 
 
-def validate_path(path: str | Path) -> Path:
+def validate_path(
+    path: str | Path, *, extra_roots: list[str | Path] | None = None
+) -> Path:
     """Resolve ``path`` and ensure it lies inside an allowed root.
 
     Relative paths are resolved against the session workspace (the
     process cwd when none is open). Returns the fully resolved path.
     Raises ``ToolException`` when the path escapes the allowed roots or
-    cannot be resolved.
+    cannot be resolved. ``extra_roots`` is the P-28 MCP-server equivalent.
     """
     candidate = Path(path).expanduser()
     if not candidate.is_absolute():
@@ -73,12 +82,13 @@ def validate_path(path: str | Path) -> Path:
     except OSError as exc:
         raise ToolException(f"Cannot resolve path {path}: {exc}") from exc
 
+    roots = allowed_roots(extra_roots)
     normalized = _normalize(resolved)
-    for root in allowed_roots():
+    for root in roots:
         if normalized == root or root in normalized.parents:
             return resolved
 
     raise ToolException(
         f"Path outside allowed roots: {path} "
-        f"(allowed: {', '.join(str(r) for r in allowed_roots())})"
+        f"(allowed: {', '.join(str(r) for r in roots)})"
     )

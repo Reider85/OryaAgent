@@ -1400,6 +1400,14 @@ scrape time and computed lazily when absent.
 | `MCP_AUTH_TOKEN` | Bearer token for the facade (optional) |
 | `MCP_TIMEOUT` / `MCP_MAX_RETRIES` | Facade timeout and retry budget |
 
+### External MCP servers (P-28)
+
+| Var | Effect |
+| --- | --- |
+| `ORYA_MCP_CLIENT_V2` / `MCP_CLIENT_V2` | External MCP client kill-switch (default `true`; the legacy facade is unaffected) |
+| `ORYA_MCP_SERVERS` | JSON registry override (`{"mcpServers": {...}}`), takes precedence over the file |
+| `ORYA_MCP_CONFIG_PATH` | Registry file path (default `~/.orya/mcp.json`) |
+
 ### oriahs_search contract (P-01)
 
 | Var | Effect |

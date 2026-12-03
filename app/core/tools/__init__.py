@@ -63,7 +63,14 @@ def get_tools(session_id: str | None = None) -> list:
     ``CapabilityRegistry``) and intentionally unused here: the agent loop
     calls ``get_tools(thread_id)`` (``app/core/agent.py``), so the parameter
     must exist even while the list stays global.
+
+    P-28 appends the externally discovered ``mcp__<server>__<tool>`` tools
+    at the END of the list; the canonical prefix never moves. The list is
+    warmed once at startup by the lifespan and stays stable within a turn
+    (the P-09 epoch fingerprint depends on it).
     """
+    from app.mcp.bridge import get_mcp_tools
+
     return [
         read,
         write,
@@ -79,4 +86,5 @@ def get_tools(session_id: str | None = None) -> list:
         oriahs_delete,
         reindex_codebase,
         memory_search,
+        *get_mcp_tools(),
     ]

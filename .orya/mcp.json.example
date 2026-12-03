@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "filesystem": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "${ORYA_WORKSPACE}"],
+      "allowed_roots": ["${ORYA_WORKSPACE}"]
+    },
+    "remote": {
+      "url": "https://mcp.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${ORYA_MCP_REMOTE_TOKEN}"
+      }
+    }
+  }
+}

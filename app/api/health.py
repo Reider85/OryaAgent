@@ -14,6 +14,7 @@ from app.core.observability.sdk import get_observability
 from app.core.observability.spans import get_span_buffer
 from app.core.oriahs_client import ORIAHS_FALLBACK_MESSAGE, get_oriahs_client
 from app.mcp.client import get_mcp_client
+from app.mcp.mcp_client_v2 import get_mcp_stats
 
 router = APIRouter(tags=["health"])
 
@@ -53,6 +54,21 @@ async def health_ready() -> Any:
     checks["oriahs_mcp"] = {"ok": facade_ok}
     ready = ready and facade_ok
 
+    # P-28: external MCP servers degrade independently — never fail the
+    # whole readiness probe (the UI must not surface a broken extension).
+    for name, stat in sorted(get_mcp_stats().items()):
+        checks[f"mcp.{name}"] = {
+            "ok": bool(stat["up"]) and not stat["degraded"],
+            "status": "degraded"
+            if stat["degraded"]
+            else "up"
+            if stat["up"]
+            else "down",
+            "tools": stat["tools"],
+            "latency_ms": stat["latency_ms"],
+            "error": stat["last_error"],
+        }
+
     body = {
         "status": "ready" if ready else "degraded",
         "checks": checks,
@@ -70,6 +86,7 @@ async def health_observability() -> dict[str, Any]:
     span_buffer = get_span_buffer()
     langfuse = get_export_stats()
     observability = get_observability()
+    mcp = get_mcp_stats()
 
     return {
         "sdk_enabled": settings.llm_trace_enabled,
@@ -85,6 +102,11 @@ async def health_observability() -> dict[str, Any]:
         "agent_obs_enabled": observability.enabled,
         "agent_obs_sdk_available": observability.sdk_available,
         "agent_obs_guardrail_enabled": settings.agent_obs_guardrail_enabled,
+        # P-28: external MCP server/tool health (degrade is not an error)
+        "mcp_servers_total": len(mcp),
+        "mcp_servers_up": sum(1 for s in mcp.values() if s["up"]),
+        "mcp_servers_degraded": sum(1 for s in mcp.values() if s["degraded"]),
+        "mcp_tools_total": sum(s["tools"] for s in mcp.values()),
     }
 
 

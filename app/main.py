@@ -85,9 +85,12 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     shutdown closes every pooled client. P-00 applies the effective MCP
     client config once at startup, runs a best-effort OriaHS readiness probe
     (a degraded backend only logs a warning) and closes both the facade and
-    backend clients on shutdown. P-22 starts the predictive planner tick loop
-    only when ``PREDICTIVE_PLANNER_ENABLED`` is on; every tick error is logged
-    and counted, and shutdown always cancels the task.
+    backend clients on shutdown. P-28 additionally opens the configured
+    external MCP sessions (``~/.orya/mcp.json`` / ``ORYA_MCP_SERVERS``),
+    warms the ``mcp__*`` tool bridge once and degrades an unreachable server
+    to a warning — the UI never sees that error. P-22 starts the predictive
+    planner tick loop only when ``PREDICTIVE_PLANNER_ENABLED`` is on; every
+    tick error is logged and counted, and shutdown always cancels the task.
     """
     from app.core.auth.rate_limit import close_rate_limiter, init_rate_limiter
     from app.core.cache import close_cache, init_cache
@@ -125,7 +128,13 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
         stop_predictive_planner,
     )
     from app.db.session_log import projection_worker
+    from app.mcp.bridge import build_mcp_tools, reset_mcp_tools, set_mcp_tools
     from app.mcp.client import close_mcp_client, set_mcp_config
+    from app.mcp.mcp_client_v2 import (
+        get_mcp_client_factory,
+        reset_mcp_client_factory,
+    )
+    from app.mcp.registry import reset_mcp_registry
 
     install_file_logger("api.log", level=_configured_level())
     route_uvicorn_logs_to_root()
@@ -136,6 +145,12 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     await init_cost_store()
     await close_mcp_client()
     set_mcp_config(get_mcp_config())
+    if get_settings().mcp_client_v2_enabled:
+        reset_mcp_registry()
+        reset_mcp_client_factory()
+        mcp_factory = get_mcp_client_factory()
+        await mcp_factory.open_all()
+        set_mcp_tools(await build_mcp_tools(mcp_factory))
     if get_settings().oriahs_enabled:
         oriahs_health = await get_oriahs_client().health()
         if not oriahs_health.ok:
@@ -193,6 +208,10 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await close_hybrid_runner_router()
         await close_local_runner_health()
         await close_oriahs_client()
+        await get_mcp_client_factory().close_all()
+        reset_mcp_tools()
+        reset_mcp_client_factory()
+        reset_mcp_registry()
         await close_mcp_client()
         from app.batch.jobs import get_batch_jobs
 

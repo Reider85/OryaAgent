@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import clear_settings_cache
 from app.core.observability.spans import clear_span_buffer
+from app.mcp.mcp_client_v2 import get_mcp_client_factory, reset_mcp_client_factory
 
 _MANAGED_ENV_VARS = frozenset(
     {
@@ -130,6 +131,40 @@ def test_health_observability_defaults(client: TestClient):
     assert data["agent_obs_enabled"] is True
     assert isinstance(data["agent_obs_sdk_available"], bool)
     assert data["agent_obs_guardrail_enabled"] is True
+    # P-28: external MCP servers (degrade is reported, not an error)
+    assert data["mcp_servers_total"] == 0
+    assert data["mcp_servers_up"] == 0
+    assert data["mcp_servers_degraded"] == 0
+    assert data["mcp_tools_total"] == 0
+
+
+def test_health_ready_reports_degraded_mcp_server(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    """P-28: a degraded MCP server never fails the whole readiness probe."""
+    facade = MagicMock()
+    facade.health_check = AsyncMock(return_value=True)
+    monkeypatch.setattr("app.api.health.get_mcp_client", lambda: facade)
+    backend = MagicMock()
+    backend.health = AsyncMock(
+        return_value=MagicMock(
+            ok=True, status="ready", latency_ms=1.0, error=None, checks={}
+        )
+    )
+    monkeypatch.setattr("app.api.health.get_oriahs_client", lambda: backend)
+
+    stat = get_mcp_client_factory().stats_for("broken")
+    stat.degraded = True
+    stat.last_error = "connection refused"
+    try:
+        response = client.get("/health/ready")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["checks"]["mcp.broken"]["status"] == "degraded"
+        assert body["checks"]["mcp.broken"]["ok"] is False
+        assert body["checks"]["mcp.broken"]["error"] == "connection refused"
+    finally:
+        reset_mcp_client_factory()
 
 
 def test_health_observability_sdk_disabled(

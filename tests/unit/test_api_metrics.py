@@ -22,6 +22,10 @@ from app.core.retrieval.rerank_metrics import (
     reset_rerank_stats,
 )
 from app.core.workflow.best_of_n_metrics import reset_best_of_n_stats
+from app.mcp.mcp_client_v2 import (
+    get_mcp_client_factory,
+    reset_mcp_client_factory,
+)
 
 _MANAGED_ENV_VARS = frozenset(
     {
@@ -50,6 +54,7 @@ def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     reset_rerank_stats()
     reset_best_of_n_stats()
     reset_learn_eval_cache()
+    reset_mcp_client_factory()
     yield
     set_cache(None)
     reset_cost_totals()
@@ -58,6 +63,7 @@ def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     reset_rerank_stats()
     reset_best_of_n_stats()
     reset_learn_eval_cache()
+    reset_mcp_client_factory()
     clear_settings_cache()
 
 
@@ -132,6 +138,23 @@ def test_metrics_is_prometheus_text(client: TestClient):
     assert "orya_best_of_n_tie_break_total 0" in body
     assert "# TYPE orya_best_of_n_cost_usd counter" in body
     assert "# TYPE orya_best_of_n_win_rate gauge" in body
+    # P-28: external MCP per-server counters/gauges (HELP/TYPE always present)
+    assert "# TYPE orya_mcp_call_total counter" in body
+    assert "# TYPE orya_mcp_tool_count gauge" in body
+    assert "# TYPE orya_mcp_server_up gauge" in body
+
+
+def test_metrics_reports_mcp_server_series(client: TestClient):
+    """P-28: per-server MCP stats reach the Prometheus exposition."""
+    stat = get_mcp_client_factory().stats_for("stub")
+    stat.up = True
+    stat.tools = 2
+    stat.calls["success"] = 3
+
+    body = client.get("/metrics").text
+    assert 'orya_mcp_server_up{server="stub"} 1' in body
+    assert 'orya_mcp_tool_count{server="stub"} 2' in body
+    assert 'orya_mcp_call_total{server="stub",status="success"} 3' in body
 
 
 def test_metrics_reports_best_of_n_counters(client: TestClient):

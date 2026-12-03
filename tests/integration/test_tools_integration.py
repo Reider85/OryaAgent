@@ -62,6 +62,9 @@ EXPECTED_NAMES = [
     "memory_search",
 ]
 
+EXPECTED_MCP_NAMES = ["mcp__stub__read_file"]
+EXPECTED_MCP_REQUIRED_ARGS = {"mcp__stub__read_file": {"path"}}
+
 EXPECTED_REQUIRED_ARGS = {
     "read": {"path"},
     "write": {"path", "content"},
@@ -138,6 +141,39 @@ def test_every_registered_tool_declares_required_args():
         required = set(fn["parameters"].get("required") or [])
         assert required == EXPECTED_REQUIRED_ARGS[tool.name], tool.name
         assert fn["parameters"]["properties"]
+
+
+def test_mcp_tools_are_appended_to_the_registry():
+    """P-28: external tools come last and keep their MCP inputSchema."""
+    from langchain_core.tools import StructuredTool
+
+    from app.mcp.bridge import reset_mcp_tools, set_mcp_tools
+
+    async def read_file(**_: object) -> str:
+        return "ok"
+
+    external = StructuredTool.from_function(
+        coroutine=read_file,
+        name=EXPECTED_MCP_NAMES[0],
+        description="[MCP:stub] Read a file",
+        args_schema={
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+        },
+        infer_schema=False,
+    )
+    set_mcp_tools([external])
+    try:
+        tools = get_tools("session-1")
+        assert [tool.name for tool in tools] == EXPECTED_NAMES + EXPECTED_MCP_NAMES
+        expected = {**EXPECTED_REQUIRED_ARGS, **EXPECTED_MCP_REQUIRED_ARGS}
+        for tool in tools:
+            fn = convert_to_openai_function(tool)
+            required = set(fn["parameters"].get("required") or [])
+            assert required == expected[tool.name], tool.name
+    finally:
+        reset_mcp_tools()
 
 
 # --- full agent -> tools -> agent cycle (BACKLOG4 M-12 AC) -------------------

@@ -1609,6 +1609,22 @@ class Settings(BaseSettings):
         default=3,
         validation_alias=AliasChoices("MCP_MAX_RETRIES", "ORYA_MCP_MAX_RETRIES"),
     )
+    # P-28: external MCP servers (V2 client); the legacy facade is untouched.
+    mcp_client_v2_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("ORYA_MCP_CLIENT_V2", "MCP_CLIENT_V2"),
+        description="Kill-switch: false disables external MCP servers (P-28).",
+    )
+    mcp_servers_json: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("ORYA_MCP_SERVERS"),
+        description="JSON registry override for external MCP servers (P-28).",
+    )
+    mcp_config_path: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("ORYA_MCP_CONFIG_PATH"),
+        description="MCP registry path (default ~/.orya/mcp.json, P-28).",
+    )
     # BETA: UI ports (M-15: chainlit on 8001 — 8000 is the API server)
     chainlit_port: int = Field(
         default=8001,
