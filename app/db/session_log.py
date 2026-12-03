@@ -51,6 +51,7 @@ import asyncio
 import json
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -649,6 +650,7 @@ async def projection_worker(
     *,
     stop: asyncio.Event | None = None,
     interval_s: float = PROJECTION_INTERVAL_S,
+    pass_fn: Callable[[], Awaitable[int]] | None = None,
 ) -> None:
     """Background worker: project every known thread, then poll.
 
@@ -656,11 +658,16 @@ async def projection_worker(
     logged and retried on the next pass. When ``stop`` is set the worker
     returns after the current pass (used by tests; shutdown in ``main.py``
     cancels the task instead).
+
+    ``pass_fn`` is an injection seam for tests: pass a stand-in to run a
+    deterministic pass without monkeypatching the module-level
+    :func:`projection_pass` (which a concurrently running lifespan worker
+    would also observe).
     """
     get_settings().sessions_dir.mkdir(parents=True, exist_ok=True)
     while True:
         try:
-            await projection_pass()
+            await (pass_fn or projection_pass)()
         except Exception as exc:  # noqa: BLE001 - worker must never crash the app
             logger.warning("session-log projection pass failed: %s", exc)
         if stop is not None:

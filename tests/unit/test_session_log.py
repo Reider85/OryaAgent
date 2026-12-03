@@ -426,23 +426,22 @@ async def test_session_jsonl_path_uses_configured_dir():
 # --- projection worker ------------------------------------------------------
 
 
-async def test_projection_worker_runs_pass_then_stops(monkeypatch):
+async def test_projection_worker_runs_pass_then_stops():
     passes: list[int] = []
 
     async def fake_pass() -> int:
         passes.append(1)
         return 0
 
-    monkeypatch.setattr(session_log, "projection_pass", fake_pass)
     stop = asyncio.Event()
     stop.set()
-    await projection_worker(stop=stop, interval_s=0.01)
+    await projection_worker(stop=stop, interval_s=0.01, pass_fn=fake_pass)
     assert passes == [1]
     # Worker creates the sessions directory on start.
     assert Path(os.environ["ORYA_SESSIONS_DIR"]).is_dir()
 
 
-async def test_projection_worker_survives_pass_failure(monkeypatch):
+async def test_projection_worker_survives_pass_failure():
     calls: list[int] = []
 
     async def flaky_pass() -> int:
@@ -451,7 +450,6 @@ async def test_projection_worker_survives_pass_failure(monkeypatch):
             raise RuntimeError("db down")
         return 0
 
-    monkeypatch.setattr(session_log, "projection_pass", flaky_pass)
     stop = asyncio.Event()
 
     async def set_stop_soon() -> None:
@@ -459,7 +457,7 @@ async def test_projection_worker_survives_pass_failure(monkeypatch):
         stop.set()
 
     setter = asyncio.create_task(set_stop_soon())
-    await projection_worker(stop=stop, interval_s=0.01)
+    await projection_worker(stop=stop, interval_s=0.01, pass_fn=flaky_pass)
     await setter
     assert len(calls) >= 2  # first pass failed, later pass(s) still ran
 
