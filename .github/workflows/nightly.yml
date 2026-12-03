@@ -17,16 +17,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Setup uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
-
       - name: Resolve tag
         id: ver
         run: |
-          VERSION=$(make version)
+          VERSION=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
           DATE=$(date -u +%Y%m%d)
           DATE_ISO=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           SHORT_SHA=$(git rev-parse --short HEAD)
@@ -35,10 +29,10 @@ jobs:
           echo "date=$DATE_ISO" >> $GITHUB_OUTPUT
 
       - name: Create/update nightly release
-        uses: pyTooling/Actions/releaser@5c6a1aec0bb5a0243ad0c6f98a8e1258c019e679
-        # pyTooling/Actions releaser v9.3.3 — pinned by SHA (B-05)
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65
+        # softprops/action-gh-release v2.6.2 — pinned by SHA (B-05)
         with:
-          tag: ${{ steps.ver.outputs.tag }}
+          tag_name: ${{ steps.ver.outputs.tag }}
           name: "Nightly ${{ steps.ver.outputs.tag }}"
           prerelease: true
           make_latest: "false"
