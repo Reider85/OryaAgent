@@ -54,6 +54,7 @@ from typing import Any, Literal
 
 import yaml
 
+from app.core.agents_md.confinement import is_protected_file
 from app.core.config import Settings, get_settings
 from app.core.observability.spans import emit_span
 from app.tools.sandbox import is_sensitive_path, sandbox_capability
@@ -304,6 +305,7 @@ class Decision:
 
     action: Literal["allow", "deny", "ask"]
     reason: str = ""
+    no_persist: bool = False
 
 
 def _rule_text(tool_name: str, args: Mapping[str, Any]) -> str:
@@ -390,6 +392,15 @@ class PermissionPolicy:
                 # A-03: Emit permission audit span for deny (with security incident)
                 self._emit_permission_span(name, decision, text)
                 return decision
+
+        if name in {"write", "edit"} and is_protected_file(str(args.get("path", ""))):
+            decision = Decision(
+                "ask",
+                "protected AGENTS.md file requires explicit approval",
+                no_persist=True,
+            )
+            self._emit_permission_span(name, decision, text)
+            return decision
 
         # auto (P-08): credentials always require approval (ADR-004), even
         # when an allow-list rule or a session approval would bypass the mode.

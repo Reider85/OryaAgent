@@ -534,10 +534,17 @@ def build_human_node(
                 # A-03: Emit user deny span
                 _emit_user_decision_span(name, "user_deny")
                 continue
+            if decision.no_persist:
+                from app.core.agents_md.context import approve_protected_file
+
+                approve_protected_file(str(call.get("args", {}).get("path", "")))
             if _is_always(answer):
-                policy.record_session_allow(name)
+                if not decision.no_persist:
+                    policy.record_session_allow(name)
                 # A-03: Emit user always span (session allowlist)
-                _emit_user_decision_span(name, "user_always", session_allow=True)
+                _emit_user_decision_span(
+                    name, "user_always", session_allow=not decision.no_persist
+                )
 
         if not refusals:
             return Command(goto="tools")

@@ -388,3 +388,35 @@ def test_build_policy_keeps_auto_when_sandbox_available():
         mock_settings.return_value.sandbox_enabled = True
         policy = build_policy("auto")
     assert policy.mode == "auto"
+
+
+@pytest.mark.parametrize("mode", ["strict", "permissive", "auto"])
+@pytest.mark.parametrize("name", ["write", "edit"])
+def test_protected_file_requires_ask_in_every_mode(mode: str, name: str):
+    decision = _policy(mode).check({"name": name, "args": {"path": "pkg/AGENTS.md"}})
+    assert decision.action == "ask"
+    assert decision.no_persist is True
+
+
+def test_protected_ask_beats_session_allowlist_and_allow_rules():
+    policy = _policy("strict")
+    policy.record_session_allow("write")
+    config = PermissionConfig(allow_rules=[Rule("write", ".*", "allow")], deny_rules=[])
+    policy.config = config
+    decision = policy.check(
+        {"name": "write", "args": {"path": "CLAUDE.md"}},
+        {"allowed_tools": ["write"]},
+    )
+    assert decision.action == "ask"
+
+
+def test_deny_rule_still_wins_over_protected_file():
+    config = PermissionConfig(
+        allow_rules=[],
+        deny_rules=[Rule("write", "AGENTS\\.md", "deny", "blocked")],
+    )
+    decision = PermissionPolicy("strict", config=config).check(
+        {"name": "write", "args": {"path": "AGENTS.md"}}
+    )
+    assert decision.action == "deny"
+    assert "blocked" in decision.reason

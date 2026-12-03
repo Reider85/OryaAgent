@@ -16,6 +16,7 @@ from langchain_core.language_models.fake_chat_models import FakeMessagesListChat
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import ToolException
 
+from app.core.agents_md.context import approve_protected_file, clear_protected_approvals
 from app.core.cache import MemoryCache, get_cache, set_cache
 from app.core.config import clear_settings_cache
 from app.core.graph import build_graph
@@ -51,8 +52,10 @@ def _isolated_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.chdir(tmp_path)
     clear_settings_cache()
     set_cache(MemoryCache())
+    clear_protected_approvals()
     yield
     set_cache(None)
+    clear_protected_approvals()
     clear_settings_cache()
 
 
@@ -1522,3 +1525,36 @@ async def test_glob_real_rg_lists_matching_files(tmp_path: Path):
     payload = _parse_search_json(result)
     assert payload["count"] == 1
     assert payload["files"][0].endswith("a.py")
+
+
+async def test_write_refuses_protected_file_without_approval(tmp_path: Path):
+    path = tmp_path / "AGENTS.md"
+    path.write_text("original", encoding="utf-8")
+
+    result = await write.ainvoke({"path": str(path), "content": "changed"})
+
+    assert "Refused" in result
+    assert path.read_text(encoding="utf-8") == "original"
+
+
+async def test_edit_refuses_protected_file_without_approval(tmp_path: Path):
+    path = tmp_path / "CLAUDE.md"
+    path.write_text("original", encoding="utf-8")
+
+    result = await edit.ainvoke(
+        {"path": str(path), "old_string": "original", "new_string": "changed"}
+    )
+
+    assert "Refused" in result
+    assert path.read_text(encoding="utf-8") == "original"
+
+
+async def test_protected_file_write_after_explicit_approval(tmp_path: Path):
+    path = tmp_path / "AGENTS.md"
+    path.write_text("original", encoding="utf-8")
+    approve_protected_file(path)
+
+    result = await write.ainvoke({"path": str(path), "content": "changed"})
+
+    assert "Wrote" in result
+    assert path.read_text(encoding="utf-8") == "changed"

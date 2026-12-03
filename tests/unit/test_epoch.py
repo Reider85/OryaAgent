@@ -203,3 +203,14 @@ def test_build_system_prompt_uses_the_bound_epoch(monkeypatch: pytest.MonkeyPatc
         content = build_system_prompt({"messages": []}, [])[0].content
     assert content.startswith("CACHED STABLE PREFIX\n\n")
     assert "Git status:\n?? dirty" in content
+
+
+async def test_epoch_components_include_agents_md_signatures(monkeypatch):
+    async def fake_signatures() -> list[list[Any]]:
+        return [["AGENTS.md", 123, 10]]
+
+    monkeypatch.setattr("app.core.agents_md.api.agents_md_signatures", fake_signatures)
+
+    components = await epoch_components(tools=[])
+
+    assert components["agents_md"] == [["AGENTS.md", 123, 10]]

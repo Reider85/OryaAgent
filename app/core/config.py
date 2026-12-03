@@ -29,12 +29,12 @@ import os
 import re
 import threading
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 import yaml
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 ENV_VAR_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
@@ -111,6 +111,42 @@ _YAML_FALLBACKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "rerank_cache_ttl_seconds": (
         ("ORYA_RERANK_CACHE_TTL_SECONDS",),
         ("rerank_policy", "cache_ttl_seconds"),
+    ),
+    "agents_md_enabled": (
+        ("ORYA_AGENTS_MD_ENABLED",),
+        ("agents_md", "enabled"),
+    ),
+    "agents_md_global_dir": (
+        ("ORYA_AGENTS_MD_GLOBAL_DIR",),
+        ("agents_md", "global_dir"),
+    ),
+    "agents_md_filenames": (
+        ("ORYA_AGENTS_MD_FILENAMES",),
+        ("agents_md", "filenames"),
+    ),
+    "agents_md_instruction_globs": (
+        ("ORYA_AGENTS_MD_INSTRUCTION_GLOBS",),
+        ("agents_md", "instruction_globs"),
+    ),
+    "agents_md_max_file_bytes": (
+        ("ORYA_AGENTS_MD_MAX_FILE_BYTES",),
+        ("agents_md", "max_file_bytes"),
+    ),
+    "agents_md_max_total_bytes": (
+        ("ORYA_AGENTS_MD_MAX_TOTAL_BYTES",),
+        ("agents_md", "max_total_bytes"),
+    ),
+    "agents_md_reference_max_depth": (
+        ("ORYA_AGENTS_MD_REFERENCE_MAX_DEPTH",),
+        ("agents_md", "reference_max_depth"),
+    ),
+    "agents_md_shell_timeout_s": (
+        ("ORYA_AGENTS_MD_SHELL_TIMEOUT_S",),
+        ("agents_md", "shell_timeout_s"),
+    ),
+    "agents_md_shell_output_max_bytes": (
+        ("ORYA_AGENTS_MD_SHELL_OUTPUT_MAX_BYTES",),
+        ("agents_md", "shell_output_max_bytes"),
     ),
     "sessions_dir": (("ORYA_SESSIONS_DIR",), ("sessions_dir",)),
     "backup_dir": (("ORYA_BACKUP_DIR",), ("backup", "dir")),
@@ -1630,6 +1666,58 @@ class Settings(BaseSettings):
         description="List of workflows to monitor with their budgets",
     )
 
+    # --- AGENTS.md loader (P-27) --------------------------------------------
+    agents_md_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("ORYA_AGENTS_MD_ENABLED"),
+        description="P-27: load AGENTS.md instructions into the system prompt",
+    )
+    agents_md_global_dir: Path = Field(
+        default=Path.home() / ".orya" / "agents",
+        validation_alias=AliasChoices("ORYA_AGENTS_MD_GLOBAL_DIR"),
+        description="P-27: global instruction directory (trusted source)",
+    )
+    agents_md_filenames: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["AGENTS.md", "AGENT.md", "CLAUDE.md"],
+        validation_alias=AliasChoices("ORYA_AGENTS_MD_FILENAMES"),
+        description="P-27: protected instruction filenames in discovery order",
+    )
+    agents_md_instruction_globs: Annotated[list[str], NoDecode] = Field(
+        default_factory=list,
+        validation_alias=AliasChoices("ORYA_AGENTS_MD_INSTRUCTION_GLOBS"),
+        description="P-27: extra instruction globs (~, absolute or workspace-relative)",
+    )
+    agents_md_max_file_bytes: int = Field(
+        default=262_144,
+        ge=1,
+        validation_alias=AliasChoices("ORYA_AGENTS_MD_MAX_FILE_BYTES"),
+        description="P-27: per-file read budget (256 KB)",
+    )
+    agents_md_max_total_bytes: int = Field(
+        default=1_048_576,
+        ge=1,
+        validation_alias=AliasChoices("ORYA_AGENTS_MD_MAX_TOTAL_BYTES"),
+        description="P-27: total injected instruction budget (1 MB)",
+    )
+    agents_md_reference_max_depth: int = Field(
+        default=5,
+        ge=1,
+        validation_alias=AliasChoices("ORYA_AGENTS_MD_REFERENCE_MAX_DEPTH"),
+        description="P-27: maximum @file nesting depth",
+    )
+    agents_md_shell_timeout_s: float = Field(
+        default=5.0,
+        gt=0,
+        validation_alias=AliasChoices("ORYA_AGENTS_MD_SHELL_TIMEOUT_S"),
+        description="P-27: timeout of trusted !`shell` substitutions",
+    )
+    agents_md_shell_output_max_bytes: int = Field(
+        default=4_096,
+        ge=1,
+        validation_alias=AliasChoices("ORYA_AGENTS_MD_SHELL_OUTPUT_MAX_BYTES"),
+        description="P-27: output cap of trusted !`shell` substitutions",
+    )
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
@@ -1644,6 +1732,7 @@ class Settings(BaseSettings):
         "backup_dir",
         "backup_memory_l1_db",
         "ui_settings_path",
+        "agents_md_global_dir",
         mode="before",
     )
     @classmethod
@@ -1651,6 +1740,16 @@ class Settings(BaseSettings):
         """Expand ``~`` in path fields (env values arrive as plain strings)."""
         if isinstance(value, str):
             return Path(value).expanduser()
+        return value
+
+    @field_validator(
+        "agents_md_filenames", "agents_md_instruction_globs", mode="before"
+    )
+    @classmethod
+    def _parse_agents_md_lists(cls, value: Any) -> Any:
+        """Accept CSV/JSON strings for P-27 list settings."""
+        if isinstance(value, str):
+            return parse_env_list(value)
         return value
 
     @field_validator("log_level", mode="before")

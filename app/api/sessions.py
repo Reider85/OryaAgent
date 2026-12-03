@@ -83,6 +83,8 @@ from app.core.agent import (
     stream_resume,
     stream_turn,
 )
+from app.core.agents_md.api import parse_agents_md, parse_options_for_workspace
+from app.core.agents_md.context import agents_md_scope
 from app.core.branch_manager import get_branch_manager
 from app.core.config import get_settings
 from app.core.cost_tracker import set_cost_identity, with_cost_identity
@@ -103,7 +105,11 @@ from app.core.llm_migration import (
     record_outcome,
     resolve_migration,
 )
-from app.core.observability.spans import current_turn_trace_id, get_span_buffer
+from app.core.observability.spans import (
+    current_turn_trace_id,
+    emit_span,
+    get_span_buffer,
+)
 from app.core.permissions import PermissionPolicy, build_policy
 from app.core.prompt import build_system_prompt
 from app.core.shadow_traffic import record_primary_event, schedule_shadow
@@ -569,6 +575,42 @@ def _versioned_prompt_fn(version: str):
     return build
 
 
+def _agents_md_prompt_fn(base, parsed):
+    """Bind P-27 instructions around the synchronous prompt seam."""
+
+    def build(state: Any, tools: Any) -> list[Any]:
+        with agents_md_scope(parsed):
+            return base(state, tools)
+
+    return build
+
+
+async def _load_agents_md(workspace: Path | None):
+    """Load per-turn AGENTS.md instructions; never fail a turn on errors."""
+    if not get_settings().agents_md_enabled:
+        return None
+
+    def on_error(message: str) -> None:
+        if "no instructions to include" in message:
+            logger.debug("AGENTS.md: %s", message)
+            return
+        logger.warning("AGENTS.md: %s", message)
+        emit_span(
+            span_type="agents_md.error",
+            name="agents_md:error",
+            attributes={"agents_md.error": message[:512]},
+            status="error",
+        )
+
+    try:
+        return await parse_agents_md(
+            parse_options_for_workspace(workspace), on_error=on_error
+        )
+    except Exception as exc:
+        on_error(f"loader failed: {exc}")
+        return None
+
+
 async def _prepare_turn_epoch(
     session_id: str,
     prompt_version: str | None,
@@ -847,18 +889,23 @@ async def post_message(
     effective_provider = (
         migration.provider or overrides.get("provider") or body.provider
     )
-    turn_epoch = await _prepare_turn_epoch(
-        session_id, prompt_version, effective_provider, selection.model, workspace
-    )
+    turn_agents_md = await _load_agents_md(workspace)
+    with agents_md_scope(turn_agents_md):
+        turn_epoch = await _prepare_turn_epoch(
+            session_id, prompt_version, effective_provider, selection.model, workspace
+        )
+    prompt_fn = _versioned_prompt_fn(prompt_version) if prompt_version else None
+    if turn_agents_md is not None and turn_agents_md.system_prompt:
+        prompt_fn = _agents_md_prompt_fn(
+            prompt_fn or build_system_prompt, turn_agents_md
+        )
     graph = _build_graph_or_raise(
         session_id,
         checkpointer,
         model=selection.model,
         provider=effective_provider,
         policy=_policy_for(session_id, body.permission_mode, body.allow_list),
-        system_prompt_fn=(
-            _versioned_prompt_fn(prompt_version) if prompt_version else None
-        ),
+        system_prompt_fn=prompt_fn,
     )
     config = default_run_config(session_id)
     # P-11: start the isolated shadow run before the primary turn so the two
@@ -983,18 +1030,23 @@ async def post_resume(
     effective_provider = (
         migration.provider or overrides.get("provider") or body.provider
     )
-    turn_epoch = await _prepare_turn_epoch(
-        session_id, prompt_version, effective_provider, selection.model, workspace
-    )
+    turn_agents_md = await _load_agents_md(workspace)
+    with agents_md_scope(turn_agents_md):
+        turn_epoch = await _prepare_turn_epoch(
+            session_id, prompt_version, effective_provider, selection.model, workspace
+        )
+    prompt_fn = _versioned_prompt_fn(prompt_version) if prompt_version else None
+    if turn_agents_md is not None and turn_agents_md.system_prompt:
+        prompt_fn = _agents_md_prompt_fn(
+            prompt_fn or build_system_prompt, turn_agents_md
+        )
     graph = _build_graph_or_raise(
         session_id,
         checkpointer,
         model=selection.model,
         provider=effective_provider,
         policy=_policy_for(session_id, body.permission_mode, body.allow_list),
-        system_prompt_fn=(
-            _versioned_prompt_fn(prompt_version) if prompt_version else None
-        ),
+        system_prompt_fn=prompt_fn,
     )
     config = default_run_config(session_id)
 

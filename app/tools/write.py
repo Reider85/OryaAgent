@@ -49,6 +49,8 @@ from typing import Annotated
 
 from langchain_core.tools import ToolException, tool
 
+from app.core.agents_md.confinement import is_protected_file
+from app.core.agents_md.context import is_protected_file_approved
 from app.hooks.cache_invalidation import invalidate_cache_for_path
 from app.tools._validators import validate_path
 
@@ -108,6 +110,9 @@ async def write(
     strict permission policy this tool requires user approval.
     """
     resolved = validate_path(path)
+
+    if is_protected_file(resolved) and not is_protected_file_approved(resolved):
+        return f"Refused: {resolved} is a protected instruction file; explicit approval required"
 
     if await asyncio.to_thread(resolved.is_dir):
         raise ToolException(f"Not a file (path is a directory): {path}")

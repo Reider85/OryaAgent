@@ -632,3 +632,51 @@ def test_langfuse_export_defaults(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("ORYA_LANGFUSE_EXPORT_ENABLED", "false")
     clear_settings_cache()
     assert get_settings().langfuse_export_enabled is False
+
+
+def test_agents_md_defaults():
+    s = get_settings()
+    assert s.agents_md_enabled is True
+    assert s.agents_md_global_dir == Path.home() / ".orya" / "agents"
+    assert s.agents_md_filenames == ["AGENTS.md", "AGENT.md", "CLAUDE.md"]
+    assert s.agents_md_instruction_globs == []
+    assert s.agents_md_max_file_bytes == 262_144
+    assert s.agents_md_max_total_bytes == 1_048_576
+    assert s.agents_md_reference_max_depth == 5
+    assert s.agents_md_shell_timeout_s == 5.0
+    assert s.agents_md_shell_output_max_bytes == 4_096
+
+
+def test_agents_md_env_overrides(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    monkeypatch.setenv("ORYA_AGENTS_MD_ENABLED", "false")
+    monkeypatch.setenv("ORYA_AGENTS_MD_GLOBAL_DIR", "~/custom-agents")
+    monkeypatch.setenv("ORYA_AGENTS_MD_FILENAMES", "AGENTS.md,TEAM.md")
+    monkeypatch.setenv("ORYA_AGENTS_MD_MAX_FILE_BYTES", "1024")
+    monkeypatch.setenv("ORYA_AGENTS_MD_REFERENCE_MAX_DEPTH", "2")
+    clear_settings_cache()
+
+    s = get_settings()
+    assert s.agents_md_enabled is False
+    assert s.agents_md_global_dir == Path.home() / "custom-agents"
+    assert s.agents_md_filenames == ["AGENTS.md", "TEAM.md"]
+    assert s.agents_md_max_file_bytes == 1024
+    assert s.agents_md_reference_max_depth == 2
+
+
+def test_agents_md_yaml_fallback(tmp_path: Path):
+    _write_config(
+        {
+            "agents_md": {
+                "enabled": False,
+                "max_total_bytes": 2048,
+                "instruction_globs": ["docs/**/*.md"],
+            }
+        },
+        tmp_path,
+    )
+    clear_settings_cache()
+
+    s = get_settings()
+    assert s.agents_md_enabled is False
+    assert s.agents_md_max_total_bytes == 2048
+    assert s.agents_md_instruction_globs == ["docs/**/*.md"]

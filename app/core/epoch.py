@@ -206,6 +206,14 @@ async def epoch_components(
     except OSError:
         memory_signatures["project"] = []
 
+    agents_md_signatures: list[list[Any]] = []
+    try:
+        from app.core.agents_md.api import agents_md_signatures as collect_agents_md
+
+        agents_md_signatures = await collect_agents_md()
+    except Exception as exc:
+        logger.debug("epoch agents.md signature skipped: %s", exc)
+
     return {
         "prompt": {
             "schema": PROMPT_SCHEMA_VERSION,
@@ -215,6 +223,7 @@ async def epoch_components(
         "tools": sorted(tool_signatures, key=lambda item: str(item["name"])),
         "skills": sorted(skill_signatures, key=lambda item: str(item["name"])),
         "memory": memory_signatures,
+        "agents_md": agents_md_signatures,
     }
 
 

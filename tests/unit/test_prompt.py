@@ -8,10 +8,13 @@ import pytest
 from langchain_core.messages import SystemMessage
 from langchain_core.tools import tool
 
+from app.core.agents_md.context import agents_md_scope
+from app.core.agents_md.models import ParseResult
 from app.core.config import clear_settings_cache
 from app.core.memory import get_md_store
 from app.core.prompt import (
     MEMORY_BLOCK_MAX_CHARS,
+    agents_md_block,
     behavior_rules_block,
     build_system_prompt,
     format_memory_block,
@@ -228,3 +231,22 @@ def test_all_six_sections_in_prompt(_isolated_memory_dir: Path):
         "# Untrusted Content Policy",
     ):
         assert marker in content
+
+
+def test_agents_md_block_absent_without_a_loaded_turn():
+    assert agents_md_block() == ""
+
+
+def test_agents_md_block_is_in_the_stable_prefix():
+    parsed = ParseResult(system_prompt="Instructions from: AGENTS.md\nuse read")
+    with agents_md_scope(parsed):
+        block = agents_md_block()
+        content = build_system_prompt({"messages": []}, [echo])[0].content
+
+    assert "use read" in block
+    assert content.index("# Repository Instructions") < content.index(
+        "# Behavior Rules"
+    )
+    assert content.index("# Project Context") < content.index(
+        "# Repository Instructions"
+    )

@@ -1225,6 +1225,37 @@ metrics on `GET /metrics`.
 | `ORYA_RECOVERY_VARIANTS` | M-28 variants per round |
 | `ORYA_RECURSION_LIMIT` | LangGraph recursion cap |
 
+### AGENTS.md instructions (P-27)
+
+The loader merges repository instructions into the stable part of the system
+prompt once per turn (before the dynamic git block, so the A-19 cacheable
+prefix is preserved). Files named `AGENTS.md`, `AGENT.md` or `CLAUDE.md` are
+protected: changing one requires explicit confirmation in the permission
+dialog; "always" does not grant a persistent bypass.
+
+Source priority: global directory (`trusted`) → nearest file found while
+walking from the session workspace up to the worktree root (`untrusted`,
+confined to that root) → configured globs (`~/…`, absolute or relative).
+Files are deduplicated by resolved path, read with a 256 KB per-file / 1 MB
+total budget, and re-read when `mtime` changes. `@file` references are
+confined to the source root for untrusted files; `` !`shell` `` substitutions
+run only for trusted sources, are time-boxed and framed as untrusted output.
+Frontmatter must be a YAML mapping — a scalar such as `skill:true` is
+sanitized and retried; unrecoverable errors appear in the turn's `errors`
+and `agents_md.error` spans, never as an exception to the user.
+
+| Var | Effect |
+| --- | --- |
+| `ORYA_AGENTS_MD_ENABLED` | Kill-switch for instruction loading (default `true`) |
+| `ORYA_AGENTS_MD_GLOBAL_DIR` | Trusted global instruction dir (`~/.orya/agents`) |
+| `ORYA_AGENTS_MD_FILENAMES` | CSV/JSON list of instruction filenames |
+| `ORYA_AGENTS_MD_INSTRUCTION_GLOBS` | CSV/JSON list of extra source globs |
+| `ORYA_AGENTS_MD_MAX_FILE_BYTES` | Per-file read budget (262144) |
+| `ORYA_AGENTS_MD_MAX_TOTAL_BYTES` | Total injected budget (1048576) |
+| `ORYA_AGENTS_MD_REFERENCE_MAX_DEPTH` | Max `@file` nesting depth (5) |
+| `ORYA_AGENTS_MD_SHELL_TIMEOUT_S` | Trusted shell substitution timeout (5s) |
+| `ORYA_AGENTS_MD_SHELL_OUTPUT_MAX_BYTES` | Trusted shell output cap (4096) |
+
 ### Sandbox (P-08)
 
 `ORYA_SANDBOX_ENABLED=true` isolates bash commands: bwrap on Linux,
@@ -1492,6 +1523,7 @@ OryaAgent/
 │   │   ├── workspace.py         # workspace / folder picker
 │   │   ├── logging_setup.py     # file logger + uvicorn routing
 │   │   ├── auth/                # bearer-JWT middleware + rate_limit (A-00/A-01)
+│   │   ├── agents_md/           # AGENTS.md loader (P-27: discovery, reader, references, write-protection)
 │   │   ├── llm/
 │   │   │   ├── factory.py       # get_llm(provider, model) — single seam
 │   │   │   ├── tracing.py       # TracedChatModel (A-02)
@@ -1570,7 +1602,7 @@ uv run pytest tests/unit/test_llm_providers_yaml.py
 | --- | --- | --- |
 | **MVP** | ✅ done | `M-00` (bootstrap) → `M-28` (failure recovery) + `MVP-POLISH` |
 | **ALPHA** | ✅ done | `A-00` auth · `A-01` rate-limit · `A-02` LLM trace · `A-03` perm audit · `A-04` health · `A-05` session-log encryption · `A-06` JSONL span cross-link · `A-07` cache LRU+Redis · `A-08` smoke v2 · `A-09` README v2 · `A-10` compose v2 · `A-11` Alembic · `A-12` Settings v2 + `orya config` · `A-13` CostAwareRouter · `A-14` cost spans · `A-15` Langfuse OTLP · `A-16` OryaObs SDK + PII · `A-17` sampler-proxy · `A-18` TieredModelRouter · `A-19` prompt cache · `A-20` connection pool |
-| **PROD (v6 baseline)** | 🔄 in progress | `P-00` OriaHS bootstrap · `P-01` search · `P-02` index · `P-03` chunker · `P-04` wait/delete · `P-05` reindex · `P-06` multi-tenant RLS · `P-07` A/B framework · `P-08` sandbox · `P-09` context epoch · `P-10`…`P-17` pending · `P-18` memory_search · `P-19` W3C/MCP tracing + `/learn` offline-eval |
+| **PROD (v6 baseline)** | 🔄 in progress | `P-00` OriaHS bootstrap · `P-01` search · `P-02` index · `P-03` chunker · `P-04` wait/delete · `P-05` reindex · `P-06` multi-tenant RLS · `P-07` A/B framework · `P-08` sandbox · `P-09` context epoch · `P-10`…`P-17` pending · `P-18` memory_search · `P-19` W3C/MCP tracing + `/learn` offline-eval · `P-27` AGENTS.md loader |
 | **BETA (v7)** | 📋 designed | see `analytics/ARCHITECT7.md`, `analytics/ROADMAP7.md`, `analytics/BACKLOG7.md` |
 
 Design docs live in `analytics/` (`ARCHITECT.md` → `ARCHITECT7.md`, `ROADMAP4` → `ROADMAP7`, `BACKLOG4` → `BACKLOG7`, `MVP-POLISH.md`, `PROMPT_MVP.md` / `PROMPT_ALPHA.md` / `PROMPT_BETA.md`) plus 15 v0.1 ADRs in `analytics/adr/` and 10 v0.2 ADRs in `analytics/orya-architect2/adr/`.

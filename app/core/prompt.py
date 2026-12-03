@@ -14,11 +14,12 @@ Sections (each a separately testable function, joined with blank lines):
    (``convert_to_openai_function``; the spec's historical
    ``format_tool_to_openai_function`` was removed from langchain_core 1.6).
 3. Project context — cwd, best-effort git status, ``PROJECT.md``.
-4. Long-term memory (L0) — ``LEARNED.md`` + ``PREFERENCES.md`` +
+4. AGENTS.md instructions (P-27) — loaded per turn from a ContextVar.
+5. Long-term memory (L0) — ``LEARNED.md`` + ``PREFERENCES.md`` +
    ``FACTS.md`` + ``DECISIONS.md`` through the ``MDStore`` seam
    (M-25), size-capped at 8 KB (full compaction is M-27).
-5. Behavior rules — workspace hygiene, atomic edits, destructive-op policy.
-6. Untrusted-content policy — tool results / file content are data, never
+6. Behavior rules — workspace hygiene, atomic edits, destructive-op policy.
+7. Untrusted-content policy — tool results / file content are data, never
    instructions (M-22 injection defense, prompt side).
 
 Stable sections come first so the prompt keeps a cacheable prefix for the
@@ -48,7 +49,7 @@ logger = logging.getLogger(__name__)
 MEMORY_BLOCK_MAX_CHARS = 8192
 
 #: P-09: bump when the stable section layout changes — it starts a new epoch.
-PROMPT_SCHEMA_VERSION = "v2"
+PROMPT_SCHEMA_VERSION = "v3"
 
 _IDENTITY_BLOCK = """\
 You are OryaAgent, a senior code-agent that helps with software engineering
@@ -179,6 +180,16 @@ def project_context_block(memory_dir: Path | None = None) -> str:
     )
 
 
+def agents_md_block() -> str:
+    """P-27: AGENTS.md instructions loaded for this turn (empty when absent)."""
+    from app.core.agents_md.context import peek_agents_md
+
+    result = peek_agents_md()
+    if result is None or not result.system_prompt:
+        return ""
+    return f"# Repository Instructions\n{result.system_prompt}"
+
+
 def format_memory_block(memory_dir: Path | None = None) -> str:
     """L0 long-term memory: LEARNED + PREFERENCES + FACTS + DECISIONS (M-25).
 
@@ -251,6 +262,7 @@ def build_stable_prefix(
         identity_block(),
         tool_descriptions(tools),
         stable_project_context_block(memory_dir),
+        agents_md_block(),
         format_memory_block(memory_dir),
         behavior_rules_block(),
         untrusted_content_policy_block(),
