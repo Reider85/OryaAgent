@@ -5,7 +5,9 @@ code intelligence with sub-ms latency and 100-500 tokens per operation.
 
 Components:
 - LSPBus: Per-language LSP-server manager
-- LSPClient: JSON-RPC client for LSP communication
+- LSPClient: JSON-RPC client for LSP communication (P-31 Content-Length transport)
+- LSPBaseProtocol: shared bidirectional JSON-RPC transport (P-31)
+- DiagnosticsStore: push-diagnostics cache (P-31)
 - LSPFileWatcher: Real-time file change detection
 - 7 LSP tools: hover, definition, references, symbol_search, rename, diagnostics, code_action
 """
@@ -16,6 +18,7 @@ from .bus import (
     LSPServerConfig,
     get_lsp_bus,
     initialize_lsp_bus,
+    notify_file_saved,
 )
 from .config import (
     LANGUAGE_LSP_CONFIGS,
@@ -28,6 +31,14 @@ from .config import (
     get_lint_command_for_language,
     get_supported_languages,
     get_test_command_for_language,
+)
+from .diagnostics import DiagnosticsStore
+from .protocol import (
+    JSONRPCError,
+    LSPBaseProtocol,
+    UnsupportedMethodError,
+    path_to_uri,
+    uri_to_path,
 )
 from .watcher import (
     LSPFileWatcher,
@@ -62,8 +73,15 @@ __all__ = [
     "LSPBus",
     "LSPServerConfig",
     "LSPClient",
+    "LSPBaseProtocol",
+    "JSONRPCError",
+    "UnsupportedMethodError",
+    "DiagnosticsStore",
+    "path_to_uri",
+    "uri_to_path",
     "get_lsp_bus",
     "initialize_lsp_bus",
+    "notify_file_saved",
     # Per-language LSP configurations
     "LanguageLSPConfig",
     "LANGUAGE_LSP_CONFIGS",

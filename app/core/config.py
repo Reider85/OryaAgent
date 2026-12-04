@@ -1245,6 +1245,14 @@ class Settings(BaseSettings):
             "files requires human confirmation"
         ),
     )
+    lsp_redis_reuse: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("LSP_REDIS_REUSE", "ORYA_LSP_REDIS_REUSE"),
+        description=(
+            "P-31: cross-process LSP server reuse via Redis is FUTURE+ and "
+            "currently a no-op; the misleading pid cache was removed"
+        ),
+    )
     # PRODUCTION: predictive planner (P-22)
     predictive_planner_enabled: bool = Field(
         default=False,

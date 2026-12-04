@@ -962,6 +962,18 @@ anthropic SDK gets its vendored `httpx2` fork), stamps `tcp.pool_hit` /
 `orya_llm_pool_size` / `orya_llm_pool_hit_rate` /
 `orya_llm_pool_unhealthy_total` on `/metrics`.
 
+### LSP transport (P-31)
+
+| Var | Effect |
+| --- | --- |
+| `LSP_REDIS_REUSE` | Cross-process LSP server reuse via Redis — FUTURE+ no-op (default `false`) |
+
+The LSP client speaks the real `Content-Length` JSON-RPC framing, answers
+server→client requests (`workspace/applyEdit`, `workspace/configuration`,
+`client/registerCapability`, `window/workDoneProgress/create`) and listens for
+push `textDocument/publishDiagnostics`, so `rust-analyzer` and other pull-less
+servers work. `ORYA_LSP_REDIS_REUSE` is accepted as an alias.
+
 ### Symbolic shortcut (P-21)
 
 | Var | Effect |

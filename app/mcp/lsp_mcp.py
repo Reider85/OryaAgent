@@ -131,8 +131,13 @@ class LSPMCPServer:
             if "limit" in arguments:
                 kwargs["limit"] = arguments["limit"]
 
-            # Call the tool function
-            result = await tool_func(**kwargs)
+            # Call the tool function (LangChain tools go through ainvoke).
+            from langchain_core.tools import BaseTool
+
+            if isinstance(tool_func, BaseTool):
+                result = await tool_func.ainvoke(kwargs)
+            else:
+                result = await tool_func(**kwargs)
 
             # Convert result to MCP format
             return {

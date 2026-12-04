@@ -158,4 +158,13 @@ async def edit(
 
     logger.debug("edit: %s occurrence(s) -> %s", count, resolved)
     await invalidate_cache_for_path(str(resolved))
+
+    # P-31: keep an open LSP document in sync (best-effort, never fails edit).
+    try:
+        from app.core.lsp.bus import notify_file_saved
+
+        await notify_file_saved(resolved)
+    except Exception:  # noqa: BLE001 - LSP sync must not break edits
+        logger.debug("LSP didSave seam failed for %s", resolved)
+
     return f"Edited {resolved}: replaced {count} occurrence(s)"

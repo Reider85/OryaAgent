@@ -1,18 +1,83 @@
-"""LSP-bus + 6 LSP-servers + 7 LSP-tools for native code intelligence."""
+"""LSP-bus + 6 LSP-servers + 7 LSP-tools for native code intelligence (P-31).
+
+The transport now speaks the real Language Server Protocol framing
+(``Content-Length`` via :class:`app.core.lsp.protocol.LSPBaseProtocol`),
+handles server -> client requests (``workspace/applyEdit`` etc.), listens
+for push diagnostics (``textDocument/publishDiagnostics``) and keeps the
+server's document view in sync with ``didOpen``/``didChange``/``didSave``.
+"""
 
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
 from pathlib import Path
 from typing import Any
 
-import redis.asyncio as redis
 from pydantic import BaseModel
 
+from app.core.lsp.diagnostics import DiagnosticsStore
+from app.core.lsp.protocol import (
+    JSONRPCError,
+    LSPBaseProtocol,
+    UnsupportedMethodError,
+    path_to_uri,
+    uri_to_path,
+)
+
 logger = logging.getLogger(__name__)
+
+#: Maximum number of tracked documents re-opened after a (re)start.
+_REOPEN_LIMIT = 100
+
+#: Client capabilities advertised to every language server (P-31).
+_CLIENT_CAPABILITIES: dict[str, Any] = {
+    "workspace": {
+        "applyEdit": True,
+        "workspaceEdit": {"documentChanges": True},
+        "symbol": {"symbolKind": {"valueSet": list(range(1, 27))}},
+        "configuration": True,
+        "didChangeWatchedFiles": {"dynamicRegistration": True},
+        "workspaceFolders": True,
+    },
+    "textDocument": {
+        "synchronization": {
+            "dynamicRegistration": True,
+            "willSave": False,
+            "willSaveWaitUntil": False,
+            "didSave": True,
+        },
+        "hover": {"contentFormat": ["markdown", "plaintext"]},
+        "definition": {"linkSupport": True},
+        "references": {},
+        "rename": {"prepareSupport": True},
+        "codeAction": {
+            "codeActionLiteralSupport": {
+                "codeActionKind": {
+                    "valueSet": [
+                        "quickfix",
+                        "refactor",
+                        "refactor.extract",
+                        "refactor.inline",
+                        "refactor.rewrite",
+                        "source",
+                        "source.organizeImports",
+                        "source.fixAll",
+                    ]
+                }
+            }
+        },
+        "diagnostic": {"dynamicRegistration": True},
+        "publishDiagnostics": {
+            "relatedInformation": True,
+            "versionSupport": False,
+        },
+        "formatting": {"dynamicRegistration": True},
+        "rangeFormatting": {"dynamicRegistration": True},
+    },
+    "window": {"workDoneProgress": True},
+}
 
 
 class LSPServerConfig(BaseModel):
@@ -45,33 +110,118 @@ class LSPServerConfig(BaseModel):
         return cmd
 
 
-class LSPClient:
-    """LSP client for JSON-RPC communication."""
+def _iter_workspace_edits(edit: dict[str, Any]):
+    """Yield ``(uri, edits)`` pairs from a WorkspaceEdit."""
+    changes = edit.get("changes") or {}
+    for uri, edits in changes.items():
+        yield uri, edits or []
+    for document_change in edit.get("documentChanges") or []:
+        text_document = document_change.get("textDocument") or {}
+        uri = text_document.get("uri")
+        if uri and "edits" in document_change:
+            yield uri, document_change.get("edits") or []
+
+
+def _position_offset(text: str, position: dict[str, Any]) -> int:
+    """Convert an LSP ``Position`` to a Python string offset (``\\n`` based)."""
+    line = int(position.get("line", 0))
+    character = int(position.get("character", 0))
+    lines = text.split("\n")
+    line = max(0, min(line, len(lines) - 1))
+    prefix = sum(len(lines[index]) + 1 for index in range(line))
+    return prefix + min(character, len(lines[line]))
+
+
+def apply_text_edits(text: str, edits: list[dict[str, Any]]) -> str:
+    """Apply LSP ``TextEdit`` objects to ``text`` in reverse offset order."""
+    prepared: list[tuple[int, int, str]] = []
+    for edit in edits:
+        if "range" not in edit:
+            # Whole-document replacement (some servers emit no range).
+            prepared.append((0, len(text), str(edit.get("newText", ""))))
+            continue
+        range_ = edit["range"]
+        start = _position_offset(text, range_.get("start", {}))
+        end = _position_offset(text, range_.get("end", {}))
+        prepared.append((start, end, str(edit.get("newText", ""))))
+    for start, end, new_text in sorted(
+        prepared, key=lambda item: item[0], reverse=True
+    ):
+        text = text[:start] + new_text + text[end:]
+    return text
+
+
+class DiagnosticsMergeMixin:
+    """Merge pull and push diagnostics by ``(source, range, message)``."""
+
+    @staticmethod
+    def _key(diagnostic: dict[str, Any]) -> tuple[Any, ...]:
+        return (
+            diagnostic.get("source"),
+            diagnostic.get("code"),
+            str(diagnostic.get("range")),
+            diagnostic.get("message"),
+        )
+
+    @classmethod
+    def merge(
+        cls,
+        pulled: list[dict[str, Any]],
+        pushed: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        seen = {cls._key(item) for item in pulled}
+        merged = list(pulled)
+        for item in pushed:
+            if cls._key(item) not in seen:
+                merged.append(item)
+                seen.add(cls._key(item))
+        return merged
+
+
+class LSPClient(DiagnosticsMergeMixin):
+    """LSP client for JSON-RPC communication over a real LSP transport."""
 
     def __init__(self, config: LSPServerConfig):
         self.config = config
         self.process: asyncio.subprocess.Process | None = None
         self.reader: asyncio.StreamReader | None = None
         self.writer: asyncio.StreamWriter | None = None
-        self.request_id = 0
-        self.pending_requests: dict[int, asyncio.Future] = {}
         self.is_running = False
         self.restart_count = 0
+        self.workspace_root: Path | None = None
+
+        self._protocol: LSPBaseProtocol | None = None
+        self.diagnostics_store = DiagnosticsStore()
+        self.opened_files: dict[str, str] = {}
+        self._versions: dict[str, int] = {}
+
+    # -- compatibility helpers (pre-P-31 attribute names) --------------
+
+    @property
+    def request_id(self) -> int:
+        return self._protocol.request_count if self._protocol else 0
+
+    @property
+    def pending_requests(self) -> dict[Any, Any]:
+        return self._protocol._pending if self._protocol else {}
+
+    # -- lifecycle -----------------------------------------------------
 
     async def start(self, workspace_root: Path) -> None:
         """Start LSP server process."""
         if self.is_running:
             return
 
+        self.workspace_root = Path(workspace_root)
         try:
-            # Prepare environment
             env = os.environ.copy()
             env.update(self.config.env)
 
-            # Start process
-            cmd = self.config.get_command_with_args(workspace_root)
+            cmd = self.config.get_command_with_args(self.workspace_root)
             logger.info(
-                f"Starting LSP server for {self.config.language}: {' '.join(cmd)}"
+                "Starting LSP server for %s: %s",
+                self.config.language,
+                " ".join(cmd),
             )
 
             self.process = await asyncio.create_subprocess_exec(
@@ -80,66 +230,86 @@ class LSPClient:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=env,
-                cwd=workspace_root,
+                cwd=self.workspace_root,
             )
 
-            self.reader = self.process.stdout
-            self.writer = self.process.stdin
-            self.is_running = True
+            await self._attach(self.process.stdout, self.process.stdin)
+            await self._initialize(self.workspace_root)
 
-            # Start message reader
-            asyncio.create_task(self._read_messages())
+            logger.info("LSP server for %s started successfully", self.config.language)
 
-            # Send initialization
-            await self._initialize(workspace_root)
-
-            logger.info(f"LSP server for {self.config.language} started successfully")
-
-        except Exception as e:
-            logger.error(f"Failed to start LSP server for {self.config.language}: {e}")
+        except Exception as exc:
+            logger.error(
+                "Failed to start LSP server for %s: %s", self.config.language, exc
+            )
             await self.stop()
             raise
 
+    async def attach(self, reader: Any, writer: Any, workspace_root: Path) -> None:
+        """Attach to an existing reader/writer pair (used by transport tests)."""
+        self.workspace_root = Path(workspace_root)
+        await self._attach(reader, writer)
+        await self._initialize(self.workspace_root)
+
+    async def _attach(self, reader: Any, writer: Any) -> None:
+        self.reader = reader
+        self.writer = writer
+        protocol = LSPBaseProtocol(reader, writer, timeout=self.config.timeout)
+        self._register_handlers(protocol)
+        self._protocol = protocol
+        self.is_running = True
+        protocol.start_reader()
+
     async def stop(self) -> None:
         """Stop LSP server process."""
-        if not self.is_running:
+        if not self.is_running and self._protocol is None and self.process is None:
             return
 
+        protocol = self._protocol
         try:
-            # Send shutdown request
-            if self.writer:
-                await self._send_request("shutdown", {})
-
-            # Terminate process
-            if self.process:
-                self.process.terminate()
+            if protocol is not None and self.writer is not None:
                 try:
-                    await asyncio.wait_for(self.process.wait(), timeout=5)
-                except TimeoutError:
-                    self.process.kill()
-                    await self.process.wait()
-
-        except Exception as e:
-            logger.error(f"Error stopping LSP server: {e}")
+                    await asyncio.wait_for(
+                        protocol.send_request("shutdown", {}), timeout=1.0
+                    )
+                    await protocol.send_notification("exit", {})
+                except Exception:  # noqa: BLE001 - best-effort shutdown
+                    pass
         finally:
+            if protocol is not None:
+                await protocol.stop_reader()
+            if self.process is not None:
+                try:
+                    self.process.terminate()
+                    try:
+                        await asyncio.wait_for(self.process.wait(), timeout=5)
+                    except TimeoutError:
+                        self.process.kill()
+                        await self.process.wait()
+                except Exception:  # noqa: BLE001 - already exited
+                    pass
             self.is_running = False
             self.process = None
             self.reader = None
             self.writer = None
-            self.pending_requests.clear()
+            self._protocol = None
 
     async def restart(self, workspace_root: Path) -> bool:
         """Restart LSP server."""
-        self.restart_count += 1
-
-        if self.restart_count > self.config.max_restarts:
+        if self.restart_count >= self.config.max_restarts:
             logger.error(
-                f"Max restarts ({self.config.max_restarts}) exceeded for {self.config.language}"
+                "Max restarts (%s) exceeded for %s",
+                self.config.max_restarts,
+                self.config.language,
             )
             return False
 
+        self.restart_count += 1
+
         logger.info(
-            f"Restarting LSP server for {self.config.language} (attempt {self.restart_count})"
+            "Restarting LSP server for %s (attempt %s)",
+            self.config.language,
+            self.restart_count,
         )
 
         await self.stop()
@@ -148,133 +318,181 @@ class LSPClient:
         try:
             await self.start(workspace_root)
             return True
-        except Exception as e:
-            logger.error(f"Failed to restart LSP server: {e}")
+        except Exception as exc:
+            logger.error("Failed to restart LSP server: %s", exc)
             return False
 
-    async def _initialize(self, workspace_root: Path) -> None:
-        """Initialize LSP server."""
-        # Send initialize request
-        init_result = await self._send_request(
+    # -- initialisation / capabilities ---------------------------------
+
+    async def _initialize(self, workspace_root: Path) -> dict[str, Any]:
+        """Initialize LSP server and re-open previously tracked documents."""
+        if self._protocol is None:
+            raise RuntimeError("LSP protocol not started")
+
+        root = Path(workspace_root)
+        init_result = await self._protocol.send_request(
             "initialize",
             {
-                "processId": None,
+                "processId": os.getpid(),
                 "clientInfo": {"name": "OryaAgent", "version": "1.0.0"},
-                "rootUri": workspace_root.as_uri(),
-                "capabilities": {},
+                "rootUri": root.as_uri(),
+                "rootPath": str(root),
+                "workspaceFolders": [{"uri": root.as_uri(), "name": root.name}],
+                "capabilities": _CLIENT_CAPABILITIES,
                 "initializationOptions": self.config.init_options,
             },
+            check_capability=False,
         )
 
-        # Send initialized notification
-        await self._send_notification("initialized", {})
+        result = init_result if isinstance(init_result, dict) else {}
+        self._protocol.set_server_capabilities(result.get("capabilities") or {})
+        await self._protocol.send_notification("initialized", {})
 
-        return init_result
+        await self._reopen_tracked()
+        return result
 
-    async def _send_request(
-        self, method: str, params: dict[str, Any]
-    ) -> dict[str, Any]:
-        """Send JSON-RPC request."""
-        if not self.writer:
-            raise RuntimeError("LSP server not running")
+    def supports(self, method: str) -> bool:
+        """True when the server advertised the capability for ``method``."""
+        return self._protocol.supports(method) if self._protocol else True
 
-        self.request_id += 1
-        request = {
-            "jsonrpc": "2.0",
-            "id": self.request_id,
-            "method": method,
-            "params": params,
-        }
+    async def _reopen_tracked(self) -> None:
+        """Re-send ``didOpen`` for tracked files after a (re)start."""
+        if self._protocol is None:
+            return
+        for uri, text in list(self.opened_files.items())[:_REOPEN_LIMIT]:
+            path = uri_to_path(uri)
+            self._versions[uri] = self._versions.get(uri, 0) + 1
+            await self._protocol.send_notification(
+                "textDocument/didOpen",
+                {
+                    "textDocument": {
+                        "uri": uri,
+                        "languageId": self.config.language,
+                        "version": self._versions[uri],
+                        "text": text,
+                    }
+                },
+            )
+            logger.debug("Re-opened %s after (re)start", path)
 
-        # Send request
-        message = json.dumps(request) + "\n"
-        self.writer.write(message.encode())
-        await self.writer.drain()
+    # -- server -> client handlers -------------------------------------
 
-        # Wait for response
-        future = asyncio.Future()
-        self.pending_requests[self.request_id] = future
+    def _register_handlers(self, protocol: LSPBaseProtocol) -> None:
+        protocol.register_request_handler("workspace/applyEdit", self._on_apply_edit)
+        protocol.register_request_handler(
+            "workspace/configuration", self._on_configuration
+        )
+        protocol.register_request_handler(
+            "client/registerCapability", self._on_null_request
+        )
+        protocol.register_request_handler(
+            "window/workDoneProgress/create", self._on_null_request
+        )
+        protocol.register_notification_handler(
+            "textDocument/publishDiagnostics", self._on_publish_diagnostics
+        )
+        protocol.register_notification_handler(
+            "window/logMessage", self._on_log_message
+        )
+
+    async def _on_null_request(self, params: dict[str, Any]) -> None:
+        return None
+
+    async def _on_configuration(self, params: dict[str, Any]) -> list[Any]:
+        values: list[Any] = []
+        for item in params.get("items") or []:
+            section = item.get("section")
+            values.append(self._lookup_option(section))
+        return values
+
+    def _lookup_option(self, section: str | None) -> Any:
+        if not section:
+            return self.config.init_options
+        value: Any = self.config.init_options
+        for part in section.split("."):
+            if isinstance(value, dict) and part in value:
+                value = value[part]
+            else:
+                return {}
+        return value
+
+    async def _on_apply_edit(self, params: dict[str, Any]) -> dict[str, Any]:
+        edit = params.get("edit") or {}
+        return await self.apply_workspace_edit(edit)
+
+    async def _on_publish_diagnostics(self, params: dict[str, Any]) -> None:
+        self.diagnostics_store.publish(params)
+
+    async def _on_log_message(self, params: dict[str, Any]) -> None:
+        message = params.get("message", "")
+        if message:
+            logger.debug("LSP[%s]: %s", self.config.language, message)
+
+    async def apply_workspace_edit(self, edit: dict[str, Any]) -> dict[str, Any]:
+        """Apply a server-issued WorkspaceEdit atomically."""
+        from app.tools._validators import validate_path
+        from app.tools.write import _write_atomic
 
         try:
-            result = await asyncio.wait_for(future, timeout=self.config.timeout)
-            return result
-        except TimeoutError:
-            raise TimeoutError(f"LSP request {method} timed out")
-        finally:
-            self.pending_requests.pop(self.request_id, None)
+            for uri, edits in _iter_workspace_edits(edit):
+                path = validate_path(uri_to_path(uri))
+                text = await asyncio.to_thread(
+                    lambda p=path: p.read_bytes().decode("utf-8")
+                )
+                updated = apply_text_edits(text, edits)
+                await asyncio.to_thread(_write_atomic, path, updated)
+                if uri in self.opened_files:
+                    self.opened_files[uri] = updated
+                    self._versions[uri] = self._versions.get(uri, 0) + 1
+        except Exception as exc:  # noqa: BLE001 - report, never crash
+            logger.error("applyEdit failed: %s", exc)
+            return {"applied": False, "failureReason": str(exc)}
+        return {"applied": True}
 
-    async def _send_notification(self, method: str, params: dict[str, Any]) -> None:
-        """Send JSON-RPC notification."""
-        if not self.writer:
+    # -- document synchronisation --------------------------------------
+
+    async def ensure_open(self, file_path: Path) -> None:
+        """Open the document on the server if it is not open yet."""
+        if self._protocol is None:
             return
-
-        notification = {
-            "jsonrpc": "2.0",
-            "method": method,
-            "params": params,
-        }
-
-        message = json.dumps(notification) + "\n"
-        self.writer.write(message.encode())
-        await self.writer.drain()
-
-    async def _read_messages(self) -> None:
-        """Read messages from LSP server."""
-        if not self.reader:
+        uri = path_to_uri(file_path)
+        if uri in self.opened_files:
             return
-
-        buffer = ""
-        while self.is_running:
-            try:
-                data = await self.reader.read(1024)
-                if not data:
-                    break
-
-                buffer += data.decode()
-
-                # Process complete messages
-                while "\n" in buffer:
-                    line, buffer = buffer.split("\n", 1)
-                    if line.strip():
-                        await self._handle_message(json.loads(line))
-
-            except Exception as e:
-                logger.error(f"Error reading LSP messages: {e}")
-                break
-
-        # Server disconnected
-        if self.is_running:
-            logger.warning(f"LSP server disconnected for {self.config.language}")
-            self.is_running = False
-
-    async def _handle_message(self, message: dict[str, Any]) -> None:
-        """Handle incoming LSP message."""
-        if "id" in message:
-            # Response to request
-            request_id = message["id"]
-            if request_id in self.pending_requests:
-                future = self.pending_requests[request_id]
-                if "error" in message:
-                    future.set_exception(Exception(message["error"]["message"]))
-                else:
-                    future.set_result(message.get("result", {}))
-        else:
-            # Notification
-            method = message.get("method")
-            params = message.get("params", {})
-
-            if method == "window/logMessage":
-                logger.info(f"LSP log: {params.get('message', '')}")
-
-    async def did_open(self, file_path: Path, text: str) -> None:
-        """Send textDocument/didOpen notification."""
-        await self._send_notification(
+        try:
+            text = await asyncio.to_thread(
+                lambda p=file_path: p.read_bytes().decode("utf-8")
+            )
+        except (OSError, UnicodeDecodeError) as exc:
+            logger.debug("Cannot open %s for LSP: %s", file_path, exc)
+            return
+        self._versions[uri] = self._versions.get(uri, 0) + 1
+        self.opened_files[uri] = text
+        await self._protocol.send_notification(
             "textDocument/didOpen",
             {
                 "textDocument": {
-                    "uri": file_path.as_uri(),
+                    "uri": uri,
                     "languageId": self.config.language,
-                    "version": 1,
+                    "version": self._versions[uri],
+                    "text": text,
+                }
+            },
+        )
+
+    async def did_open(self, file_path: Path, text: str) -> None:
+        """Send textDocument/didOpen notification."""
+        if self._protocol is None:
+            return
+        uri = path_to_uri(file_path)
+        self._versions[uri] = self._versions.get(uri, 0) + 1
+        self.opened_files[uri] = text
+        await self._protocol.send_notification(
+            "textDocument/didOpen",
+            {
+                "textDocument": {
+                    "uri": uri,
+                    "languageId": self.config.language,
+                    "version": self._versions[uri],
                     "text": text,
                 }
             },
@@ -284,113 +502,173 @@ class LSPClient:
         self, file_path: Path, content_changes: list[dict[str, Any]]
     ) -> None:
         """Send textDocument/didChange notification."""
-        await self._send_notification(
+        if self._protocol is None:
+            return
+        uri = path_to_uri(file_path)
+        self._versions[uri] = self._versions.get(uri, 0) + 1
+        await self._protocol.send_notification(
             "textDocument/didChange",
             {
-                "textDocument": {
-                    "uri": file_path.as_uri(),
-                    "version": 2,
-                },
+                "textDocument": {"uri": uri, "version": self._versions[uri]},
                 "contentChanges": content_changes,
             },
         )
 
+    async def did_save(self, file_path: Path, text: str | None = None) -> None:
+        """Send textDocument/didSave notification."""
+        if self._protocol is None:
+            return
+        uri = path_to_uri(file_path)
+        if text is not None:
+            self.opened_files[uri] = text
+        await self._protocol.send_notification(
+            "textDocument/didSave", {"textDocument": {"uri": uri}}
+        )
+
     async def did_close(self, file_path: Path) -> None:
         """Send textDocument/didClose notification."""
-        await self._send_notification(
-            "textDocument/didClose",
-            {
-                "textDocument": {
-                    "uri": file_path.as_uri(),
-                }
-            },
+        if self._protocol is None:
+            return
+        uri = path_to_uri(file_path)
+        self.opened_files.pop(uri, None)
+        self.diagnostics_store.clear(uri)
+        await self._protocol.send_notification(
+            "textDocument/didClose", {"textDocument": {"uri": uri}}
         )
 
-    async def hover(self, file_path: Path, position: dict[str, int]) -> dict[str, Any]:
+    async def notify_file_saved(self, file_path: Path) -> None:
+        """Sync a file edited outside LSP: full didChange + didSave."""
+        if not self.is_running or self._protocol is None:
+            return
+        uri = path_to_uri(file_path)
+        if uri not in self.opened_files:
+            return
+        try:
+            text = await asyncio.to_thread(
+                lambda p=file_path: p.read_bytes().decode("utf-8")
+            )
+        except (OSError, UnicodeDecodeError):
+            return
+        await self.did_change(file_path, [{"text": text}])
+        await self.did_save(file_path, text)
+
+    # -- requests ------------------------------------------------------
+
+    async def _send_request(self, method: str, params: dict[str, Any]) -> Any:
+        if self._protocol is None:
+            raise RuntimeError("LSP server not running")
+        return await self._protocol.send_request(method, params)
+
+    async def _send_notification(self, method: str, params: dict[str, Any]) -> None:
+        if self._protocol is None:
+            return
+        await self._protocol.send_notification(method, params)
+
+    async def hover(self, file_path: Path, position: dict[str, int]) -> Any:
         """Send textDocument/hover request."""
+        await self.ensure_open(file_path)
         return await self._send_request(
             "textDocument/hover",
-            {
-                "textDocument": {"uri": file_path.as_uri()},
-                "position": position,
-            },
+            {"textDocument": {"uri": path_to_uri(file_path)}, "position": position},
         )
 
-    async def definition(
-        self, file_path: Path, position: dict[str, int]
-    ) -> dict[str, Any]:
+    async def definition(self, file_path: Path, position: dict[str, int]) -> Any:
         """Send textDocument/definition request."""
+        await self.ensure_open(file_path)
         return await self._send_request(
             "textDocument/definition",
-            {
-                "textDocument": {"uri": file_path.as_uri()},
-                "position": position,
-            },
+            {"textDocument": {"uri": path_to_uri(file_path)}, "position": position},
         )
 
     async def references(
         self, file_path: Path, position: dict[str, int], context: dict[str, Any]
-    ) -> dict[str, Any]:
+    ) -> Any:
         """Send textDocument/references request."""
+        await self.ensure_open(file_path)
         return await self._send_request(
             "textDocument/references",
             {
-                "textDocument": {"uri": file_path.as_uri()},
+                "textDocument": {"uri": path_to_uri(file_path)},
                 "position": position,
                 "context": context,
             },
         )
 
-    async def symbol_search(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
+    async def symbol_search(self, query: str, limit: int = 10) -> Any:
         """Send workspace/symbol request."""
         return await self._send_request(
-            "workspace/symbol",
-            {
-                "query": query,
-                "limit": limit,
-            },
+            "workspace/symbol", {"query": query, "limit": limit}
         )
 
     async def rename(
         self, file_path: Path, position: dict[str, int], new_name: str
-    ) -> dict[str, Any]:
+    ) -> Any:
         """Send textDocument/rename request."""
+        await self.ensure_open(file_path)
         return await self._send_request(
             "textDocument/rename",
             {
-                "textDocument": {"uri": file_path.as_uri()},
+                "textDocument": {"uri": path_to_uri(file_path)},
                 "position": position,
                 "newName": new_name,
             },
         )
 
     async def diagnostics(self, file_path: Path) -> list[dict[str, Any]]:
-        """Get diagnostics for a file."""
-        return await self._send_request(
-            "textDocument/diagnostic",
-            {
-                "textDocument": {"uri": file_path.as_uri()},
-            },
+        """Return pull diagnostics merged with the push cache."""
+        await self.ensure_open(file_path)
+        uri = path_to_uri(file_path)
+        pushed = self.diagnostics_store.get(uri)
+        if not self.supports("textDocument/diagnostic"):
+            return pushed
+        try:
+            result = await self._send_request(
+                "textDocument/diagnostic",
+                {"textDocument": {"uri": uri}},
+            )
+        except (UnsupportedMethodError, JSONRPCError, TimeoutError) as exc:
+            logger.debug("pull diagnostics unavailable for %s: %s", uri, exc)
+            return pushed
+        return self.merge(_extract_diagnostics(result), pushed)
+
+    async def wait_for_diagnostics(
+        self, file_path: Path, timeout: float = 10.0
+    ) -> list[dict[str, Any]]:
+        """Open the document and wait for its first push diagnostics."""
+        await self.ensure_open(file_path)
+        return await self.diagnostics_store.wait(
+            path_to_uri(file_path), timeout=timeout
         )
 
-    async def code_action(
-        self, file_path: Path, range: dict[str, Any]
-    ) -> list[dict[str, Any]]:
+    async def code_action(self, file_path: Path, range: dict[str, Any]) -> Any:
         """Send textDocument/codeAction request."""
+        await self.ensure_open(file_path)
         return await self._send_request(
             "textDocument/codeAction",
             {
-                "textDocument": {"uri": file_path.as_uri()},
+                "textDocument": {"uri": path_to_uri(file_path)},
                 "range": range,
+                "context": {"diagnostics": []},
             },
         )
+
+
+def _extract_diagnostics(result: Any) -> list[dict[str, Any]]:
+    """Normalize a pull-diagnostics result to a list of diagnostics."""
+    if isinstance(result, list):
+        return result
+    if not isinstance(result, dict):
+        return []
+    items = result.get("items")
+    if isinstance(items, list):
+        return items
+    return []
 
 
 class LSPBus:
     """LSP server manager for multiple languages."""
 
-    def __init__(self, redis_client: redis.Redis = None):
-        self.redis_client = redis_client
+    def __init__(self) -> None:
         self.servers: dict[str, LSPClient] = {}
         self.server_configs: dict[str, LSPServerConfig] = {}
         self.is_running = False
@@ -492,7 +770,6 @@ class LSPBus:
         if not self.is_running:
             return
 
-        # Stop all servers
         for server in self.servers.values():
             await server.stop()
 
@@ -505,40 +782,22 @@ class LSPBus:
         if language not in self.server_configs:
             raise ValueError(f"Unsupported language: {language}")
 
-        # Check if server is already running
         if language in self.servers:
             server = self.servers[language]
             if server.is_running:
                 return server
-            else:
-                await server.stop()
-                del self.servers[language]
+            await server.stop()
+            del self.servers[language]
 
-        # Start new server
         config = self.server_configs[language]
         server = LSPClient(config)
 
         try:
             await server.start(workspace)
             self.servers[language] = server
-
-            # Save to Redis for cross-process reuse
-            if self.redis_client:
-                await self.redis_client.setex(
-                    f"orya:lsp:server:{language}:{hash(str(workspace))}",
-                    3600,  # 1 hour TTL
-                    json.dumps(
-                        {
-                            "pid": server.process.pid,
-                            "workspace": str(workspace),
-                        }
-                    ),
-                )
-
             return server
-
-        except Exception as e:
-            logger.error(f"Failed to start LSP server for {language}: {e}")
+        except Exception as exc:
+            logger.error("Failed to start LSP server for %s: %s", language, exc)
             await server.stop()
             raise
 
@@ -548,24 +807,8 @@ class LSPBus:
             server = self.servers[language]
             if server.is_running:
                 return server
-            else:
-                await server.stop()
-                del self.servers[language]
-
-        # Try to restore from Redis
-        if self.redis_client:
-            try:
-                data = await self.redis_client.get(
-                    f"orya:lsp:server:{language}:{hash(str(workspace))}"
-                )
-                if data:
-                    logger.info(f"Found LSP server for {language} in Redis")
-                    # In a real implementation, we would connect to existing process
-                    # For now, we'll start a new one
-                    return await self.ensure_server(language, workspace)
-            except Exception as e:
-                logger.error(f"Error restoring LSP server from Redis: {e}")
-
+            await server.stop()
+            del self.servers[language]
         return None
 
     async def restart_server(self, language: str, workspace: Path) -> bool:
@@ -576,12 +819,11 @@ class LSPBus:
             if success:
                 return True
 
-        # Try to start new server
         try:
             await self.ensure_server(language, workspace)
             return True
-        except Exception as e:
-            logger.error(f"Failed to restart LSP server for {language}: {e}")
+        except Exception as exc:
+            logger.error("Failed to restart LSP server for %s: %s", language, exc)
             return False
 
     async def is_server_running(self, language: str) -> bool:
@@ -589,6 +831,17 @@ class LSPBus:
         if language in self.servers:
             return self.servers[language].is_running
         return False
+
+    async def notify_file_saved(self, file_path: Path) -> None:
+        """Best-effort didChange+didSave across running servers."""
+        target = Path(file_path)
+        for server in list(self.servers.values()):
+            if not server.is_running:
+                continue
+            try:
+                await server.notify_file_saved(target)
+            except Exception:  # noqa: BLE001 - never break an edit
+                logger.debug("LSP didSave sync failed for %s", target)
 
     def get_supported_languages(self) -> list[str]:
         """Get list of supported languages."""
@@ -602,7 +855,7 @@ class LSPBus:
 
     def detect_language(self, file_path: Path) -> str | None:
         """Detect language from file extension."""
-        extension = file_path.suffix.lower()
+        extension = Path(file_path).suffix.lower()
 
         for language, config in self.server_configs.items():
             if extension in config.file_extensions:
@@ -623,8 +876,17 @@ def get_lsp_bus() -> LSPBus:
     return _lsp_bus
 
 
-def initialize_lsp_bus(redis_client: redis.Redis = None) -> LSPBus:
-    """Initialize global LSP bus."""
+def initialize_lsp_bus(redis_client: Any = None) -> LSPBus:
+    """Initialize global LSP bus.
+
+    ``redis_client`` is accepted for backwards compatibility but ignored:
+    cross-process LSP reuse was a stub and is deferred to FUTURE+ (P-31).
+    """
     global _lsp_bus
-    _lsp_bus = LSPBus(redis_client)
+    _lsp_bus = LSPBus()
     return _lsp_bus
+
+
+async def notify_file_saved(file_path: str | Path) -> None:
+    """Notify all running LSP servers that ``file_path`` was saved."""
+    await get_lsp_bus().notify_file_saved(Path(file_path))

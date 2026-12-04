@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,7 @@ class FileChangeEvent:
         self.file_path = file_path
         self.change_type = change_type  # "create", "modify", "delete"
         self.content = content
-        self.timestamp = asyncio.get_event_loop().time()
+        self.timestamp = time.monotonic()
 
 
 class LSPFileWatcher:

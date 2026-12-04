@@ -13,7 +13,9 @@ LSP-native integration provides sub-ms latency + 100-500 tokens on code operatio
 - **File Watching**: Real-time file change detection with `textDocument/didChange`
 - **MCP Integration**: LSP tools exposed as MCP server
 - **Auto-restart**: Automatic server restart with configurable limits
-- **Cross-process**: Redis-based server discovery and reuse
+- **Real transport (P-31)**: byte-accurate `Content-Length` JSON-RPC framing,
+  server→client requests (`workspace/applyEdit`, `workspace/configuration`) and
+  push diagnostics (`textDocument/publishDiagnostics`)
 
 ## Architecture
 
@@ -38,9 +40,11 @@ LSP-native integration provides sub-ms latency + 100-500 tokens on code operatio
 ```
 app/core/lsp/
 ├── __init__.py                 # Package exports
-├── bus.py                     # LSP server manager
+├── bus.py                     # LSP server manager + client
+├── config.py                  # Per-language server configurations
+├── protocol.py                # Content-Length JSON-RPC transport (P-31)
+├── diagnostics.py             # Push-diagnostics cache + wait (P-31)
 ├── watcher.py                 # File watcher integration
-├── client.py                  # LSP client (JSON-RPC)
 └── README.md                  # This documentation
 
 app/tools/

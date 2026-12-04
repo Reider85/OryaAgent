@@ -99,7 +99,10 @@ class TestLSPClient:
         with patch("asyncio.create_subprocess_exec") as mock_create:
             mock_process = Mock()
             mock_process.stdout = AsyncMock()
-            mock_process.stdin = AsyncMock()
+            mock_process.stdout.read = AsyncMock(return_value=b"")
+            mock_process.stdin = Mock()
+            mock_process.stdin.write = Mock()
+            mock_process.stdin.drain = AsyncMock()
             mock_process.wait = AsyncMock()
             mock_create.return_value = mock_process
 
@@ -237,6 +240,7 @@ class TestLSPBus:
 
             # Start bus
             await bus.start()
+            bus.servers["python"] = mock_server
 
             assert bus.is_running is True
 
@@ -303,7 +307,7 @@ class TestLSPFileWatcher:
             await watcher.add_file("test.py", "# content")
 
             assert len(watcher.watched_files) == 1
-            assert Path("test.py") in watcher.watched_files
+            assert Path("test.py").resolve() in watcher.watched_files
             mock_handle.assert_called_once()
 
     @pytest.mark.asyncio
@@ -347,8 +351,8 @@ class TestLSPFileWatcher:
         """Test language detection in watcher."""
         watcher = LSPFileWatcher()
 
-        # Mock LSP bus
-        with patch("app.core.lsp.bus.get_lsp_bus") as mock_get_bus:
+        # Mock LSP bus (watcher imported the symbol directly)
+        with patch("app.core.lsp.watcher.get_lsp_bus") as mock_get_bus:
             mock_bus = Mock()
             mock_bus.detect_language.return_value = "python"
             mock_get_bus.return_value = mock_bus
@@ -462,7 +466,10 @@ class TestLSPTools:
         with patch("app.tools.lsp.get_lsp_bus") as mock_get_bus:
             mock_bus = Mock()
             mock_server = AsyncMock()
-            mock_server.rename.return_value = {"changes": [{"newName": "new_name"}]}
+            mock_server.rename.return_value = {
+                "changes": [{"newName": "new_name"}],
+                "originalName": "old_name",
+            }
             mock_bus.ensure_server = AsyncMock(return_value=mock_server)
             mock_bus.detect_language.return_value = "python"
             mock_get_bus.return_value = mock_bus
@@ -473,7 +480,7 @@ class TestLSPTools:
             assert result["success"] is True
             assert result["language"] == "python"
             assert result["new_name"] == "new_name"
-            assert result["old_name"] == "new_name"  # From result
+            assert result["old_name"] == "old_name"  # From result
 
     @pytest.mark.asyncio
     async def test_lsp_diagnostics_success(self):
@@ -575,24 +582,24 @@ class TestLSPMCP:
         server = LSPMCPServer()
         await server.initialize()
 
-        # Mock successful tool call
-        with patch("app.mcp.lsp_mcp.lsp_hover") as mock_hover:
-            mock_hover.return_value = {"success": True, "result": "test"}
+        # Mock successful tool call (the registry holds the tool instance).
+        server.tools["lsp.hover"] = AsyncMock(
+            return_value={"success": True, "result": "test"}
+        )
+        result = await server.call_tool(
+            "lsp.hover",
+            {
+                "file_path": "test.py",
+                "line": 10,
+                "column": 20,
+                "workspace": ".",
+            },
+        )
 
-            result = await server.call_tool(
-                "lsp.hover",
-                {
-                    "file_path": "test.py",
-                    "line": 10,
-                    "column": 20,
-                    "workspace": ".",
-                },
-            )
-
-            assert result["result"]["success"] is True
-            assert result["result"]["result"] == "test"
-            assert result["metadata"]["tool"] == "lsp.hover"
-            assert result["metadata"]["success"] is True
+        assert result["result"]["success"] is True
+        assert result["result"]["result"] == "test"
+        assert result["metadata"]["tool"] == "lsp.hover"
+        assert result["metadata"]["success"] is True
 
     @pytest.mark.asyncio
     async def test_mcp_server_health_check(self):
