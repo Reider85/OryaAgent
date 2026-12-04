@@ -10,6 +10,20 @@
       "headers": {
         "Authorization": "Bearer ${ORYA_MCP_REMOTE_TOKEN}"
       }
+    },
+    "oauth-remote": {
+      "url": "https://mcp.example.org/mcp",
+      "auth": {
+        "mode": "oauth",
+        "client_id": "${ORYA_MCP_OAUTH_CLIENT_ID}",
+        "client_secret": "${ORYA_MCP_OAUTH_CLIENT_SECRET}",
+        "scopes": "read write",
+        "redirect_port": 8765
+      },
+      "tool_timeout_s": 45,
+      "max_tools": 200,
+      "circuit_failures": 5,
+      "circuit_open_s": 60
     }
   }
 }

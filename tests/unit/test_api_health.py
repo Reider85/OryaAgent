@@ -136,6 +136,11 @@ def test_health_observability_defaults(client: TestClient):
     assert data["mcp_servers_up"] == 0
     assert data["mcp_servers_degraded"] == 0
     assert data["mcp_tools_total"] == 0
+    # P-29: hardening state (no credentials are exposed)
+    assert data["mcp_circuit_breaker_enabled"] is True
+    assert data["mcp_circuits_open"] == 0
+    assert data["mcp_oauth_enabled"] is True
+    assert data["mcp_trace_propagation_enabled"] is True
 
 
 def test_health_ready_reports_degraded_mcp_server(

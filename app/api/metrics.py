@@ -691,7 +691,7 @@ def _render_learn_metrics() -> list[str]:
 
 
 def _render_mcp_metrics() -> list[str]:
-    """Render P-28 MCP series (HELP/TYPE always present)."""
+    """Render P-28/P-29 MCP series (HELP/TYPE always present)."""
     stats = get_mcp_stats()
     lines = [
         "# HELP orya_mcp_call_total External MCP tool calls by server and status (P-28).",
@@ -700,12 +700,28 @@ def _render_mcp_metrics() -> list[str]:
         "# TYPE orya_mcp_tool_count gauge",
         "# HELP orya_mcp_server_up MCP server session health: 1 up, 0 down/degraded (P-28).",
         "# TYPE orya_mcp_server_up gauge",
+        "# HELP orya_mcp_circuit_open MCP circuit breaker state: 1 open/half-open (P-29).",
+        "# TYPE orya_mcp_circuit_open gauge",
+        "# HELP orya_mcp_tool_refresh_total MCP tool cache refreshes per server (P-29).",
+        "# TYPE orya_mcp_tool_refresh_total counter",
+        "# HELP orya_mcp_payload_truncated_total MCP results capped at the size limit (P-29).",
+        "# TYPE orya_mcp_payload_truncated_total counter",
     ]
     for name, stat in sorted(stats.items()):
         server = _escape_label(name)
         up = 1 if stat["up"] and not stat["degraded"] else 0
         lines.append(f'orya_mcp_server_up{{server="{server}"}} {up}')
         lines.append(f'orya_mcp_tool_count{{server="{server}"}} {stat["tools"]}')
+        open_state = 1 if stat.get("circuit_state", "closed") != "closed" else 0
+        lines.append(f'orya_mcp_circuit_open{{server="{server}"}} {open_state}')
+        lines.append(
+            f'orya_mcp_tool_refresh_total{{server="{server}"}} '
+            f"{stat.get('tool_changes', 0)}"
+        )
+        lines.append(
+            f'orya_mcp_payload_truncated_total{{server="{server}"}} '
+            f"{stat.get('payload_truncated', 0)}"
+        )
         for status, count in sorted(stat["calls"].items()):
             label = _escape_label(status)
             lines.append(
@@ -716,7 +732,7 @@ def _render_mcp_metrics() -> list[str]:
 
 @router.get("/metrics")
 async def metrics() -> Response:
-    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13), spans (P-15), prefetch (P-16), tri-model (B-25), learn-reuse (P-19), batch (P-20), symbolic shortcut (P-21), predictive planner (P-22), tournament (P-23), rerank policy (P-25), best-of-N (P-26), external MCP servers (P-28)."""
+    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13), spans (P-15), prefetch (P-16), tri-model (B-25), learn-reuse (P-19), batch (P-20), symbolic shortcut (P-21), predictive planner (P-22), tournament (P-23), rerank policy (P-25), best-of-N (P-26), external MCP servers (P-28), MCP hardening (P-29)."""
     lines = (
         _render_prometheus(get_cache_stats())
         + _render_chaos_metrics()

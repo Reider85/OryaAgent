@@ -142,6 +142,10 @@ def test_metrics_is_prometheus_text(client: TestClient):
     assert "# TYPE orya_mcp_call_total counter" in body
     assert "# TYPE orya_mcp_tool_count gauge" in body
     assert "# TYPE orya_mcp_server_up gauge" in body
+    # P-29: hardening series are always present
+    assert "# TYPE orya_mcp_circuit_open gauge" in body
+    assert "# TYPE orya_mcp_tool_refresh_total counter" in body
+    assert "# TYPE orya_mcp_payload_truncated_total counter" in body
 
 
 def test_metrics_reports_mcp_server_series(client: TestClient):
@@ -150,11 +154,17 @@ def test_metrics_reports_mcp_server_series(client: TestClient):
     stat.up = True
     stat.tools = 2
     stat.calls["success"] = 3
+    stat.circuit_state = "open"
+    stat.tool_changes = 4
+    stat.payload_truncated = 2
 
     body = client.get("/metrics").text
     assert 'orya_mcp_server_up{server="stub"} 1' in body
     assert 'orya_mcp_tool_count{server="stub"} 2' in body
     assert 'orya_mcp_call_total{server="stub",status="success"} 3' in body
+    assert 'orya_mcp_circuit_open{server="stub"} 1' in body
+    assert 'orya_mcp_tool_refresh_total{server="stub"} 4' in body
+    assert 'orya_mcp_payload_truncated_total{server="stub"} 2' in body
 
 
 def test_metrics_reports_best_of_n_counters(client: TestClient):

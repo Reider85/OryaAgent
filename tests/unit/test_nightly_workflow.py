@@ -41,10 +41,22 @@ def test_nightly_drops_removed_pytooling_releaser():
 
 
 def test_nightly_resolves_version_without_python_toolchain():
-    raw = WORKFLOW.read_text(encoding="utf-8")
+    release_steps = _workflow()["jobs"]["nightly-prerelease"]["steps"]
+    raw = "\n".join(str(step) for step in release_steps)
     assert "setup-uv" not in raw
     assert "make version" not in raw
     assert "tomllib" in raw
+
+
+def test_nightly_scores_mcp_trace_completeness():
+    job = _workflow()["jobs"]["mcp-trace-completeness"]
+    steps = job["steps"]
+    assert any(
+        "nightly_mcp_trace_eval.py" in str(step.get("run", "")) for step in steps
+    )
+    assert any(
+        str(step.get("uses", "")).startswith("astral-sh/setup-uv@") for step in steps
+    )
 
 
 def test_nightly_runs_daily_and_on_demand():

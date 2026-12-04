@@ -67,6 +67,8 @@ async def health_ready() -> Any:
             "tools": stat["tools"],
             "latency_ms": stat["latency_ms"],
             "error": stat["last_error"],
+            "circuit": stat["circuit_state"],
+            "auth": stat["auth_mode"],
         }
 
     body = {
@@ -107,6 +109,13 @@ async def health_observability() -> dict[str, Any]:
         "mcp_servers_up": sum(1 for s in mcp.values() if s["up"]),
         "mcp_servers_degraded": sum(1 for s in mcp.values() if s["degraded"]),
         "mcp_tools_total": sum(s["tools"] for s in mcp.values()),
+        # P-29: hardening state (no credentials are ever exposed here)
+        "mcp_circuit_breaker_enabled": settings.mcp_circuit_breaker_enabled,
+        "mcp_circuits_open": sum(
+            1 for s in mcp.values() if s["circuit_state"] != "closed"
+        ),
+        "mcp_oauth_enabled": settings.mcp_oauth_enabled,
+        "mcp_trace_propagation_enabled": settings.mcp_trace_propagation_enabled,
     }
 
 

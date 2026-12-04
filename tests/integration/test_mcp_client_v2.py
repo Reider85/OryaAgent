@@ -1,8 +1,9 @@
-"""Integration tests for P-28 — MCPClientV2 on real in-process MCP servers.
+"""Integration tests for MCPClientV2 (P-28, hardened in P-29).
 
 A stdio FastMCP script and an in-memory streamable-HTTP FastMCP app exercise
-the official SDK handshake, JSON-RPC calls, pagination-free tool discovery,
-read-only resources/prompts, per-server concurrency, degrade and spans.
+the official SDK handshake, JSON-RPC calls, tool discovery, read-only
+resources/prompts, concurrency, degrade and spans. P-29 adds fake-session
+tests for trace propagation, circuit breaking, limits and notifications.
 No external network or `npx` needed here (see test_mcp_external_real.py).
 """
 
@@ -13,17 +14,29 @@ import os
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
+from mcp.types import (
+    CallToolResult,
+    TextContent,
+    Tool,
+    ToolListChangedNotification,
+)
 
 from app.core.config import clear_settings_cache
-from app.core.observability.spans import clear_span_buffer, get_span_buffer
+from app.core.observability.spans import (
+    clear_span_buffer,
+    get_span_buffer,
+    set_turn_trace,
+)
 from app.mcp.mcp_client_v2 import (
     MCPClientV2,
     MCPConnectionError,
     MCPToolError,
+    _NotifyingClientSession,
     get_mcp_client_factory,
     reset_mcp_client_factory,
 )
@@ -232,7 +245,12 @@ async def test_two_servers_run_in_parallel():
     """
 
     class FakeSession:
-        async def call_tool(self, name: str, arguments: dict[str, Any]):
+        async def call_tool(
+            self,
+            name: str,
+            arguments: dict[str, Any],
+            **kwargs: Any,
+        ):
             from mcp.types import CallToolResult, TextContent
 
             await asyncio.sleep(arguments["ms"] / 1000)
@@ -302,3 +320,152 @@ async def test_factory_degrades_independently(tmp_path: Path):
         assert factory.stats()["missing"]["degraded"] is True
     finally:
         await factory.close_all()
+
+
+class _RecordingSession:
+    """Scriptable session for P-29 policy tests (no transport involved)."""
+
+    def __init__(self, *, error: bool = False, tools: int = 1, text: str = "ok"):
+        self.error = error
+        self.tools = tools
+        self.text = text
+        self.calls: list[dict[str, Any]] = []
+        self.list_calls: list[dict[str, Any]] = []
+        self.page = SimpleNamespace(
+            tools=[
+                Tool(
+                    name=f"tool-{i}",
+                    inputSchema={"type": "object", "properties": {}},
+                )
+                for i in range(tools)
+            ],
+            nextCursor=None,
+        )
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], **kwargs: Any):
+        self.calls.append({"name": name, "arguments": arguments, **kwargs})
+        return CallToolResult(
+            content=[TextContent(type="text", text=self.text)],
+            isError=self.error,
+        )
+
+    async def list_tools(self, cursor: str | None = None, **kwargs: Any):
+        self.list_calls.append({"cursor": cursor, **kwargs})
+        return self.page
+
+    async def send_ping(self) -> None:
+        return None
+
+
+def _fake_client(spec: MCPServerSpec, session: _RecordingSession) -> MCPClientV2:
+    client = MCPClientV2(spec)
+    client._session = session  # type: ignore[assignment]
+    client.stats.up = True
+    return client
+
+
+async def test_call_tool_propagates_trace_headers_and_meta():
+    trace = "c" * 32
+    set_turn_trace(trace)
+    session = _RecordingSession()
+    client = _fake_client(
+        MCPServerSpec(name="trace", command="python", tool_timeout_s=5.0), session
+    )
+    try:
+        assert await client.call_tool("echo", {"text": "x"}) == "ok"
+    finally:
+        set_turn_trace(None)
+    meta = session.calls[0]["meta"]
+    assert meta["MCP-Trace-Id"] == trace
+    assert meta["traceparent"].startswith(f"00-{trace}-")
+    spans = [s for s in get_span_buffer() if s.span_type == "mcp.call"]
+    assert spans and spans[-1].attributes["MCP-Trace-Id"] == trace
+    assert spans[-1].attributes["mcp.status"] == "success"
+
+
+async def test_call_tool_respects_kill_switch(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("ORYA_MCP_TRACE_PROPAGATION_ENABLED", "false")
+    clear_settings_cache()
+    set_turn_trace("d" * 32)
+    session = _RecordingSession()
+    client = _fake_client(MCPServerSpec(name="no-trace", command="python"), session)
+    try:
+        await client.call_tool("echo")
+    finally:
+        set_turn_trace(None)
+    assert session.calls[0].get("meta") is None
+
+
+async def test_circuit_breaker_opens_after_five_iserror_failures():
+    session = _RecordingSession(error=True, text="boom")
+    client = _fake_client(MCPServerSpec(name="breaker", command="python"), session)
+    for _ in range(5):
+        with pytest.raises(MCPToolError):
+            await client.call_tool("fails")
+    assert client.stats.circuit_state == "open"
+    assert client.stats.consecutive_failures == 5
+    with pytest.raises(MCPConnectionError, match="circuit is open"):
+        await client.call_tool("fails")
+    assert client.stats.calls["circuit_open"] == 1
+
+    session.error = False
+    session.text = "recovered"
+    client._breaker._clock = lambda: time.monotonic() + 120
+    assert await client.call_tool("fails") == "recovered"
+    assert client.stats.circuit_state == "closed"
+
+
+async def test_tool_count_and_payload_limits_are_enforced():
+    session = _RecordingSession(tools=10, text="x" * 100)
+    client = _fake_client(
+        MCPServerSpec(name="caps", command="python", max_tools=5, max_payload_bytes=32),
+        session,
+    )
+    tools = await client.list_tools()
+    assert len(tools) == 5
+    assert client.stats.tools_capped is True
+    result = await client.call_tool("echo")
+    assert "[TRUNCATED:MCP_PAYLOAD_LIMIT]" in result
+    assert client.stats.payload_truncated == 1
+
+
+async def test_tools_list_changed_notification_is_dispatched():
+    session = object.__new__(_NotifyingClientSession)
+    seen: list[bool] = []
+
+    async def callback() -> None:
+        seen.append(True)
+
+    session._on_tools_changed = callback
+    await session._received_notification(
+        SimpleNamespace(
+            root=ToolListChangedNotification(method="notifications/tools/list_changed")
+        )
+    )
+    assert seen == [True]
+
+
+async def test_notification_hook_invalidates_only_one_server_in_bridge():
+    from app.mcp.bridge import build_mcp_tools, get_mcp_tools, refresh_mcp_server_tools
+
+    session = _RecordingSession(tools=1)
+    client = _fake_client(MCPServerSpec(name="one", command="python"), session)
+    factory = get_mcp_client_factory()
+    factory._clients["one"] = client
+    client.set_tools_changed_callback(lambda: refresh_mcp_server_tools("one", factory))
+    try:
+        await build_mcp_tools(factory)
+        assert {tool.name for tool in get_mcp_tools()} == {"mcp__one__tool-0"}
+        session.page = SimpleNamespace(
+            tools=[Tool(name="tool-9", inputSchema={"type": "object"})],
+            nextCursor=None,
+        )
+        await client._on_tools_changed()  # type: ignore[misc]
+        assert client.stats.tool_changes == 1
+        assert client.stats.tools == 1
+        assert {tool.name for tool in get_mcp_tools()} == {"mcp__one__tool-9"}
+    finally:
+        from app.mcp.bridge import reset_mcp_tools
+
+        reset_mcp_tools()
+        factory._clients.clear()

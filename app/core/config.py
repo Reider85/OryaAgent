@@ -1625,6 +1625,71 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("ORYA_MCP_CONFIG_PATH"),
         description="MCP registry path (default ~/.orya/mcp.json, P-28).",
     )
+    # P-29: OAuth, trace propagation, circuit breaker and tool-call limits.
+    mcp_oauth_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("ORYA_MCP_OAUTH_ENABLED"),
+        description="Kill-switch: disable MCP OAuth 2.1 for HTTP servers (P-29).",
+    )
+    mcp_oauth_token_store: str = Field(
+        default="~/.orya/mcp_tokens.json",
+        validation_alias=AliasChoices("ORYA_MCP_OAUTH_TOKEN_STORE"),
+        description="Local JSON file for MCP OAuth tokens, mode 0600 (P-29).",
+    )
+    mcp_oauth_redirect_port: int = Field(
+        default=8765,
+        ge=1,
+        le=65535,
+        validation_alias=AliasChoices("ORYA_MCP_OAUTH_REDIRECT_PORT"),
+        description="Loopback callback port for MCP OAuth PKCE (P-29).",
+    )
+    mcp_oauth_timeout_s: float = Field(
+        default=300.0,
+        gt=0,
+        validation_alias=AliasChoices("ORYA_MCP_OAUTH_TIMEOUT_S"),
+        description="OAuth flow timeout for HTTP MCP servers (P-29).",
+    )
+    mcp_tool_timeout_s: float = Field(
+        default=30.0,
+        gt=0,
+        validation_alias=AliasChoices("ORYA_MCP_TOOL_TIMEOUT_S"),
+        description="Default per-tool MCP call timeout in seconds (P-29).",
+    )
+    mcp_call_max_attempts: int = Field(
+        default=2,
+        ge=1,
+        validation_alias=AliasChoices("ORYA_MCP_CALL_MAX_ATTEMPTS"),
+        description="Max attempts for retryable MCP network errors (P-29).",
+    )
+    mcp_circuit_breaker_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("ORYA_MCP_CIRCUIT_BREAKER_ENABLED"),
+        description="Kill-switch: per-server MCP circuit breaker (P-29).",
+    )
+    mcp_circuit_failures: int = Field(
+        default=5,
+        ge=1,
+        validation_alias=AliasChoices("ORYA_MCP_CIRCUIT_FAILURES"),
+        description="Consecutive failures before an MCP server is opened (P-29).",
+    )
+    mcp_circuit_open_s: float = Field(
+        default=60.0,
+        gt=0,
+        validation_alias=AliasChoices("ORYA_MCP_CIRCUIT_OPEN_S"),
+        description="Seconds an MCP circuit stays open before a probe (P-29).",
+    )
+    mcp_max_payload_bytes: int = Field(
+        default=5 * 1024 * 1024,
+        ge=1,
+        validation_alias=AliasChoices("ORYA_MCP_MAX_PAYLOAD_BYTES"),
+        description="Max MCP tool-result payload in bytes (P-29).",
+    )
+    mcp_max_tools_per_server: int = Field(
+        default=200,
+        ge=1,
+        validation_alias=AliasChoices("ORYA_MCP_MAX_TOOLS"),
+        description="Max tools accepted from one MCP server (P-29).",
+    )
     # BETA: UI ports (M-15: chainlit on 8001 — 8000 is the API server)
     chainlit_port: int = Field(
         default=8001,

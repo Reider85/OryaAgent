@@ -1408,6 +1408,24 @@ scrape time and computed lazily when absent.
 | `ORYA_MCP_SERVERS` | JSON registry override (`{"mcpServers": {...}}`), takes precedence over the file |
 | `ORYA_MCP_CONFIG_PATH` | Registry file path (default `~/.orya/mcp.json`) |
 
+### MCP hardening (P-29)
+
+| Var | Effect |
+| --- | --- |
+| `ORYA_MCP_OAUTH_ENABLED` | OAuth 2.1 kill-switch for HTTP MCP servers (default `true`) |
+| `ORYA_MCP_OAUTH_TOKEN_STORE` | Token file path (default `~/.orya/mcp_tokens.json`, mode 0600) |
+| `ORYA_MCP_OAUTH_REDIRECT_PORT` | Loopback PKCE callback port (default `8765`) |
+| `ORYA_MCP_OAUTH_TIMEOUT_S` | OAuth flow timeout (default `300`) |
+| `ORYA_MCP_TOOL_TIMEOUT_S` | Per-tool call timeout (default `30`) |
+| `ORYA_MCP_CALL_MAX_ATTEMPTS` | Attempts for retryable network errors only (default `2`) |
+| `ORYA_MCP_CIRCUIT_BREAKER_ENABLED` | Per-server circuit breaker kill-switch (default `true`) |
+| `ORYA_MCP_CIRCUIT_FAILURES` | Consecutive failures before open (default `5`) |
+| `ORYA_MCP_CIRCUIT_OPEN_S` | Open duration before a half-open probe (default `60`) |
+| `ORYA_MCP_MAX_PAYLOAD_BYTES` | Max tool-result payload (default `5242880`) |
+| `ORYA_MCP_MAX_TOOLS` | Max tools accepted per server (default `200`) |
+
+HTTP servers can declare `"auth": {"mode": "oauth", "client_id": "${VAR}", "access_token": "${VAR}"}` in `mcp.json`; stdio servers need no auth. W3C trace headers are injected only through the P-19 propagator and are also sent as JSON-RPC `_meta`.
+
 ### oriahs_search contract (P-01)
 
 | Var | Effect |

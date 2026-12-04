@@ -43,3 +43,24 @@ jobs:
             Дата: ${{ steps.ver.outputs.date }}
 
             > Это автоматически собранный nightly-билд. Используй на свой риск.
+
+  mcp-trace-completeness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.12.17"
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: |
+            **/pyproject.toml
+            **/uv.lock
+
+      - run: uv sync --frozen
+
+      - name: Score MCP trace completeness (P-29)
+        run: uv run python eval/nightly_mcp_trace_eval.py --dataset eval/datasets/mcp_trace_completeness.jsonl --min 0.95

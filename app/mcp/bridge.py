@@ -1,6 +1,7 @@
-"""Bridge external MCP tools into the LangChain registry (P-28).
+"""Bridge external MCP tools into the LangChain registry (P-28, P-29).
 
-Remote tools are discovered once at startup and exposed as
+P-29 caches tools per server so ``tools/list_changed`` can refresh one
+server without restarting its session. Remote tools are exposed as
 ``mcp__<server>__<tool>`` LangChain tools appended to the END of
 ``get_tools()``. The schema comes straight from the MCP ``inputSchema``;
 path-like arguments are checked against the server's configured
@@ -83,12 +84,22 @@ def _make_tool(
     )
 
 
+def _wrap_remote_tools(
+    server: str, client: Any, remote: list[dict[str, Any]]
+) -> tuple[BaseTool, ...]:
+    """Wrap one server's tool listing in its own cache bucket."""
+    return tuple(
+        _make_tool(server, client, tool, client.spec)
+        for tool in sorted(remote, key=lambda item: str(item.get("name") or ""))
+    )
+
+
 async def build_mcp_tools(
     factory: MCPClientFactory | None = None,
 ) -> list[BaseTool]:
     """Discover and wrap tools from every healthy external server."""
     factory = factory or get_mcp_client_factory()
-    built: list[BaseTool] = []
+    buckets: dict[str, tuple[BaseTool, ...]] = {}
     for server, client in sorted(factory.clients().items()):
         if not client.connected or client.stats.degraded:
             continue
@@ -98,19 +109,61 @@ async def build_mcp_tools(
             note_mcp_degraded(server, str(exc))
             logger.warning("MCP tool discovery degraded for %s: %s", server, exc)
             continue
-        for tool in sorted(remote, key=lambda item: str(item.get("name") or "")):
-            built.append(_make_tool(server, client, tool, client.spec))
-    return built
+        buckets[server] = _wrap_remote_tools(server, client, remote)
+    _replace_buckets(buckets)
+    return [tool for bucket in buckets.values() for tool in bucket]
+
+
+async def refresh_mcp_server_tools(
+    server: str, factory: MCPClientFactory | None = None
+) -> None:
+    """Rebuild one server's tools after ``tools/list_changed`` (P-29)."""
+    factory = factory or get_mcp_client_factory()
+    client = factory.clients().get(server)
+    if client is None or not client.connected or client.stats.degraded:
+        _replace_bucket(server, None)
+        return
+    try:
+        remote = await client.list_tools()
+    except Exception as exc:  # noqa: BLE001 - degrade independently
+        note_mcp_degraded(server, str(exc))
+        logger.warning("MCP tool refresh degraded for %s: %s", server, exc)
+        _replace_bucket(server, None)
+        return
+    _replace_bucket(server, _wrap_remote_tools(server, client, remote))
 
 
 _tools_lock = threading.RLock()
 _mcp_tools: tuple[BaseTool, ...] = ()
+_mcp_tools_by_server: dict[str, tuple[BaseTool, ...]] = {}
+
+
+def _replace_bucket(server: str, tools: tuple[BaseTool, ...] | None) -> None:
+    with _tools_lock:
+        if tools is None:
+            _mcp_tools_by_server.pop(server, None)
+        else:
+            _mcp_tools_by_server[server] = tools
+
+
+def _replace_buckets(buckets: dict[str, tuple[BaseTool, ...]]) -> None:
+    global _mcp_tools
+    with _tools_lock:
+        _mcp_tools = ()
+        _mcp_tools_by_server.clear()
+        _mcp_tools_by_server.update(buckets)
 
 
 def get_mcp_tools() -> list[BaseTool]:
     """Cached external tools (appended to ``get_tools()``)."""
     with _tools_lock:
-        return list(_mcp_tools)
+        if _mcp_tools:
+            return list(_mcp_tools)
+        return [
+            tool
+            for server in sorted(_mcp_tools_by_server)
+            for tool in _mcp_tools_by_server[server]
+        ]
 
 
 def set_mcp_tools(tools: list[BaseTool]) -> None:
@@ -118,6 +171,7 @@ def set_mcp_tools(tools: list[BaseTool]) -> None:
     global _mcp_tools
     with _tools_lock:
         _mcp_tools = tuple(tools)
+        _mcp_tools_by_server.clear()
 
 
 def reset_mcp_tools() -> None:
@@ -125,3 +179,4 @@ def reset_mcp_tools() -> None:
     global _mcp_tools
     with _tools_lock:
         _mcp_tools = ()
+        _mcp_tools_by_server.clear()

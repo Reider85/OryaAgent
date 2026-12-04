@@ -14,9 +14,9 @@ import os
 import re
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, SecretStr, model_validator
 
 from app.core.config import get_settings
 
@@ -26,6 +26,21 @@ _SECRET_KEY = re.compile(r"TOKEN|KEY|SECRET|PASSWORD|AUTH|CREDENTIAL", re.I)
 
 class MCPRegistryError(ValueError):
     """Invalid MCP registry configuration (fail-closed at startup)."""
+
+
+class MCPAuthSpec(BaseModel):
+    """OAuth 2.1 credentials for one HTTP server (P-29); values are secrets."""
+
+    mode: Literal["none", "oauth"] = "none"
+    client_id: SecretStr | None = None
+    client_secret: SecretStr | None = None
+    access_token: SecretStr | None = None
+    refresh_token: SecretStr | None = None
+    scopes: str | None = None
+    client_metadata_url: str | None = None
+    token_store: str | None = None
+    redirect_port: int = 0
+    timeout_s: float | None = None
 
 
 class MCPServerSpec(BaseModel):
@@ -42,6 +57,12 @@ class MCPServerSpec(BaseModel):
     timeout_s: float | None = None
     max_retries: int | None = None
     enabled: bool = True
+    auth: MCPAuthSpec | None = None
+    tool_timeout_s: float | None = None
+    max_tools: int | None = None
+    max_payload_bytes: int | None = None
+    circuit_failures: int | None = None
+    circuit_open_s: float | None = None
 
     @model_validator(mode="after")
     def _check_transport(self) -> MCPServerSpec:
@@ -51,6 +72,10 @@ class MCPServerSpec(BaseModel):
             )
         if not self.name.strip():
             raise ValueError("MCP server name must not be empty")
+        if self.auth and self.auth.mode == "oauth" and self.command:
+            raise ValueError(
+                f"MCP server {self.name!r}: OAuth requires an HTTP url, not stdio"
+            )
         return self
 
 
@@ -77,7 +102,7 @@ def _expand(value: Any, where: str) -> Any:
 
 def _check_secret_literals(raw: dict[str, Any], name: str) -> None:
     """Refuse literal secret-looking values; ``${VAR}`` (or empty) only."""
-    for section in ("env", "headers"):
+    for section in ("env", "headers", "auth"):
         for key, value in (raw.get(section) or {}).items():
             if not isinstance(key, str) or not _SECRET_KEY.search(key):
                 continue
