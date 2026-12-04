@@ -385,6 +385,7 @@ def build_session_graph(
     provider: str | None = None,
     policy: Any | None = None,
     system_prompt_fn: Any | None = None,
+    extra_tools: Any = (),
 ) -> CompiledStateGraph:
     """Assemble the per-session graph through the architectural seams.
 
@@ -397,6 +398,8 @@ def build_session_graph(
     ``provider`` optionally pins the providers.yaml provider (None =
     «Auto» — the alias' own provider or the config/env default);
     ``policy`` is a :class:`~app.core.permissions.PermissionPolicy`.
+    ``extra_tools`` appends session-scoped tools (e.g. the P-30 ACP
+    host MCP bridge) after the built-in registry.
     """
     if model is None:
         llm = get_llm(provider=provider)
@@ -404,8 +407,9 @@ def build_session_graph(
         llm = get_llm(provider=provider, model=model)
     else:
         llm = model
+    tools = list(get_tools(thread_id)) + list(extra_tools or ())
     return build_graph(
-        get_tools(thread_id),
+        tools,
         llm,
         checkpointer,
         policy if policy else get_policy(),

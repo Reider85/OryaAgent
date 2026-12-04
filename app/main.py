@@ -320,11 +320,13 @@ def main() -> None:
         "--ttl", type=int, default=None, help="Lifetime in seconds (default: settings)"
     )
 
+    from app.cli.acp import add_acp_parser
     from app.core.backup_cli import add_backup_parser
     from app.core.batch_cli import add_batch_parser
 
     add_backup_parser(sub)
     add_batch_parser(sub)
+    add_acp_parser(sub)
 
     args = parser.parse_args()
     if args.sandbox:
@@ -332,6 +334,10 @@ def main() -> None:
     if not args.command:
         parser.print_help()
         return
+
+    # P-30: ACP owns stdout for protocol frames; keep span debug logs off it.
+    if args.command == "acp":
+        os.environ.setdefault("ORYA_LLM_TRACE_EXPORTER", "off")
 
     # A-12: config diagnostics run before logging setup so a prod-guard
     # violation is reported as a readable message, not a traceback.
@@ -405,6 +411,10 @@ def main() -> None:
         from app.core.batch_cli import run_batch_command
 
         raise SystemExit(run_batch_command(args))
+    elif args.command == "acp":
+        from app.cli.acp import run_acp_command
+
+        raise SystemExit(run_acp_command(args))
     elif args.command == "auth" and args.auth_command == "token":
         from app.core.auth import AuthError, create_token
 

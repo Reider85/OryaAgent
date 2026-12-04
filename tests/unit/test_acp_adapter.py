@@ -1,0 +1,182 @@
+"""Unit tests for the P-30 ACP adapter helpers and permission bridge."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from app.acp.adapter import (
+    ACPSessionAdapter,
+    extract_prompt_text,
+    final_plan,
+    initial_plan,
+    permission_options,
+    select_permission_option,
+    tool_kind,
+)
+from app.acp.metrics import get_acp_stats, reset_acp_stats
+from app.core.agent import PendingInterrupt
+
+
+def test_tool_kind_mapping() -> None:
+    assert tool_kind("read") == "read"
+    assert tool_kind("write") == "edit"
+    assert tool_kind("edit") == "edit"
+    assert tool_kind("bash") == "execute"
+    assert tool_kind("grep") == "search"
+    assert tool_kind("web_fetch") == "fetch"
+    assert tool_kind("mystery") == "other"
+
+
+def test_permission_options_are_fresh_copies() -> None:
+    first = permission_options()
+    first[0]["optionId"] = "mutated"
+    assert permission_options()[0]["optionId"] == "allow_once"
+    kinds = {option["kind"] for option in permission_options()}
+    assert {"allow_once", "allow_always", "reject_once"} <= kinds
+
+
+def test_select_permission_option_variants() -> None:
+    selected = {"outcome": {"outcome": "selected", "optionId": "allow_always"}}
+    assert select_permission_option(selected) == "allow_always"
+    assert select_permission_option({"optionId": "reject_once"}) == "reject_once"
+    assert select_permission_option("allow_once") == "allow_once"
+    assert select_permission_option({"outcome": {"outcome": "cancelled"}}) == ""
+    assert select_permission_option(None) == ""
+
+
+def test_extract_prompt_text_with_embedded_resource() -> None:
+    blocks = [
+        {"type": "text", "text": "look at this"},
+        {"type": "resource", "resource": {"uri": "file://x", "text": "body"}},
+        {"type": "image", "mimeType": "image/png", "data": "..."},
+    ]
+    assert extract_prompt_text(blocks) == "look at this\nbody"
+    assert extract_prompt_text("plain") == "plain"
+    assert extract_prompt_text([]) == ""
+
+
+def test_plan_entries() -> None:
+    assert [entry["status"] for entry in initial_plan()] == [
+        "in_progress",
+        "pending",
+        "pending",
+    ]
+    assert all(entry["status"] == "completed" for entry in final_plan("ok"))
+    assert all(entry["status"] == "completed" for entry in final_plan("error"))
+
+
+def test_translate_token_and_tool_events(tmp_path: Path) -> None:
+    reset_acp_stats()
+    adapter = ACPSessionAdapter("s-1", tmp_path, graph=object())
+    token = adapter._translate("token", {"content": "hello"})
+    assert token == [
+        {
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "hello"},
+        }
+    ]
+    assert get_acp_stats()["message_chunks"] == 1
+
+    started = adapter._translate(
+        "tool_start",
+        {"run_id": "run-1", "tool": "edit", "args": {"path": "a.py"}},
+    )
+    assert started[0]["sessionUpdate"] == "tool_call"
+    assert started[0]["kind"] == "edit"
+    assert started[0]["status"] == "in_progress"
+
+    finished = adapter._translate(
+        "tool_end", {"run_id": "run-1", "tool": "edit", "output": "ok"}
+    )
+    assert finished[0]["status"] == "completed"
+    failed = adapter._translate(
+        "tool_end", {"run_id": "run-1", "tool": "edit", "output": "Error: nope"}
+    )
+    assert failed[0]["status"] == "failed"
+
+
+async def test_ask_permission_fail_closed_without_host(tmp_path: Path) -> None:
+    reset_acp_stats()
+    adapter = ACPSessionAdapter("s-2", tmp_path, graph=object())
+    decision = await adapter._ask_permission(
+        PendingInterrupt(tool="write", args={"path": "a.py"}, reason="strict")
+    )
+    assert decision == "deny"
+    assert get_acp_stats()["permissions"]["deny"] == 1
+
+
+async def test_ask_permission_maps_allow_once(tmp_path: Path) -> None:
+    reset_acp_stats()
+
+    async def _client_call(method: str, params: dict, timeout: float) -> dict:
+        assert method == "session/request_permission"
+        assert params["toolCall"]["title"] == "write"
+        return {"outcome": {"outcome": "selected", "optionId": "allow_once"}}
+
+    adapter = ACPSessionAdapter(
+        "s-3", tmp_path, graph=object(), client_call=_client_call
+    )
+    decision = await adapter._ask_permission(
+        PendingInterrupt(tool="write", args={}, reason="strict")
+    )
+    assert decision == "approve"
+    assert get_acp_stats()["permissions"]["allow"] == 1
+
+
+async def test_ask_permission_unknown_option_denies(tmp_path: Path) -> None:
+    reset_acp_stats()
+
+    async def _client_call(method: str, params: dict, timeout: float) -> dict:
+        return {"outcome": {"outcome": "selected", "optionId": "nope"}}
+
+    adapter = ACPSessionAdapter(
+        "s-4", tmp_path, graph=object(), client_call=_client_call
+    )
+    decision = await adapter._ask_permission(
+        PendingInterrupt(tool="write", args={}, reason="strict")
+    )
+    assert decision == "deny"
+
+
+async def test_read_text_file_uses_host_callback(tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    async def _client_call(method: str, params: dict, timeout: float) -> dict:
+        calls.append(method)
+        return {"content": "hello"} if method == "fs/read_text_file" else {}
+
+    adapter = ACPSessionAdapter(
+        "s-5", tmp_path, graph=object(), client_call=_client_call
+    )
+    adapter.set_client_capabilities({"fs": {"readTextFile": True}})
+
+    assert await adapter.read_text_file("a.py") == "hello"
+    assert calls == ["fs/read_text_file"]
+
+
+async def test_write_text_file_denied_without_host(tmp_path: Path) -> None:
+    adapter = ACPSessionAdapter("s-6", tmp_path, graph=object())
+    adapter.set_client_capabilities({"fs": {"writeTextFile": True}})
+
+    with pytest.raises(PermissionError):
+        await adapter.write_text_file("a.py", "x")
+
+
+async def test_write_text_file_host_callback_after_permission(tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    async def _client_call(method: str, params: dict, timeout: float) -> dict:
+        calls.append(method)
+        if method == "session/request_permission":
+            return {"outcome": {"outcome": "selected", "optionId": "allow_once"}}
+        return {}
+
+    adapter = ACPSessionAdapter(
+        "s-7", tmp_path, graph=object(), client_call=_client_call
+    )
+    adapter.set_client_capabilities({"fs": {"writeTextFile": True}})
+
+    await adapter.write_text_file("a.py", "x")
+    assert calls == ["session/request_permission", "fs/write_text_file"]

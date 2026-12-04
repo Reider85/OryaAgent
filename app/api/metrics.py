@@ -74,6 +74,9 @@ P-28 adds ``orya_mcp_call_total{server,status}`` / ``orya_mcp_tool_count{server}
 ``orya_mcp_server_up{server}`` from the external MCP client factory
 (``app.mcp.mcp_client_v2``): per-server call throughput, discovered tools and
 degrade state.
+P-30 adds ``orya_acp_session_total`` / ``orya_acp_message_chunks_total`` /
+``orya_acp_permission_total{decision}`` from the Agent Client Protocol server
+(``app.acp.metrics``): editor sessions, streamed chunks and permission decisions.
 """
 
 from __future__ import annotations
@@ -82,6 +85,7 @@ from typing import Any
 
 from fastapi import APIRouter, Response
 
+from app.acp.metrics import get_acp_stats
 from app.batch.metrics import get_batch_stats
 from app.core.backup import get_backup_stats
 from app.core.cache import get_cache_stats
@@ -730,9 +734,31 @@ def _render_mcp_metrics() -> list[str]:
     return lines
 
 
+def _render_acp_metrics() -> list[str]:
+    """Render the P-30 ACP session/chunk/permission counters."""
+    stats = get_acp_stats()
+    lines = [
+        "# HELP orya_acp_session_total ACP sessions created (P-30).",
+        "# TYPE orya_acp_session_total counter",
+        f"orya_acp_session_total {stats['sessions']}",
+        "# HELP orya_acp_message_chunks_total Streamed ACP agent message chunks (P-30).",
+        "# TYPE orya_acp_message_chunks_total counter",
+        f"orya_acp_message_chunks_total {stats['message_chunks']}",
+        "# HELP orya_acp_permission_total ACP permission decisions by decision (P-30).",
+        "# TYPE orya_acp_permission_total counter",
+    ]
+    for decision in sorted(stats["permissions"]):
+        label = _escape_label(decision)
+        lines.append(
+            f'orya_acp_permission_total{{decision="{label}"}} '
+            f"{stats['permissions'][decision]}"
+        )
+    return lines
+
+
 @router.get("/metrics")
 async def metrics() -> Response:
-    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13), spans (P-15), prefetch (P-16), tri-model (B-25), learn-reuse (P-19), batch (P-20), symbolic shortcut (P-21), predictive planner (P-22), tournament (P-23), rerank policy (P-25), best-of-N (P-26), external MCP servers (P-28), MCP hardening (P-29)."""
+    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13), spans (P-15), prefetch (P-16), tri-model (B-25), learn-reuse (P-19), batch (P-20), symbolic shortcut (P-21), predictive planner (P-22), tournament (P-23), rerank policy (P-25), best-of-N (P-26), external MCP servers (P-28), MCP hardening (P-29), ACP server (P-30)."""
     lines = (
         _render_prometheus(get_cache_stats())
         + _render_chaos_metrics()
@@ -758,6 +784,7 @@ async def metrics() -> Response:
         + _render_learn_metrics()
         + _render_batch_metrics()
         + _render_mcp_metrics()
+        + _render_acp_metrics()
     )
     return Response(content="\n".join(lines) + "\n", media_type=PROMETHEUS_MEDIA_TYPE)
 

@@ -52,7 +52,11 @@ def _validate_argument_paths(arguments: dict[str, Any], spec: MCPServerSpec) -> 
 
 
 def _make_tool(
-    server: str, client: Any, tool: dict[str, Any], spec: MCPServerSpec
+    server: str,
+    client: Any,
+    tool: dict[str, Any],
+    spec: MCPServerSpec,
+    namespace: str = "mcp",
 ) -> BaseTool:
     """Wrap one remote MCP tool as a LangChain StructuredTool."""
     tool_name = str(tool.get("name") or "")
@@ -77,7 +81,7 @@ def _make_tool(
 
     return StructuredTool.from_function(
         coroutine=_invoke,
-        name=f"mcp__{server}__{tool_name}",
+        name=f"{namespace}__{server}__{tool_name}",
         description=f"[MCP:{server}] {description}",
         args_schema=schema,
         infer_schema=False,
@@ -85,19 +89,31 @@ def _make_tool(
 
 
 def _wrap_remote_tools(
-    server: str, client: Any, remote: list[dict[str, Any]]
+    server: str,
+    client: Any,
+    remote: list[dict[str, Any]],
+    namespace: str = "mcp",
 ) -> tuple[BaseTool, ...]:
     """Wrap one server's tool listing in its own cache bucket."""
     return tuple(
-        _make_tool(server, client, tool, client.spec)
+        _make_tool(server, client, tool, client.spec, namespace)
         for tool in sorted(remote, key=lambda item: str(item.get("name") or ""))
     )
 
 
 async def build_mcp_tools(
     factory: MCPClientFactory | None = None,
+    *,
+    namespace: str = "mcp",
+    install: bool = True,
 ) -> list[BaseTool]:
-    """Discover and wrap tools from every healthy external server."""
+    """Discover and wrap tools from every healthy external server.
+
+    ``namespace`` prefixes the tool names (``mcp__<server>__<tool>`` by
+    default; P-30 ACP uses ``acp__<server>__<tool>``). ``install=False``
+    returns the tools without touching the process-wide cache — the
+    per-session ACP bridge must not mutate global tool state.
+    """
     factory = factory or get_mcp_client_factory()
     buckets: dict[str, tuple[BaseTool, ...]] = {}
     for server, client in sorted(factory.clients().items()):
@@ -109,8 +125,9 @@ async def build_mcp_tools(
             note_mcp_degraded(server, str(exc))
             logger.warning("MCP tool discovery degraded for %s: %s", server, exc)
             continue
-        buckets[server] = _wrap_remote_tools(server, client, remote)
-    _replace_buckets(buckets)
+        buckets[server] = _wrap_remote_tools(server, client, remote, namespace)
+    if install:
+        _replace_buckets(buckets)
     return [tool for bucket in buckets.values() for tool in bucket]
 
 
