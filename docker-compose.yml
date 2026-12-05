@@ -277,6 +277,20 @@ services:
       retries: 3
       start_period: 30s
 
+  # P-32: optional language-server toolchain. Never starts with the default
+  # (infra-only) or `app`/`observability` profiles — opt in explicitly.
+  lsp-full:
+    profiles: ["lsp-full"]
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.lsp-full
+      target: lsp-base
+    image: orya-agent-lsp-full:local
+    restart: unless-stopped
+    volumes:
+      - ${ORYA_WORKSPACE:-.}:/workspace
+    command: ["sleep", "infinity"]
+
   # Idempotent CREATE DATABASE langfuse on the shared postgres. The stock
   # entrypoint only runs docker-entrypoint-initdb.d on an EMPTY data dir, so an
   # existing postgres_data volume never gets the langfuse DB — this one-shot

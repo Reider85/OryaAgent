@@ -1,0 +1,27 @@
+# syntax=docker/dockerfile:1
+# P-32: optional LSP-full image — language servers on top of a slim runtime.
+# The default deploy/Dockerfile stays small (ripgrep + libpq only); enable the
+# `lsp-full` compose profile to get an environment with the P-32 servers.
+# Servers that need platform toolchains (Swift/Java/Kotlin) degrade gracefully
+# via the PATH capability check when absent.
+FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim AS lsp-base
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        nodejs npm git curl ca-certificates \
+        clangd ruby ruby-dev php-cli default-jdk libpq5 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN npm install -g --no-audit --no-fund \
+        typescript typescript-language-server pyright \
+        vscode-langservers-extracted bash-language-server \
+        yaml-language-server intelephense \
+    && gem install --no-document ruby-lsp
+
+WORKDIR /workspace
+ENV PATH="/usr/local/bin:/usr/local/lib/ruby/gems/3.1.0/bin:$PATH"
+
+# Long-lived sidecar; use `docker compose --profile lsp-full run --rm lsp-full
+# bash` to inspect the toolchain, or copy the extra stages into deploy/Dockerfile
+# when building an all-in-one API image.
+CMD ["sleep", "infinity"]

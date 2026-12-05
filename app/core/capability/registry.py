@@ -173,6 +173,39 @@ class CapabilityRegistry:
             )
         )
 
+        # P-32: formatting / organize-imports / call hierarchy.
+        for capability_id, name, description, tags in (
+            (
+                "lsp.format",
+                "LSP Format",
+                "Format a file via textDocument/formatting",
+                ["lsp", "code", "format"],
+            ),
+            (
+                "lsp.organizeImports",
+                "LSP Organize Imports",
+                "Apply the source.organizeImports code action",
+                ["lsp", "code", "refactor"],
+            ),
+            (
+                "lsp.callHierarchy",
+                "LSP Call Hierarchy",
+                "Inspect incoming/outgoing calls for a symbol",
+                ["lsp", "code", "navigation"],
+            ),
+        ):
+            self.register_capability(
+                Capability(
+                    id=capability_id,
+                    name=name,
+                    type=CapabilityType.LSP,
+                    description=description,
+                    language=None,
+                    tags=tags,
+                    config={"timeout": 20, "cache": False},
+                )
+            )
+
         # Memory capabilities
         self.register_capability(
             Capability(

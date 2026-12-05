@@ -24,6 +24,12 @@ LSP_LANGUAGES = {
     "swift",
     "php",
     "ruby",
+    "bash",
+    "yaml",
+    "json",
+    "frontend-ts",
+    "frontend-css",
+    "frontend-html",
 }
 
 # B-30 Language-specific capabilities
@@ -50,6 +56,9 @@ def create_triggers() -> dict[str, Callable[[TurnContext], bool]]:
         ),
         "lsp.diagnostics": lambda ctx: _is_language_supported(ctx.language),
         "lsp.code_action": lambda ctx: _is_language_supported(ctx.language),
+        "lsp.format": lambda ctx: _is_language_supported(ctx.language),
+        "lsp.organizeImports": lambda ctx: _is_language_supported(ctx.language),
+        "lsp.callHierarchy": lambda ctx: _is_language_supported(ctx.language),
         # B-30 Language-specific tool triggers
         "lsp_extract_method": lambda ctx: _is_java_language(ctx.language),
         "lsp_convert_to_record": lambda ctx: _is_java_language(ctx.language),
@@ -124,6 +133,9 @@ def get_tool_capabilities() -> dict[str, list[str]]:
         "lsp.rename": ["code", "language-specific"],
         "lsp.diagnostics": ["code", "language-specific"],
         "lsp.code_action": ["code", "language-specific"],
+        "lsp.format": ["code", "language-specific"],
+        "lsp.organizeImports": ["code", "language-specific"],
+        "lsp.callHierarchy": ["code", "language-specific"],
         "oriahs_search": ["search", "semantic"],
         "oriahs_index": ["search", "semantic"],
         "oriahs_health": ["system", "health"],

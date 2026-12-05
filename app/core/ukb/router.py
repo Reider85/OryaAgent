@@ -409,6 +409,9 @@ class UKBRouter:
                 "lsp.rename": "lsp.rename",
                 "lsp.diagnostics": "lsp.diagnostics",
                 "lsp.codeAction": "lsp.codeAction",
+                "lsp.format": "lsp.format",
+                "lsp.organizeImports": "lsp.organizeImports",
+                "lsp.callHierarchy": "lsp.callHierarchy",
             }
 
             if capability in capability_map:

@@ -239,6 +239,7 @@ Stop with `scripts/stop.sh` / `stop.ps1`: kills local API/UI/oriahs-mcp by PID t
 | `make stack-app` | application only (requires infrastructure) |
 | `make stack-obs` | observability only (requires infrastructure + app) |
 | `make stack-full` | alias for `make stack-up` |
+| `make stack-lsp` | optional `lsp-full` language-server sidecar (P-32) |
 
 ### Stack Management
 
@@ -827,7 +828,7 @@ Current migrations:
 
 ### Docker Compose v2 (A-10)
 
-`docker-compose.yml` ships three profiles:
+`docker-compose.yml` ships five profiles:
 
 | Profile | Services |
 | --- | --- |
@@ -835,6 +836,7 @@ Current migrations:
 | `app` | `api` (`deploy/Dockerfile`) · `chainlit` |
 | `observability` | `langfuse` (4.80.0) · `langfuse-worker` · `clickhouse` (26.9) · `minio` · `prometheus` (v3.16.0) · `grafana` (12.2.0, P-15 dashboards) · `sampler-proxy` (builds from sibling `../OryaObservability`) · `db-init` · `clickhouse-obs-init` |
 | `backup` | `backup-worker` (daily wal-g base backups, `deploy/Dockerfile.postgres`); postgres itself archives WAL continuously |
+| `lsp-full` | `lsp-full` (P-32 optional language-server toolchain, `deploy/Dockerfile.lsp-full`; `make stack-lsp`) |
 
 ```bash
 # 1. stateful infra only (default Quick Start)
@@ -852,6 +854,9 @@ docker compose up -d --build
 # Langfuse:   http://localhost:3000
 # Prometheus: http://localhost:9090
 # sampler:    http://localhost:4321/sampler/status
+
+# 4. optional P-32 language servers (never part of the default stack)
+make stack-lsp   # docker compose --profile lsp-full up -d --build
 ```
 
 The `api` container runs `orya db migrate` before `uvicorn` (idempotent); both containers have health checks and `restart: unless-stopped`. Bare `docker compose up -d` stays postgres+redis only — locked by `tests/unit/test_docker_compose.py`.
@@ -863,7 +868,7 @@ One image, two commands:
 - `api` → `uvicorn app.main:app` (default `CMD`).
 - `chainlit` → `chainlit run app/ui/chainlit_app.py` (compose overrides `command`).
 
-Multi-stage build on `ghcr.io/astral-sh/uv:python3.12-bookworm-slim`. Installs **ripgrep** (hard dep of `grep`/`glob`) and **libpq5** (for `psycopg`). `alembic.ini` + `alembic/` are copied in or `orya db migrate` fails. `postgresql-client` is installed for `pg_dump`/`pg_restore` (P-13).
+Multi-stage build on `ghcr.io/astral-sh/uv:python3.12-bookworm-slim`. Installs **ripgrep** (hard dep of `grep`/`glob`) and **libpq5** (for `psycopg`). `alembic.ini` + `alembic/` are copied in or `orya db migrate` fails. `postgresql-client` is installed for `pg_dump`/`pg_restore` (P-13). `deploy/Dockerfile.lsp-full` (`lsp-full` profile) adds clangd, TypeScript/pyright, CSS/HTML/JSON, bash, YAML, PHP and Ruby servers; missing Swift/Kotlin/Java toolchains simply degrade to read+grep.
 
 ### Backup & DR (P-13)
 
@@ -967,6 +972,18 @@ anthropic SDK gets its vendored `httpx2` fork), stamps `tcp.pool_hit` /
 | Var | Effect |
 | --- | --- |
 | `LSP_REDIS_REUSE` | Cross-process LSP server reuse via Redis — FUTURE+ no-op (default `false`) |
+| `LSP_MAX_SERVERS` | Max simultaneously running LSP servers; LRU eviction above the cap (default `6`, P-32) |
+| `LSP_IDLE_TIMEOUT_S` | Shut down an unused server after this many seconds (`0` disables, default `600`, P-32) |
+| `LSP_SERVER_CHECK_ENABLED` | Detect server binaries in PATH and degrade missing languages to read+grep (default `true`, P-32) |
+| `LSP_DISABLED_LANGUAGES` | Comma-separated language keys to disable explicitly (default empty, P-32) |
+
+P-32 adds 9 language servers (C/C++, C#, Ruby, PHP, Kotlin, Swift, Bash,
+YAML, JSON) plus `lsp_format` / `lsp_organize_imports` (write, permission-gated)
+and read-only `lsp_call_hierarchy`. Servers start on first request, idle ones
+are reaped, and `orya_lsp_tool_total{tool,language,status}` /
+`orya_lsp_server_uptime_seconds{language}` /
+`orya_lsp_language_disabled{language}` are on `/metrics`. `ORYA_*` aliases are
+accepted for every P-32 variable.
 
 The LSP client speaks the real `Content-Length` JSON-RPC framing, answers
 server→client requests (`workspace/applyEdit`, `workspace/configuration`,
@@ -987,8 +1004,9 @@ runs the matching LSP tool directly in both the tri-model and the interactive
 agent loop, skipping the executor LLM. `agent.symbolic_shortcut` spans carry
 `tool.name` / `tool.args` / `bypass_executor`; `/metrics` exposes
 `orya_symbolic_shortcut_usage` and `orya_symbolic_shortcut_fallback_total`.
-Intents whose LSP tool is unavailable (e.g. `lsp.format` before P-32) or whose
-tester verdict fails fall back to the regular executor path.
+Intents whose LSP tool is unavailable (e.g. a missing server binary) or whose
+tester verdict fails fall back to the regular executor path; since P-32 the
+`format`/`organize_imports` tools exist and pass `file_path` to the LSP seam.
 
 ### Predictive planner (P-22)
 
@@ -1600,7 +1618,7 @@ OryaAgent/
 │   ├── e2e/                     # fake-model HTTP/UI round trips
 │   └── smoke/                   # M-18 canonical tasks, scripted fake model
 ├── analytics/                   # ARCHITECT.md … ARCHITECT7.md, ROADMAP*, BACKLOG*, ADRs, spec/
-├── docker-compose.yml           # profiles: default, app, observability
+├── docker-compose.yml           # profiles: default, app, observability, backup, lsp-full
 ├── Makefile
 ├── pyproject.toml
 ├── uv.lock

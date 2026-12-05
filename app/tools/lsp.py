@@ -1,14 +1,18 @@
-"""7 LSP tools for native code intelligence."""
+"""LSP tools for native code intelligence — 7 baseline + 3 from P-32."""
 
 from __future__ import annotations
 
 import logging
-from typing import Any
+from pathlib import Path
+from typing import Annotated, Any
 
 from langchain_core.tools import tool
 
 from app.core.lsp.bus import get_lsp_bus
+from app.core.lsp.metrics import record_call
+from app.core.lsp.protocol import path_to_uri
 from app.core.lsp.refactor_recipes import get_refactor_recipes_for_language
+from app.core.observability.spans import emit_span
 from app.tools._validators import validate_path
 
 logger = logging.getLogger(__name__)
@@ -20,6 +24,59 @@ class LSPToolException(Exception):
     def __init__(self, message: str, degraded: bool = False):
         super().__init__(message)
         self.degraded = degraded
+
+
+def _degraded_result(
+    tool: str,
+    language: str,
+    reason: str,
+    file_path: Path,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return a normal-looking result for a missing/unavailable LSP server."""
+    record_call(tool, language or "unknown", "degraded")
+    emit_span(
+        span_type="lsp.call",
+        name=f"lsp.call:{tool}",
+        attributes={
+            "lsp.language": language or "unknown",
+            "lsp.method": tool,
+            "lsp.degraded": True,
+            "lsp.reason": reason,
+            **(extra or {}),
+        },
+    )
+    return {
+        "success": True,
+        "degraded": True,
+        "reason": reason,
+        "fallback": "read+grep",
+        "language": language,
+        "file_path": str(file_path),
+        **(extra or {}),
+    }
+
+
+async def _lsp_target(
+    *, file_path: str, workspace: str, tool: str
+) -> tuple[Path, str, Any] | dict[str, Any]:
+    """Validate, detect language and start the server, or degrade."""
+    resolved = validate_path(file_path)
+    workspace_path = validate_path(workspace)
+    bus = get_lsp_bus()
+    language = bus.detect_language(resolved)
+    if not language:
+        return _degraded_result(tool, "", "unsupported_file_type", resolved)
+    if not bus.registry.is_enabled(language):
+        return _degraded_result(tool, language, "language_disabled", resolved)
+    try:
+        server = await bus.ensure_server(language, workspace_path)
+    except Exception as exc:  # noqa: BLE001 - degrade, never raise into the UI
+        logger.warning("LSP server unavailable for %s: %s", language, exc)
+        return _degraded_result(
+            tool, language, f"server_unavailable:{type(exc).__name__}", resolved
+        )
+    return resolved, language, server
 
 
 @tool
@@ -392,6 +449,122 @@ async def lsp_code_action(
         raise LSPToolException(f"Code action lookup failed: {str(e)}")
 
 
+@tool
+async def lsp_format(
+    file_path: Annotated[str, "Path to the file to format"],
+    workspace: Annotated[str, "Workspace directory"] = ".",
+) -> dict[str, Any]:
+    """Format a file via ``textDocument/formatting`` (P-32, write operation)."""
+    target = await _lsp_target(
+        file_path=file_path, workspace=workspace, tool="lsp_format"
+    )
+    if isinstance(target, dict):
+        return target
+    path, language, server = target
+    try:
+        if not server.supports("textDocument/formatting"):
+            return _degraded_result(
+                "lsp_format",
+                language,
+                "formatting_unsupported",
+                path,
+                {"lsp.format.fallback": True},
+            )
+        edits = await server.formatting(path)
+        applied = await server.apply_workspace_edit(
+            {"changes": {path_to_uri(path): edits or []}}
+        )
+        status = "ok" if applied.get("applied") else "error"
+        record_call("lsp_format", language, status)
+        return {
+            "success": status == "ok",
+            "language": language,
+            "applied": applied.get("applied", False),
+            "edit_count": len(edits or []),
+            "file_path": str(path),
+        }
+    except Exception as exc:
+        record_call("lsp_format", language, "error")
+        raise LSPToolException(f"Format failed: {exc}") from exc
+
+
+@tool
+async def lsp_organize_imports(
+    file_path: Annotated[str, "Path to the file whose imports should be organized"],
+    workspace: Annotated[str, "Workspace directory"] = ".",
+) -> dict[str, Any]:
+    """Apply ``source.organizeImports`` as a WorkspaceEdit (P-32, write)."""
+    target = await _lsp_target(
+        file_path=file_path, workspace=workspace, tool="lsp_organize_imports"
+    )
+    if isinstance(target, dict):
+        return target
+    path, language, server = target
+    try:
+        result = await server.organize_imports(path)
+        status = "ok" if result.get("applied") else "degraded"
+        record_call("lsp_organize_imports", language, status)
+        return {
+            "success": result.get("applied", False),
+            "language": language,
+            "applied": result.get("applied", False),
+            "reason": result.get("reason"),
+            "file_path": str(path),
+        }
+    except Exception as exc:
+        record_call("lsp_organize_imports", language, "error")
+        raise LSPToolException(f"Organize imports failed: {exc}") from exc
+
+
+@tool
+async def lsp_call_hierarchy(
+    file_path: Annotated[str, "Path to the file with the symbol"],
+    line: Annotated[int, "Line number (0-based)"],
+    column: Annotated[int, "Column number (0-based)"],
+    direction: Annotated[str, "prepare, incoming, outgoing or both"] = "both",
+    workspace: Annotated[str, "Workspace directory"] = ".",
+) -> dict[str, Any]:
+    """Get incoming/outgoing call hierarchy for a symbol (P-32, read-only)."""
+    target = await _lsp_target(
+        file_path=file_path, workspace=workspace, tool="lsp_call_hierarchy"
+    )
+    if isinstance(target, dict):
+        return target
+    path, language, server = target
+    try:
+        if not server.supports("textDocument/prepareCallHierarchy"):
+            return _degraded_result(
+                "lsp_call_hierarchy", language, "call_hierarchy_unsupported", path
+            )
+        await server.ensure_open(path)
+        items = await server.prepare_call_hierarchy(
+            path, {"line": line, "character": column}
+        )
+        prepared = items[0] if isinstance(items, list) and items else {}
+        incoming = (
+            await server.incoming_calls(prepared)
+            if direction in {"incoming", "both"}
+            else []
+        )
+        outgoing = (
+            await server.outgoing_calls(prepared)
+            if direction in {"outgoing", "both"}
+            else []
+        )
+        record_call("lsp_call_hierarchy", language, "ok")
+        return {
+            "success": True,
+            "language": language,
+            "items": items,
+            "incoming_calls": incoming,
+            "outgoing_calls": outgoing,
+            "file_path": str(path),
+        }
+    except Exception as exc:
+        record_call("lsp_call_hierarchy", language, "error")
+        raise LSPToolException(f"Call hierarchy failed: {exc}") from exc
+
+
 # Tool definitions for LangChain
 LSP_TOOLS = [
     {
@@ -521,6 +694,61 @@ LSP_TOOLS = [
                 "file_path": {"type": "string", "description": "Path to the file"},
                 "line": {"type": "integer", "description": "Line number (0-based)"},
                 "column": {"type": "integer", "description": "Column number (0-based)"},
+                "workspace": {
+                    "type": "string",
+                    "description": "Workspace directory",
+                    "default": ".",
+                },
+            },
+            "required": ["file_path", "line", "column"],
+        },
+    },
+    {
+        "name": "lsp_format",
+        "description": "Format a file via LSP textDocument/formatting (write operation)",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "file_path": {"type": "string", "description": "Path to the file"},
+                "workspace": {
+                    "type": "string",
+                    "description": "Workspace directory",
+                    "default": ".",
+                },
+            },
+            "required": ["file_path"],
+        },
+    },
+    {
+        "name": "lsp_organize_imports",
+        "description": "Apply source.organizeImports as a WorkspaceEdit (write operation)",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "file_path": {"type": "string", "description": "Path to the file"},
+                "workspace": {
+                    "type": "string",
+                    "description": "Workspace directory",
+                    "default": ".",
+                },
+            },
+            "required": ["file_path"],
+        },
+    },
+    {
+        "name": "lsp_call_hierarchy",
+        "description": "Get incoming/outgoing call hierarchy for a symbol (read-only)",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "file_path": {"type": "string", "description": "Path to the file"},
+                "line": {"type": "integer", "description": "Line number (0-based)"},
+                "column": {"type": "integer", "description": "Column number (0-based)"},
+                "direction": {
+                    "type": "string",
+                    "description": "prepare, incoming, outgoing or both",
+                    "default": "both",
+                },
                 "workspace": {
                     "type": "string",
                     "description": "Workspace directory",

@@ -49,7 +49,7 @@ SYMBOLIC_PATTERNS: tuple[SymbolicPattern, ...] = (
             re.IGNORECASE,
         ),
         "lsp.format",
-        {"file": "file"},
+        {"file_path": "file"},
     ),
     SymbolicPattern(
         "organize_imports",
@@ -58,7 +58,7 @@ SYMBOLIC_PATTERNS: tuple[SymbolicPattern, ...] = (
             re.IGNORECASE,
         ),
         "lsp.organize_imports",
-        {"file": "file"},
+        {"file_path": "file"},
     ),
     SymbolicPattern(
         "extract_variable",
@@ -273,6 +273,10 @@ async def try_symbolic_shortcut(
     if tool is None:
         return None
     args = dict(args or {})
+    if tool in {"lsp.format", "lsp.organize_imports"} and "file" in args:
+        # P-32: LLM-mini fallback may emit the old arg name; the LSP tools
+        # take ``file_path``. Keep the execution seam consistent.
+        args.setdefault("file_path", args.pop("file"))
     available = {getattr(t, "name", None) for t in tool_list}
     tool_name = tool.replace(".", "_")
     if tool_name not in available:

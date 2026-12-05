@@ -143,11 +143,11 @@ def test_classifier_regex_acceptance_criteria() -> None:
     )
     assert classifier.classify("format src/main.py") == (
         "lsp.format",
-        {"file": "src/main.py"},
+        {"file_path": "src/main.py"},
     )
     assert classifier.classify("organize imports in src/utils.py") == (
         "lsp.organize_imports",
-        {"file": "src/utils.py"},
+        {"file_path": "src/utils.py"},
     )
     assert classifier.classify("extract variable total from src/a.py") == (
         "lsp.extract_variable",

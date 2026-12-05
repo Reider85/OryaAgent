@@ -8,8 +8,10 @@ Components:
 - LSPClient: JSON-RPC client for LSP communication (P-31 Content-Length transport)
 - LSPBaseProtocol: shared bidirectional JSON-RPC transport (P-31)
 - DiagnosticsStore: push-diagnostics cache (P-31)
+- LSPRegistry: capability detection + lazy lifecycle (P-32)
 - LSPFileWatcher: Real-time file change detection
-- 7 LSP tools: hover, definition, references, symbol_search, rename, diagnostics, code_action
+- 10 LSP tools: hover/definition/references/symbol_search/rename/diagnostics/
+  code_action + format/organize_imports/call_hierarchy (P-32)
 """
 
 from .bus import (
@@ -33,6 +35,14 @@ from .config import (
     get_test_command_for_language,
 )
 from .diagnostics import DiagnosticsStore
+from .metrics import (
+    get_lsp_stats,
+    record_call,
+    record_language_disabled,
+    record_server_start,
+    record_server_stop,
+    reset_lsp_stats,
+)
 from .protocol import (
     JSONRPCError,
     LSPBaseProtocol,
@@ -40,6 +50,7 @@ from .protocol import (
     path_to_uri,
     uri_to_path,
 )
+from .registry import LanguageDisabledError, LSPRegistry
 from .watcher import (
     LSPFileWatcher,
     get_file_watcher,
@@ -49,10 +60,13 @@ from .watcher import (
 try:
     from app.tools.lsp import (
         LSPToolException,
+        lsp_call_hierarchy,
         lsp_code_action,
         lsp_definition,
         lsp_diagnostics,
+        lsp_format,
         lsp_hover,
+        lsp_organize_imports,
         lsp_references,
         lsp_rename,
         lsp_symbol_search,
@@ -66,6 +80,9 @@ except ImportError:
     lsp_rename = None
     lsp_diagnostics = None
     lsp_code_action = None
+    lsp_format = None
+    lsp_organize_imports = None
+    lsp_call_hierarchy = None
     LSPToolException = Exception
 
 __all__ = [
@@ -77,6 +94,14 @@ __all__ = [
     "JSONRPCError",
     "UnsupportedMethodError",
     "DiagnosticsStore",
+    "LSPRegistry",
+    "LanguageDisabledError",
+    "get_lsp_stats",
+    "record_call",
+    "record_language_disabled",
+    "record_server_start",
+    "record_server_stop",
+    "reset_lsp_stats",
     "path_to_uri",
     "uri_to_path",
     "get_lsp_bus",
@@ -105,5 +130,8 @@ __all__ = [
     "lsp_rename",
     "lsp_diagnostics",
     "lsp_code_action",
+    "lsp_format",
+    "lsp_organize_imports",
+    "lsp_call_hierarchy",
     "LSPToolException",
 ]

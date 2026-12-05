@@ -77,6 +77,11 @@ degrade state.
 P-30 adds ``orya_acp_session_total`` / ``orya_acp_message_chunks_total`` /
 ``orya_acp_permission_total{decision}`` from the Agent Client Protocol server
 (``app.acp.metrics``): editor sessions, streamed chunks and permission decisions.
+P-32 adds ``orya_lsp_tool_total{tool,language,status}`` /
+``orya_lsp_server_uptime_seconds{language}`` /
+``orya_lsp_language_disabled{language}`` from the LSP registry and tool seam
+(``app.core.lsp.metrics``): tool outcomes, live server uptime and PATH-based
+degrade detection.
 """
 
 from __future__ import annotations
@@ -96,6 +101,7 @@ from app.core.experiments import get_experiment_stats
 from app.core.llm.connection_pool import get_pool_stats
 from app.core.llm.cost_router import get_switch_stats
 from app.core.llm_migration import get_migration_stats
+from app.core.lsp.metrics import get_lsp_stats
 from app.core.memory.learn_eval import get_learn_eval_report
 from app.core.observability.langfuse import get_export_stats
 from app.core.observability.span_metrics import get_span_metrics
@@ -734,6 +740,36 @@ def _render_mcp_metrics() -> list[str]:
     return lines
 
 
+def _render_lsp_metrics() -> list[str]:
+    """Render P-32 LSP tool/lifecycle series (HELP/TYPE always present)."""
+    stats = get_lsp_stats()
+    lines = [
+        "# HELP orya_lsp_tool_total LSP tool calls by tool, language and status (P-32).",
+        "# TYPE orya_lsp_tool_total counter",
+        "# HELP orya_lsp_server_uptime_seconds Uptime of running LSP servers (P-32).",
+        "# TYPE orya_lsp_server_uptime_seconds gauge",
+        "# HELP orya_lsp_language_disabled Language without a usable LSP binary (P-32).",
+        "# TYPE orya_lsp_language_disabled gauge",
+    ]
+    for (tool, language, status), count in sorted(stats["calls"].items()):
+        lines.append(
+            f'orya_lsp_tool_total{{tool="{_escape_label(tool)}",'
+            f'language="{_escape_label(language)}",'
+            f'status="{_escape_label(status)}"}} {count}'
+        )
+    for language, seconds in sorted(stats["uptime_seconds"].items()):
+        lines.append(
+            f'orya_lsp_server_uptime_seconds{{language="{_escape_label(language)}"}} '
+            f"{seconds:.3f}"
+        )
+    for language, disabled in sorted(stats["disabled"].items()):
+        lines.append(
+            f'orya_lsp_language_disabled{{language="{_escape_label(language)}"}} '
+            f"{int(bool(disabled))}"
+        )
+    return lines
+
+
 def _render_acp_metrics() -> list[str]:
     """Render the P-30 ACP session/chunk/permission counters."""
     stats = get_acp_stats()
@@ -758,7 +794,7 @@ def _render_acp_metrics() -> list[str]:
 
 @router.get("/metrics")
 async def metrics() -> Response:
-    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13), spans (P-15), prefetch (P-16), tri-model (B-25), learn-reuse (P-19), batch (P-20), symbolic shortcut (P-21), predictive planner (P-22), tournament (P-23), rerank policy (P-25), best-of-N (P-26), external MCP servers (P-28), MCP hardening (P-29), ACP server (P-30)."""
+    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13), spans (P-15), prefetch (P-16), tri-model (B-25), learn-reuse (P-19), batch (P-20), symbolic shortcut (P-21), predictive planner (P-22), tournament (P-23), rerank policy (P-25), best-of-N (P-26), external MCP servers (P-28), MCP hardening (P-29), ACP server (P-30), LSP expansion (P-32)."""
     lines = (
         _render_prometheus(get_cache_stats())
         + _render_chaos_metrics()
@@ -785,6 +821,7 @@ async def metrics() -> Response:
         + _render_batch_metrics()
         + _render_mcp_metrics()
         + _render_acp_metrics()
+        + _render_lsp_metrics()
     )
     return Response(content="\n".join(lines) + "\n", media_type=PROMETHEUS_MEDIA_TYPE)
 

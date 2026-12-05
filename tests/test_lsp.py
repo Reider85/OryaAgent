@@ -55,6 +55,7 @@ class TestLSPServerConfig:
             language="java",
             command=["jdtls"],
             file_extensions=[".java"],
+            workspace_args=["-data", "{workspace}/.jdtls"],
         )
 
         workspace = Path("/tmp/workspace")
@@ -179,13 +180,16 @@ class TestLSPBus:
         """Test bus creation."""
         bus = LSPBus()
 
-        assert len(bus.server_configs) == 6  # 6 supported languages
+        assert len(bus.server_configs) >= 14  # P-32: 19 language configs
         assert "python" in bus.server_configs
         assert "typescript" in bus.server_configs
         assert "rust" in bus.server_configs
         assert "go" in bus.server_configs
         assert "java" in bus.server_configs
         assert "lua" in bus.server_configs
+        assert "cpp" in bus.server_configs
+        assert "frontend-css" in bus.server_configs
+        assert "frontend-html" in bus.server_configs
 
     def test_detect_language(self):
         """Test language detection."""
@@ -197,6 +201,10 @@ class TestLSPBus:
         assert bus.detect_language(Path("test.go")) == "go"
         assert bus.detect_language(Path("test.java")) == "java"
         assert bus.detect_language(Path("test.lua")) == "lua"
+        assert bus.detect_language(Path("test.cpp")) == "cpp"
+        assert bus.detect_language(Path("test.css")) == "frontend-css"
+        assert bus.detect_language(Path("test.html")) == "frontend-html"
+        assert bus.detect_language(Path("test.json")) == "json"
         assert bus.detect_language(Path("test.txt")) is None
 
     def test_get_supported_languages(self):
@@ -205,7 +213,7 @@ class TestLSPBus:
 
         languages = bus.get_supported_languages()
 
-        assert len(languages) == 6
+        assert len(languages) >= 14
         assert "python" in languages
         assert "typescript" in languages
         assert "rust" in languages
@@ -218,7 +226,8 @@ class TestLSPBus:
         bus = LSPBus()
 
         assert bus.get_file_extensions("python") == [".py"]
-        assert bus.get_file_extensions("typescript") == [".ts", ".tsx", ".js", ".jsx"]
+        assert bus.get_file_extensions("typescript") == [".ts"]
+        assert bus.get_file_extensions("frontend-ts") == [".tsx", ".jsx"]
         assert bus.get_file_extensions("rust") == [".rs"]
         assert bus.get_file_extensions("go") == [".go"]
         assert bus.get_file_extensions("java") == [".java"]
@@ -540,7 +549,7 @@ class TestLSPMCP:
 
         assert server.name == "lsp-mcp"
         assert server.version == "1.0.0"
-        assert len(server.tools) == 7
+        assert len(server.tools) == 10
         assert server.initialized is False
 
     @pytest.mark.asyncio
@@ -564,7 +573,7 @@ class TestLSPMCP:
 
         tools = await server.list_tools()
 
-        assert len(tools) == 7
+        assert len(tools) == 10
         tool_names = [tool["name"] for tool in tools]
         assert "lsp.hover" in tool_names
         assert "lsp.def" in tool_names
@@ -573,6 +582,9 @@ class TestLSPMCP:
         assert "lsp.rename" in tool_names
         assert "lsp.diagnostics" in tool_names
         assert "lsp.codeAction" in tool_names
+        assert "lsp.format" in tool_names
+        assert "lsp.organizeImports" in tool_names
+        assert "lsp.callHierarchy" in tool_names
 
     @pytest.mark.asyncio
     async def test_mcp_server_call_tool(self):

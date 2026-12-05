@@ -31,6 +31,18 @@ from app.tools import (
     reindex_codebase,
     write,
 )
+from app.tools.lsp import (
+    lsp_call_hierarchy,
+    lsp_code_action,
+    lsp_definition,
+    lsp_diagnostics,
+    lsp_format,
+    lsp_hover,
+    lsp_organize_imports,
+    lsp_references,
+    lsp_rename,
+    lsp_symbol_search,
+)
 
 __all__ = [
     "get_capability_registry",
@@ -59,6 +71,9 @@ def get_tools(session_id: str | None = None) -> list:
     wait/delete pair, P-05 the git-aware reindexer and P-18 the memory search
     tool, without moving the canonical prefix).
 
+    P-32 appends the ten LSP tools (7 baseline + format/organize-imports/
+    call-hierarchy) after ``memory_search``; write tools stay permission-gated.
+
     ``session_id`` is reserved for per-session filtering (M-13+/BETA
     ``CapabilityRegistry``) and intentionally unused here: the agent loop
     calls ``get_tools(thread_id)`` (``app/core/agent.py``), so the parameter
@@ -86,5 +101,15 @@ def get_tools(session_id: str | None = None) -> list:
         oriahs_delete,
         reindex_codebase,
         memory_search,
+        lsp_hover,
+        lsp_definition,
+        lsp_references,
+        lsp_symbol_search,
+        lsp_rename,
+        lsp_diagnostics,
+        lsp_code_action,
+        lsp_format,
+        lsp_organize_imports,
+        lsp_call_hierarchy,
         *get_mcp_tools(),
     ]

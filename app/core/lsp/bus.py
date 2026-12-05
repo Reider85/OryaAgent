@@ -1,15 +1,16 @@
-"""LSP-bus + 6 LSP-servers + 7 LSP-tools for native code intelligence (P-31).
+"""LSP bus + 19 language configs + native code-intelligence tools (P-31/P-32).
 
-The transport now speaks the real Language Server Protocol framing
-(``Content-Length`` via :class:`app.core.lsp.protocol.LSPBaseProtocol`),
-handles server -> client requests (``workspace/applyEdit`` etc.), listens
-for push diagnostics (``textDocument/publishDiagnostics``) and keeps the
-server's document view in sync with ``didOpen``/``didChange``/``didSave``.
+The transport speaks real LSP framing (``Content-Length`` via
+:class:`app.core.lsp.protocol.LSPBaseProtocol`), handles server -> client
+requests, push diagnostics and ``didOpen``/``didChange``/``didSave`` sync.
+P-32 makes ``app.core.lsp.config.LANGUAGE_LSP_CONFIGS`` the only source of
+server definitions and delegates lifecycle to ``app.core.lsp.registry``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from app.core.lsp.config import LANGUAGE_LSP_CONFIGS
 from app.core.lsp.diagnostics import DiagnosticsStore
 from app.core.lsp.protocol import (
     JSONRPCError,
@@ -25,6 +27,8 @@ from app.core.lsp.protocol import (
     path_to_uri,
     uri_to_path,
 )
+from app.core.lsp.registry import LSPRegistry
+from app.core.observability.spans import timed_span
 
 logger = logging.getLogger(__name__)
 
@@ -81,12 +85,14 @@ _CLIENT_CAPABILITIES: dict[str, Any] = {
 
 
 class LSPServerConfig(BaseModel):
-    """Configuration for LSP server."""
+    """Runtime view of a :class:`LanguageLSPConfig` (P-32)."""
 
     language: str
+    server_name: str = ""
     command: list[str]
     init_options: dict[str, Any] = {}
     file_extensions: list[str] = []
+    workspace_args: list[str] = []
     workspace_root: Path | None = None
     env: dict[str, str] = {}
     timeout: int = 30
@@ -94,20 +100,29 @@ class LSPServerConfig(BaseModel):
     restart_delay: int = 5
 
     def get_command_with_args(self, workspace_root: Path) -> list[str]:
-        """Get command with workspace arguments."""
-        cmd = self.command.copy()
-
-        # Add workspace-specific arguments
-        if self.language == "java":
-            cmd.extend(["-data", str(workspace_root / ".jdtls")])
-        elif self.language == "rust":
-            cmd.extend(["--stdio"])
-        elif self.language == "go":
-            cmd.extend(["stdio"])
-        elif self.language in ["typescript", "javascript"]:
-            cmd.extend(["--stdio"])
-
+        """Build the command from the single-source-of-truth config entries."""
+        cmd = list(self.command)
+        cmd.extend(
+            arg.replace("{workspace}", str(workspace_root)).replace("/", os.sep)
+            for arg in self.workspace_args
+        )
         return cmd
+
+    @classmethod
+    def from_language_config(cls, language: str, config: Any) -> LSPServerConfig:
+        """Convert a ``LanguageLSPConfig`` into a runtime server config."""
+        return cls(
+            language=language,
+            server_name=config.server_name,
+            command=list(config.command),
+            init_options=copy.deepcopy(config.init_options),
+            file_extensions=list(config.file_extensions),
+            workspace_args=list(config.workspace_args),
+            env=dict(config.env_vars),
+            timeout=config.timeout,
+            max_restarts=config.max_restarts,
+            restart_delay=config.restart_delay,
+        )
 
 
 def _iter_workspace_edits(edit: dict[str, Any]):
@@ -215,7 +230,12 @@ class LSPClient(DiagnosticsMergeMixin):
         self.workspace_root = Path(workspace_root)
         try:
             env = os.environ.copy()
-            env.update(self.config.env)
+            env.update(
+                {
+                    key: value.replace("{workspace}", str(self.workspace_root))
+                    for key, value in self.config.env.items()
+                }
+            )
 
             cmd = self.config.get_command_with_args(self.workspace_root)
             logger.info(
@@ -557,7 +577,21 @@ class LSPClient(DiagnosticsMergeMixin):
     async def _send_request(self, method: str, params: dict[str, Any]) -> Any:
         if self._protocol is None:
             raise RuntimeError("LSP server not running")
-        return await self._protocol.send_request(method, params)
+        with timed_span(
+            span_type="lsp.call",
+            name=f"lsp.call:{method}",
+            attributes={
+                "lsp.language": self.config.language,
+                "lsp.method": method,
+                "lsp.server": self.config.server_name,
+            },
+        ) as span:
+            try:
+                return await self._protocol.send_request(method, params)
+            except Exception as exc:  # noqa: BLE001 - span status, then re-raise
+                span["status"] = "error"
+                span["lsp.error"] = type(exc).__name__
+                raise
 
     async def _send_notification(self, method: str, params: dict[str, Any]) -> None:
         if self._protocol is None:
@@ -652,6 +686,91 @@ class LSPClient(DiagnosticsMergeMixin):
             },
         )
 
+    async def formatting(
+        self, file_path: Path, options: dict[str, Any] | None = None
+    ) -> Any:
+        """P-32: ``textDocument/formatting`` (full document)."""
+        await self.ensure_open(file_path)
+        return await self._send_request(
+            "textDocument/formatting",
+            {
+                "textDocument": {"uri": path_to_uri(file_path)},
+                "options": options or {"tabSize": 4, "insertSpaces": True},
+            },
+        )
+
+    async def range_formatting(self, file_path: Path, range: dict[str, Any]) -> Any:
+        """P-32: ``textDocument/rangeFormatting``."""
+        await self.ensure_open(file_path)
+        return await self._send_request(
+            "textDocument/rangeFormatting",
+            {
+                "textDocument": {"uri": path_to_uri(file_path)},
+                "range": range,
+                "options": {"tabSize": 4, "insertSpaces": True},
+            },
+        )
+
+    async def organize_imports(self, file_path: Path) -> dict[str, Any]:
+        """P-32: apply the ``source.organizeImports`` code action atomically."""
+        await self.ensure_open(file_path)
+        uri = path_to_uri(file_path)
+        actions = await self._send_request(
+            "textDocument/codeAction",
+            {
+                "textDocument": {"uri": uri},
+                "range": {
+                    "start": {"line": 0, "character": 0},
+                    "end": {"line": 0, "character": 0},
+                },
+                "context": {
+                    "diagnostics": [],
+                    "only": ["source.organizeImports"],
+                },
+            },
+        )
+        for action in actions or []:
+            if not str(action.get("kind", "")).startswith("source.organizeImports"):
+                continue
+            edit = action.get("edit")
+            if edit:
+                return await self.apply_workspace_edit(edit)
+            command = action.get("command")
+            if command:
+                result = await self._send_request(
+                    "workspace/executeCommand",
+                    {
+                        "command": command.get("command", ""),
+                        "arguments": command.get("arguments") or [],
+                    },
+                )
+                edit = result.get("edit") if isinstance(result, dict) else None
+                if edit:
+                    return await self.apply_workspace_edit(edit)
+            return {"applied": False, "reason": "no_workspace_edit"}
+        return {"applied": False, "reason": "no_organize_imports_action"}
+
+    async def prepare_call_hierarchy(
+        self, file_path: Path, position: dict[str, int]
+    ) -> Any:
+        """P-32: ``textDocument/prepareCallHierarchy``."""
+        await self.ensure_open(file_path)
+        return await self._send_request(
+            "textDocument/prepareCallHierarchy",
+            {
+                "textDocument": {"uri": path_to_uri(file_path)},
+                "position": position,
+            },
+        )
+
+    async def incoming_calls(self, item: dict[str, Any]) -> Any:
+        """P-32: ``callHierarchy/incomingCalls`` for a prepared item."""
+        return await self._send_request("callHierarchy/incomingCalls", {"item": item})
+
+    async def outgoing_calls(self, item: dict[str, Any]) -> Any:
+        """P-32: ``callHierarchy/outgoingCalls`` for a prepared item."""
+        return await self._send_request("callHierarchy/outgoingCalls", {"item": item})
+
 
 def _extract_diagnostics(result: Any) -> list[dict[str, Any]]:
     """Normalize a pull-diagnostics result to a list of diagnostics."""
@@ -673,103 +792,38 @@ class LSPBus:
         self.server_configs: dict[str, LSPServerConfig] = {}
         self.is_running = False
 
-        # Initialize server configurations
+        # P-32: configs come from LANGUAGE_LSP_CONFIGS; the registry owns
+        # capability detection, lazy starts, idle reap and LRU eviction.
         self._initialize_server_configs()
+        self.registry = LSPRegistry(self)
 
     def _initialize_server_configs(self) -> None:
-        """Initialize LSP server configurations."""
+        """Build runtime configs from ``LANGUAGE_LSP_CONFIGS`` (P-32).
+
+        The former hard-coded six-server dict was a second source of truth:
+        it diverged on commands, extensions and options. All definitions now
+        live in ``app.core.lsp.config``.
+        """
         self.server_configs = {
-            "python": LSPServerConfig(
-                language="python",
-                command=["pyright-langserver", "--stdio"],
-                init_options={
-                    "python.analysis.autoImportCompletions": True,
-                    "python.analysis.typeCheckingMode": "standard",
-                },
-                file_extensions=[".py"],
-                env={"PYTHONPATH": os.getcwd()},
-            ),
-            "typescript": LSPServerConfig(
-                language="typescript",
-                command=["typescript-language-server", "--stdio"],
-                init_options={
-                    "preferences": {
-                        "importModuleSpecifierPreference": "relative",
-                        "jsxAttributeCompletionStyle": "auto",
-                    },
-                    "typescript": {
-                        "preferences": {
-                            "includePackageJsonAutoImports": "on",
-                        },
-                    },
-                },
-                file_extensions=[".ts", ".tsx", ".js", ".jsx"],
-            ),
-            "rust": LSPServerConfig(
-                language="rust",
-                command=["rust-analyzer"],
-                init_options={
-                    "cargo": {
-                        "loadOutDirsFromCheck": True,
-                    },
-                    "procMacro": {
-                        "enable": True,
-                    },
-                },
-                file_extensions=[".rs"],
-            ),
-            "go": LSPServerConfig(
-                language="go",
-                command=["gopls", "stdio"],
-                init_options={
-                    "staticcheck": True,
-                    "ui.diagnostic.staticcheck": True,
-                },
-                file_extensions=[".go"],
-            ),
-            "java": LSPServerConfig(
-                language="java",
-                command=["jdtls"],
-                init_options={
-                    "java": {
-                        "configuration": {
-                            "runtimes": [
-                                {
-                                    "name": "JavaSE-17",
-                                    "path": "/usr/lib/jvm/java-17-openjdk-amd64",
-                                }
-                            ],
-                        },
-                    },
-                },
-                file_extensions=[".java"],
-            ),
-            "lua": LSPServerConfig(
-                language="lua",
-                command=["lua-language-server"],
-                init_options={
-                    "Lua.workspace.library": {
-                        "/usr/share/lua/5.4/?.lua": True,
-                        "/usr/share/lua/5.4/?/init.lua": True,
-                    },
-                },
-                file_extensions=[".lua"],
-            ),
+            language: LSPServerConfig.from_language_config(language, config)
+            for language, config in LANGUAGE_LSP_CONFIGS.items()
         }
 
     async def start(self) -> None:
-        """Start LSP bus."""
+        """Start LSP bus (no servers: P-32 starts them lazily)."""
         if self.is_running:
             return
 
+        self.registry.rescan()
         self.is_running = True
         logger.info("LSP bus started")
 
     async def stop(self) -> None:
-        """Stop LSP bus."""
+        """Stop LSP bus and all running servers."""
         if not self.is_running:
             return
 
+        await self.registry.stop()
         for server in self.servers.values():
             await server.stop()
 
@@ -778,7 +832,11 @@ class LSPBus:
         logger.info("LSP bus stopped")
 
     async def ensure_server(self, language: str, workspace: Path) -> LSPClient:
-        """Ensure LSP server is running for language."""
+        """Ensure LSP server is running for language (P-32 registry seam)."""
+        return await self.registry.ensure_server(language, workspace)
+
+    async def _start_server(self, language: str, workspace: Path) -> LSPClient:
+        """Spawn one server — called only by :class:`LSPRegistry`."""
         if language not in self.server_configs:
             raise ValueError(f"Unsupported language: {language}")
 

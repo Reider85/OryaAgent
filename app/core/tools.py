@@ -34,10 +34,13 @@ from app.tools.edit import edit
 from app.tools.glob import glob
 from app.tools.grep import grep
 from app.tools.lsp import (
+    lsp_call_hierarchy,
     lsp_code_action,
     lsp_definition,
     lsp_diagnostics,
+    lsp_format,
     lsp_hover,
+    lsp_organize_imports,
     lsp_references,
     lsp_rename,
     lsp_symbol_search,
@@ -78,6 +81,9 @@ def get_tools(session_id: str | None = None) -> list[BaseTool]:
         lsp_rename,
         lsp_diagnostics,
         lsp_code_action,
+        lsp_format,
+        lsp_organize_imports,
+        lsp_call_hierarchy,
         ukb_lookup,
         retrieval_orchestrate,
         oriahs_health,

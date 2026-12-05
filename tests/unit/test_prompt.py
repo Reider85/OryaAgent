@@ -19,6 +19,7 @@ from app.core.prompt import (
     build_system_prompt,
     format_memory_block,
     identity_block,
+    lsp_capabilities_block,
     memory_retrieval_block,
     project_context_block,
     tool_descriptions,
@@ -101,6 +102,30 @@ def test_memory_retrieval_block_present():
     assert "memory_search" in block
     assert "Do not call it on" in block
     assert block in build_system_prompt({"messages": []}, [echo])[0].content
+
+
+def test_lsp_capabilities_block_is_dynamic(monkeypatch):
+    """P-32: available languages live after the cacheable prefix."""
+    from types import SimpleNamespace
+
+    import app.core.lsp.bus as lsp_bus
+
+    monkeypatch.setattr(
+        lsp_bus,
+        "get_lsp_bus",
+        lambda: SimpleNamespace(
+            registry=SimpleNamespace(get_available_languages=lambda: ["python"])
+        ),
+    )
+    block = lsp_capabilities_block()
+
+    assert "# LSP Capabilities" in block
+    assert "Available languages: python" in block
+    content = build_system_prompt({"messages": []}, [echo])[0].content
+    assert block in content
+    assert content.index("# Untrusted Content Policy") < content.index(
+        "# LSP Capabilities"
+    )
 
 
 def test_behavior_rules_include_failure_recovery_rule():

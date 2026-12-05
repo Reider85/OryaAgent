@@ -65,7 +65,19 @@ logger = logging.getLogger(__name__)
 PERMISSION_MODES = ("strict", "permissive", "auto")
 
 #: Tools that require approval under the ``strict`` policy (PROMPT_MVP M-13).
-STRICT_INTERRUPT_TOOLS = frozenset({"write", "edit", "bash"})
+STRICT_INTERRUPT_TOOLS = frozenset(
+    {
+        "write",
+        "edit",
+        "bash",
+        "lsp_format",
+        "lsp_organize_imports",
+        "lsp_rename",
+        "lsp.format",
+        "lsp.organize_imports",
+        "lsp.rename",
+    }
+)
 
 #: ``permissive`` only interrupts bash commands that look destructive.
 PERMISSIVE_BASH_RE = re.compile(r"\b(rm|mv|sudo)\b")
@@ -222,6 +234,12 @@ DEFAULT_ALLOW_RULES = (
         pattern=r".*",
         action="allow",
         description="git-aware codebase reindex (P-05)",
+    ),
+    Rule(
+        tool="lsp_call_hierarchy",
+        pattern=r".*",
+        action="allow",
+        description="read-only LSP call hierarchy (P-32)",
     ),
 )
 

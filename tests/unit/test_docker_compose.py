@@ -15,6 +15,7 @@ DOCKERFILE_PATH = REPO_ROOT / "deploy" / "Dockerfile"
 
 INFRA_SERVICES = {"postgres", "redis"}
 APP_SERVICES = {"api", "chainlit", "oriahs-mcp", "judge-mcp"}
+LSP_SERVICES = {"lsp-full"}
 OBSERVABILITY_SERVICES = {
     "db-init",
     "clickhouse",
@@ -42,7 +43,7 @@ def test_compose_file_exists():
 
 def test_required_services_present():
     services = _services()
-    expected = INFRA_SERVICES | APP_SERVICES | OBSERVABILITY_SERVICES
+    expected = INFRA_SERVICES | APP_SERVICES | OBSERVABILITY_SERVICES | LSP_SERVICES
     assert expected <= set(services), f"missing services: {expected - set(services)}"
 
 
@@ -55,6 +56,21 @@ def test_default_profile_starts_infra_only():
                 f"service {name!r} has no profiles — a bare `docker compose up -d` "
                 "would start it; only postgres/redis may do that (A-10)"
             )
+
+
+def test_p32_lsp_full_is_an_optional_profile():
+    """P-32: the language-server toolchain never joins the default stack."""
+    services = _services()
+    for name in LSP_SERVICES:
+        assert services[name]["profiles"] == ["lsp-full"]
+    lsp = services["lsp-full"]
+    assert lsp["build"]["dockerfile"] == "deploy/Dockerfile.lsp-full"
+    assert lsp["build"]["target"] == "lsp-base"
+    dockerfile = REPO_ROOT / "deploy" / "Dockerfile.lsp-full"
+    text = dockerfile.read_text(encoding="utf-8")
+    assert "clangd" in text
+    assert "typescript-language-server" in text
+    assert "vscode-langservers-extracted" in text
 
 
 def test_app_services_behind_app_profile():

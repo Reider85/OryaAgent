@@ -36,6 +36,9 @@ class UKBConfig:
             "lsp.rename": "lsp",
             "lsp.diagnostics": "lsp",
             "lsp.codeAction": "lsp",
+            "lsp.format": "lsp",
+            "lsp.organizeImports": "lsp",
+            "lsp.callHierarchy": "lsp",
             "memory.semantic": "memory",
             "memory.lexical": "memory",
         }

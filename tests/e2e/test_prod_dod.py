@@ -729,3 +729,14 @@ def test_dod_v7_power_features(
     if not _module_available(module, symbol):
         pytest.skip(f"{ticket} is not implemented yet")
     assert metric in client.get("/metrics").text
+
+
+def test_dod_p32_lsp_metrics_declared(client: TestClient) -> None:
+    """P-32: LSP tool/lifecycle metric families are always on /metrics."""
+    body = client.get("/metrics").text
+    for metric in (
+        "orya_lsp_tool_total",
+        "orya_lsp_server_uptime_seconds",
+        "orya_lsp_language_disabled",
+    ):
+        assert f"# HELP {metric} " in body

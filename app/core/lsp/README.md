@@ -1,15 +1,16 @@
 # LSP-native Implementation
 
-This implementation provides LSP-native integration for OryaAgent BETA phase, featuring 6 LSP servers, 7 LSP tools, and file watching capabilities.
+This implementation provides LSP-native integration for OryaAgent, featuring 19 language configurations (P-32), 10 LSP tools, lazy server lifecycle and file watching capabilities.
 
 ## Overview
 
-LSP-native integration provides sub-ms latency + 100-500 tokens on code operations by leveraging Language Server Protocol directly instead of file reading + grep operations. This implementation supports 6 major programming languages with their respective LSP servers.
+LSP-native integration provides sub-ms latency + 100-500 tokens on code operations by leveraging Language Server Protocol directly instead of file reading + grep operations. P-32 expands the single-source-of-truth config to 19 language keys (9 new servers plus the `frontend` split into TypeScript/CSS/HTML).
 
 ## Key Features
 
-- **6 LSP Servers**: Python, TypeScript, Rust, Go, Java, Lua
-- **7 LSP Tools**: Hover, Definition, References, Symbol Search, Rename, Diagnostics, Code Actions
+- **19 LSP language configs**: Python, TypeScript, JavaScript, Rust, Go, Java, Lua, C/C++, C#, Ruby, PHP, Kotlin, Swift, Bash, YAML, JSON, frontend-ts/css/html
+- **10 LSP Tools**: Hover, Definition, References, Symbol Search, Rename, Diagnostics, Code Actions, Format, Organize Imports, Call Hierarchy
+- **Lazy lifecycle (P-32)**: PATH capability detection, first-request start, idle reap, LRU cap; missing servers degrade to read+grep
 - **File Watching**: Real-time file change detection with `textDocument/didChange`
 - **MCP Integration**: LSP tools exposed as MCP server
 - **Auto-restart**: Automatic server restart with configurable limits
@@ -44,11 +45,13 @@ app/core/lsp/
 ├── config.py                  # Per-language server configurations
 ├── protocol.py                # Content-Length JSON-RPC transport (P-31)
 ├── diagnostics.py             # Push-diagnostics cache + wait (P-31)
+├── registry.py                # Capability detection + lazy lifecycle (P-32)
+├── metrics.py                 # Prometheus counters (P-32)
 ├── watcher.py                 # File watcher integration
 └── README.md                  # This documentation
 
 app/tools/
-└── lsp.py                     # 7 LSP tools
+└── lsp.py                     # 10 LSP tools
 
 app/mcp/
 └── lsp_mcp.py                # MCP server wrapper
@@ -138,11 +141,24 @@ result = await handler.handle_call_tool(
 | Language | LSP Server | File Extensions | Commands |
 |----------|------------|----------------|----------|
 | Python | `pyright-langserver` | `.py` | `pyright-langserver --stdio` |
-| TypeScript | `typescript-language-server` | `.ts`, `.tsx`, `.js`, `.jsx` | `typescript-language-server --stdio` |
+| TypeScript | `typescript-language-server` | `.ts` | `typescript-language-server --stdio` |
+| JavaScript | `typescript-language-server` | `.js`, `.mjs`, `.cjs` | `typescript-language-server --stdio` |
+| frontend-ts | `typescript-language-server` | `.tsx`, `.jsx` | `typescript-language-server --stdio` |
+| frontend-css | `vscode-css-language-server` | `.css` | `vscode-css-language-server --stdio` |
+| frontend-html | `vscode-html-language-server` | `.html` | `vscode-html-language-server --stdio` |
 | Rust | `rust-analyzer` | `.rs` | `rust-analyzer` |
 | Go | `gopls` | `.go` | `gopls stdio` |
-| Java | `jdtls` | `.java` | `jdtls` |
+| Java | `jdtls` | `.java` | `jdtls -data {workspace}/.jdtls` |
 | Lua | `lua-language-server` | `.lua` | `lua-language-server` |
+| C/C++ | `clangd` | `.c`, `.h`, `.cpp`, `.hpp`, `.cc` | `clangd --background-index` |
+| C# | `csharp-ls` | `.cs` | `csharp-ls` |
+| Ruby | `ruby-lsp` | `.rb` | `ruby-lsp` |
+| PHP | `intelephense` | `.php` | `intelephense --stdio` |
+| Kotlin | `kotlin-lsp` | `.kt`, `.kts` | `kotlin-lsp` |
+| Swift | `sourcekit-lsp` | `.swift` | `sourcekit-lsp` |
+| Bash | `bash-language-server` | `.sh`, `.bash` | `bash-language-server start` |
+| YAML | `yaml-language-server` | `.yml`, `.yaml` | `yaml-language-server --stdio` |
+| JSON | `vscode-json-language-server` | `.json` | `vscode-json-language-server --stdio` |
 
 ## LSP Tools
 
@@ -193,6 +209,27 @@ Get available code actions at the given position.
 
 ```python
 result = await lsp_code_action("file.py", 10, 20, "/workspace")
+```
+
+### 8. lsp_format (P-32, write)
+Format a file and apply the resulting WorkspaceEdit. Needs permission approval.
+
+```python
+result = await lsp_format("file.py", "/workspace")
+```
+
+### 9. lsp_organize_imports (P-32, write)
+Apply the `source.organizeImports` code action as a WorkspaceEdit. Needs permission approval.
+
+```python
+result = await lsp_organize_imports("file.py", "/workspace")
+```
+
+### 10. lsp_call_hierarchy (P-32, read-only)
+Get incoming/outgoing calls for the symbol at a position.
+
+```python
+result = await lsp_call_hierarchy("file.py", 10, 20, "both", "/workspace")
 ```
 
 ## Configuration

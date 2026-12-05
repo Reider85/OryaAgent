@@ -1,4 +1,4 @@
-.PHONY: dev ui test lint clean install format check check-lint check-format check-type setup db-up db-migrate db-downgrade db-current db-down redis-up redis-down stack-up stack-down stack-infra stack-app stack-obs stack-full version backup backup-list backup-verify backup-restore backup-prune backup-archive backup-s3-prune stack-backup
+.PHONY: dev ui test lint clean install format check check-lint check-format check-type setup db-up db-migrate db-downgrade db-current db-down redis-up redis-down stack-up stack-down stack-infra stack-app stack-obs stack-full stack-lsp version backup backup-list backup-verify backup-restore backup-prune backup-archive backup-s3-prune stack-backup
 
 # Install dependencies
 install:
@@ -101,6 +101,10 @@ stack-app:
 # Observability only (requires infrastructure + app)
 stack-obs:
 	docker compose --profile observability up -d --build
+
+# P-32: optional LSP toolchain sidecar (never part of the default stack)
+stack-lsp:
+	docker compose --profile lsp-full up -d --build
 
 # Alias for full stack (backward compatibility)
 stack-full: stack-up

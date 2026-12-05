@@ -1253,6 +1253,45 @@ class Settings(BaseSettings):
             "currently a no-op; the misleading pid cache was removed"
         ),
     )
+    # PRODUCTION: LSP expansion (P-32)
+    lsp_max_servers: int = Field(
+        default=6,
+        ge=1,
+        validation_alias=AliasChoices("LSP_MAX_SERVERS", "ORYA_LSP_MAX_SERVERS"),
+        description=(
+            "P-32: maximum simultaneously running LSP servers; exceeding it "
+            "evicts the least recently used server (never the requested one)"
+        ),
+    )
+    lsp_idle_timeout_s: float = Field(
+        default=600.0,
+        ge=0,
+        validation_alias=AliasChoices("LSP_IDLE_TIMEOUT_S", "ORYA_LSP_IDLE_TIMEOUT_S"),
+        description=(
+            "P-32: shut down an LSP server after this many seconds without a "
+            "request (0 disables idle reaping)"
+        ),
+    )
+    lsp_server_check_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices(
+            "LSP_SERVER_CHECK_ENABLED", "ORYA_LSP_SERVER_CHECK_ENABLED"
+        ),
+        description=(
+            "P-32: detect LSP binaries in PATH at session start; missing ones "
+            "degrade the language to read+grep instead of raising (kill-switch)"
+        ),
+    )
+    lsp_disabled_languages: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "LSP_DISABLED_LANGUAGES", "ORYA_LSP_DISABLED_LANGUAGES"
+        ),
+        description=(
+            "P-32: comma-separated language keys to disable explicitly "
+            "(e.g. 'cpp,swift'), independent of PATH detection"
+        ),
+    )
     # PRODUCTION: predictive planner (P-22)
     predictive_planner_enabled: bool = Field(
         default=False,

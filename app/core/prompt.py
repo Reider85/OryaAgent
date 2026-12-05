@@ -226,9 +226,33 @@ def stable_project_context_block(memory_dir: Path | None = None) -> str:
     )
 
 
+def lsp_capabilities_block() -> str:
+    """P-32: dynamic note on which LSP languages are actually usable.
+
+    Binary availability is host-specific, so this stays after the cacheable
+    prefix — it must never change the P-09 epoch fingerprint.
+    """
+    try:
+        from app.core.lsp.bus import get_lsp_bus
+
+        languages = get_lsp_bus().registry.get_available_languages()
+    except Exception:  # noqa: BLE001 - never fail the prompt on LSP issues
+        languages = []
+    available = ", ".join(languages) if languages else "none (use read/grep)"
+    return (
+        "# LSP Capabilities\n"
+        f"Available languages: {available}\n"
+        "Tools: lsp_format / lsp_organize_imports (write, need permission), "
+        "lsp_call_hierarchy (read-only)"
+    )
+
+
 def dynamic_context_block(workspace: Path | None = None) -> str:
     """P-09: dynamic tail — re-rendered on every turn, never cached."""
-    return f"# Workspace State\nGit status:\n{_git_status_line(workspace)}"
+    return (
+        f"# Workspace State\nGit status:\n{_git_status_line(workspace)}"
+        f"\n\n{lsp_capabilities_block()}"
+    )
 
 
 def behavior_rules_block() -> str:

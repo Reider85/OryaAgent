@@ -8,10 +8,13 @@ from typing import Any
 from app.core.lsp.bus import get_lsp_bus
 from app.tools._validators import validate_path
 from app.tools.lsp import (
+    lsp_call_hierarchy,
     lsp_code_action,
     lsp_definition,
     lsp_diagnostics,
+    lsp_format,
     lsp_hover,
+    lsp_organize_imports,
     lsp_references,
     lsp_rename,
     lsp_symbol_search,
@@ -34,6 +37,9 @@ class LSPMCPServer:
             "lsp.rename": lsp_rename,
             "lsp.diagnostics": lsp_diagnostics,
             "lsp.codeAction": lsp_code_action,
+            "lsp.format": lsp_format,
+            "lsp.organizeImports": lsp_organize_imports,
+            "lsp.callHierarchy": lsp_call_hierarchy,
         }
         self.initialized = False
 
@@ -89,6 +95,11 @@ class LSPMCPServer:
                                 "description": "Maximum number of results",
                                 "default": 10,
                             },
+                            "direction": {
+                                "type": "string",
+                                "description": "Call hierarchy direction",
+                                "default": "both",
+                            },
                         },
                     },
                 }
@@ -130,6 +141,8 @@ class LSPMCPServer:
                 kwargs["include_declaration"] = arguments["include_declaration"]
             if "limit" in arguments:
                 kwargs["limit"] = arguments["limit"]
+            if "direction" in arguments:
+                kwargs["direction"] = arguments["direction"]
 
             # Call the tool function (LangChain tools go through ainvoke).
             from langchain_core.tools import BaseTool
