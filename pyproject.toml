@@ -48,6 +48,8 @@ dependencies = [
     "prometheus-client>=0.26.0",
     "tree-sitter>=0.20.4,<0.21.0",
     "tree-sitter-languages>=1.10.0",
+    "beautifulsoup4>=4.15.0",
+    "markdownify>=1.2.4",
 ]
 
 [project.optional-dependencies]

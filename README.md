@@ -1305,6 +1305,21 @@ require approval in `auto` mode; the deny-list is always enforced.
 | `ORYA_SANDBOX_MAX_PROCESSES` | Max processes in the job (default 10) |
 | `ORYA_SANDBOX_TMP_DIR` | Sandbox temp dir (default `~/.orya/sandbox`) |
 
+### Web tools (P-33)
+
+`web_search` and `web_fetch` give the agent read-only internet access. Both
+results are framed as untrusted content, scanned for prompt injection and
+cached for 15 minutes. `web_fetch` rejects private/loopback/link-local URLs
+and redirects (SSRF), caps the body at 2 MB and the timeout at 15 s.
+
+| Var | Effect |
+| --- | --- |
+| `ORYA_WEB_SEARCH_PROVIDER` | `tavily` / `brave` / `serper` / `duckduckgo` (default); missing key falls back to duckduckgo |
+| `ORYA_TAVILY_API_KEY` / `TAVILY_API_KEY` | Tavily API key |
+| `ORYA_BRAVE_API_KEY` / `BRAVE_API_KEY` | Brave Search API key |
+| `ORYA_SERPER_API_KEY` / `SERPER_API_KEY` | Serper API key |
+| `ORYA_WEB_FETCH_ALLOWLIST` | CSV/JSON of hosts fetchable without approval (empty = unrestricted); others go through the human node |
+
 ### Database & Redis
 
 | Var | Effect |

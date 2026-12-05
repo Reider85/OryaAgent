@@ -35,6 +35,7 @@ from app.tools.bash import (
     _truncate_stream,
 )
 from app.tools.read import DEFAULT_MAX_LINES
+from tests.integration.test_tools_integration import EXPECTED_NAMES
 
 # The package re-exports the tool objects under the same names, so the
 # modules themselves are loaded via importlib (MVP-POLISH-8 split).
@@ -380,22 +381,7 @@ async def test_write_eagerly_invalidates_cached_read_entries(tmp_path: Path):
 def test_get_tools_returns_read_write_edit_bash_grep_glob():
     tools = get_tools("session-1")
 
-    assert [t.name for t in tools] == [
-        "read",
-        "write",
-        "edit",
-        "bash",
-        "grep",
-        "glob",
-        "oriahs_health",
-        "oriahs_search",
-        "oriahs_index",
-        "code_chunker",
-        "oriahs_wait_index",
-        "oriahs_delete",
-        "reindex_codebase",
-        "memory_search",
-    ]
+    assert [t.name for t in tools] == EXPECTED_NAMES
 
 
 def test_build_graph_binds_tools_when_supported():
@@ -413,22 +399,7 @@ def test_build_graph_binds_tools_when_supported():
     build_graph(get_tools(), model)
 
     assert model.bound is not None
-    assert [t.name for t in model.bound] == [
-        "read",
-        "write",
-        "edit",
-        "bash",
-        "grep",
-        "glob",
-        "oriahs_health",
-        "oriahs_search",
-        "oriahs_index",
-        "code_chunker",
-        "oriahs_wait_index",
-        "oriahs_delete",
-        "reindex_codebase",
-        "memory_search",
-    ]
+    assert [t.name for t in model.bound] == EXPECTED_NAMES
 
 
 def test_build_graph_falls_back_without_bind_tools():

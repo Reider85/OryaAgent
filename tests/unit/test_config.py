@@ -60,6 +60,9 @@ _MANAGED_ENV_VARS = frozenset(
         "PREDICTIVE_HEAT_TTL_S",
         "PREDICTIVE_FALSE_POSITIVE_PENALTY",
         "PREDICTIVE_DPO_INTERVAL",
+        "TAVILY_API_KEY",
+        "BRAVE_API_KEY",
+        "SERPER_API_KEY",
     }
 )
 

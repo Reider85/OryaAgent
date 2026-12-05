@@ -57,6 +57,7 @@ import yaml
 from app.core.agents_md.confinement import is_protected_file
 from app.core.config import Settings, get_settings
 from app.core.observability.spans import emit_span
+from app.tools._validators import hostname_of
 from app.tools.sandbox import is_sensitive_path, sandbox_capability
 
 logger = logging.getLogger(__name__)
@@ -241,6 +242,18 @@ DEFAULT_ALLOW_RULES = (
         action="allow",
         description="read-only LSP call hierarchy (P-32)",
     ),
+    Rule(
+        tool="web_search",
+        pattern=r".*",
+        action="allow",
+        description="read-only public web search (P-33)",
+    ),
+    Rule(
+        tool="web_fetch",
+        pattern=r".*",
+        action="allow",
+        description="read-only public web fetch (P-33)",
+    ),
 )
 
 
@@ -337,6 +350,17 @@ def _rule_text(tool_name: str, args: Mapping[str, Any]) -> str:
     return json.dumps(args, sort_keys=True, default=str)
 
 
+def _web_fetch_host_allowed(url: str) -> bool:
+    """P-33: empty allowlist = unrestricted; otherwise exact/subdomain match."""
+    allowed = [host.lower() for host in get_settings().web_fetch_allowlist_list]
+    if not allowed:
+        return True
+    host = hostname_of(url)
+    if not host:
+        return False
+    return any(host == name or host.endswith(f".{name}") for name in allowed)
+
+
 def _session_allowed_tools(session_state: Mapping[str, Any] | None) -> set[str]:
     """Extract the ``allowed_tools`` set from a session-state mapping."""
     if not session_state:
@@ -410,6 +434,17 @@ class PermissionPolicy:
                 # A-03: Emit permission audit span for deny (with security incident)
                 self._emit_permission_span(name, decision, text)
                 return decision
+
+        # P-33: a configured domain allowlist wins over session/allow rules —
+        # an unknown host goes through the human node (approval is per-call).
+        if name == "web_fetch" and not _web_fetch_host_allowed(
+            str(args.get("url", ""))
+        ):
+            decision = Decision(
+                "ask", "web_fetch host not in ORYA_WEB_FETCH_ALLOWLIST", no_persist=True
+            )
+            self._emit_permission_span(name, decision, text)
+            return decision
 
         if name in {"write", "edit"} and is_protected_file(str(args.get("path", ""))):
             decision = Decision(

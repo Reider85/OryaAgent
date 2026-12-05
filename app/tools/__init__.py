@@ -21,6 +21,8 @@ from app.tools.oriahs_search import oriahs_search
 from app.tools.oriahs_wait_index import oriahs_wait_index
 from app.tools.read import read
 from app.tools.reindex_codebase import reindex_codebase
+from app.tools.web_fetch import web_fetch
+from app.tools.web_search import web_search
 from app.tools.write import write
 
 __all__ = [
@@ -37,5 +39,7 @@ __all__ = [
     "oriahs_wait_index",
     "read",
     "reindex_codebase",
+    "web_fetch",
+    "web_search",
     "write",
 ]

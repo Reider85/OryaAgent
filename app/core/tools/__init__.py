@@ -29,6 +29,8 @@ from app.tools import (
     oriahs_wait_index,
     read,
     reindex_codebase,
+    web_fetch,
+    web_search,
     write,
 )
 from app.tools.lsp import (
@@ -111,5 +113,7 @@ def get_tools(session_id: str | None = None) -> list:
         lsp_format,
         lsp_organize_imports,
         lsp_call_hierarchy,
+        web_search,
+        web_fetch,
         *get_mcp_tools(),
     ]

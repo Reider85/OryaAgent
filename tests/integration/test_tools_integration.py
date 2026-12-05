@@ -45,7 +45,8 @@ lsp_module = importlib.import_module("app.tools.lsp")
 # ``oriahs_search``, P-02 appends ``oriahs_index``, P-03 appends
 # ``code_chunker``, P-04 appends the wait/delete pair and P-05 the
 # git-aware reindexer and P-18 memory_search. P-32 appends the ten LSP
-# tools (7 baseline + format/organize_imports/call_hierarchy).
+# tools (7 baseline + format/organize_imports/call_hierarchy); P-33 appends
+# web_search / web_fetch.
 EXPECTED_NAMES = [
     "read",
     "write",
@@ -71,6 +72,8 @@ EXPECTED_NAMES = [
     "lsp_format",
     "lsp_organize_imports",
     "lsp_call_hierarchy",
+    "web_search",
+    "web_fetch",
 ]
 
 EXPECTED_MCP_NAMES = ["mcp__stub__read_file"]
@@ -101,6 +104,8 @@ EXPECTED_REQUIRED_ARGS = {
     "lsp_format": {"file_path"},
     "lsp_organize_imports": {"file_path"},
     "lsp_call_hierarchy": {"file_path", "line", "column"},
+    "web_search": {"query"},
+    "web_fetch": {"url"},
 }
 
 

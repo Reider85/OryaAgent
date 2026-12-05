@@ -1846,6 +1846,33 @@ class Settings(BaseSettings):
         description="P-27: output cap of trusted !`shell` substitutions",
     )
 
+    # P-33: web tools. Env-only knobs (no ~/.orya/config.yaml fallback).
+    web_search_provider: str = Field(
+        default="duckduckgo",
+        validation_alias=AliasChoices("ORYA_WEB_SEARCH_PROVIDER"),
+        description="Web search provider: tavily|brave|serper|duckduckgo (P-33).",
+    )
+    web_search_tavily_api_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("ORYA_TAVILY_API_KEY", "TAVILY_API_KEY"),
+        description="P-33: Tavily search API key (missing -> duckduckgo fallback).",
+    )
+    web_search_brave_api_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("ORYA_BRAVE_API_KEY", "BRAVE_API_KEY"),
+        description="P-33: Brave search API key (missing -> duckduckgo fallback).",
+    )
+    web_search_serper_api_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("ORYA_SERPER_API_KEY", "SERPER_API_KEY"),
+        description="P-33: Serper search API key (missing -> duckduckgo fallback).",
+    )
+    web_fetch_allowlist: str = Field(
+        default="",
+        validation_alias=AliasChoices("ORYA_WEB_FETCH_ALLOWLIST"),
+        description="P-33: CSV/JSON of hosts fetchable without approval (empty = all).",
+    )
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
@@ -1975,6 +2002,14 @@ class Settings(BaseSettings):
     def rate_limit_trusted_list(self) -> list[str]:
         """``rate_limit_trusted_clients`` as a list of user ids / client IPs."""
         return parse_env_list(self.rate_limit_trusted_clients)
+
+    @property
+    def web_fetch_allowlist_list(self) -> list[str]:
+        """P-33: normalized ``web_fetch_allowlist`` hosts (empty = unrestricted)."""
+        return [
+            host.lower().removeprefix("*.").rstrip(".")
+            for host in parse_env_list(self.web_fetch_allowlist)
+        ]
 
     def prod_warnings(self) -> list[str]:
         """Non-fatal production-readiness notes (A-12; ``orya config check``).
