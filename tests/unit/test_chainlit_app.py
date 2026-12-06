@@ -1069,6 +1069,7 @@ async def test_show_settings_panel_uses_real_input_widgets(
         "Permission Mode",
         "Allow List",
         "Working directory",
+        "Slash Commands",
     }
     assert isinstance(by_id["Provider"], Select)
     assert by_id["Provider"].values == ["Auto", "glm", "openai"]

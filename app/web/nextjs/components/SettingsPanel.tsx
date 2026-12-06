@@ -1,5 +1,3 @@
-"""Settings panel component for Next.js Web UI."""
-
 import React, { useState, useEffect } from 'react';
 import { useWebSocket } from '../components/WebSocketContext';
 import { Save, RefreshCw, Database, Key, Monitor, Bell } from 'lucide-react';

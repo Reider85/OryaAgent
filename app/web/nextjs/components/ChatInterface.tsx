@@ -1,8 +1,8 @@
-"""Enhanced chat interface with WebSocket streaming for B-15."""
-
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useWebSocket } from './WebSocketContext';
 import { WebSocketMessage, MessageType } from '../types/websocket';
+import { TurnOptions } from './chatApi';
+import { FALLBACK_COMMANDS, SlashMenu } from './SlashMenu';
 import { Send, Bot, User, AlertCircle, Loader2 } from 'lucide-react';
 
 interface ChatMessage {
@@ -14,7 +14,9 @@ interface ChatMessage {
   position?: number;
   total_tokens?: number;
   tool_name?: string;
+  tool_args?: Record<string, any>;
   tool_result?: any;
+  error_message?: string;
   status?: string;
 }
 
@@ -33,11 +35,15 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
     messages, 
     sendChatMessage, 
     sendStreamRequest,
+    resumeChat,
     connectionStatus 
   } = useWebSocket();
   
   const [inputValue, setInputValue] = useState('');
   const [isTyping, setIsTyping] = useState(false);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [slashCount, setSlashCount] = useState(0);
+  const [interruptPending, setInterruptPending] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -93,6 +99,54 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
     }
   }, [messages]);
 
+  useEffect(() => {
+    const last = messages[messages.length - 1];
+    if (!last) {
+      return;
+    }
+    if (last.type === MessageType.STATUS && last.status === 'interrupted') {
+      setInterruptPending(true);
+      setIsTyping(false);
+    } else if (
+      last.type === MessageType.STREAM_COMPLETE ||
+      last.type === MessageType.ERROR
+    ) {
+      setInterruptPending(false);
+    }
+  }, [messages]);
+
+  const slashOpen = /^\/[a-z]*$/i.test(inputValue.trim());
+
+  const turnOptions = (message: string): TurnOptions =>
+    message.startsWith('/') ? { command: message } : {};
+
+  const selectSlash = (usage: string) => {
+    setInputValue(usage);
+    setSlashIndex(0);
+    inputRef.current?.focus();
+  };
+
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (!slashOpen || slashCount === 0) {
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setSlashIndex((index) => (index + 1) % slashCount);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setSlashIndex((index) => (index - 1 + slashCount) % slashCount);
+    } else if (e.key === 'Tab' || e.key === 'Enter') {
+      e.preventDefault();
+      const needle = inputValue.trim().replace(/^\//, '').toLowerCase();
+      const matches = FALLBACK_COMMANDS.filter((item) => item.name.startsWith(needle));
+      const selected = matches[slashIndex];
+      if (selected) {
+        selectSlash(`${selected.usage} `);
+      }
+    }
+  };
+
   // Handle form submission
   const handleSubmit = useCallback((e: React.FormEvent) => {
     e.preventDefault();
@@ -103,7 +157,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
     setInputValue('');
     
     // Send the message
-    sendChatMessage(message);
+    void sendChatMessage(message, turnOptions(message));
     
     // Set typing indicator
     setIsTyping(true);
@@ -117,7 +171,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
     setInputValue('');
     
     // Send stream request
-    sendStreamRequest(prompt);
+    void sendStreamRequest(prompt, turnOptions(prompt));
     
     // Set typing indicator
     setIsTyping(true);
@@ -280,15 +334,27 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
       {/* Input area */}
       <div className="border-t p-4">
         <form onSubmit={handleSubmit} className="flex gap-2">
-          <textarea
-            ref={inputRef}
-            value={inputValue}
-            onChange={(e) => setInputValue(e.target.value)}
-            placeholder="Type your message..."
-            className="flex-1 resize-none border rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
-            rows={2}
-            disabled={!isConnected || connectionStatus === 'error'}
-          />
+          <div className="relative flex-1">
+            <textarea
+              ref={inputRef}
+              value={inputValue}
+              onChange={(e) => setInputValue(e.target.value)}
+              onKeyDown={handleInputKeyDown}
+              placeholder="Type your message or /command..."
+              className="w-full resize-none border rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              rows={2}
+              disabled={!isConnected || connectionStatus === 'error'}
+            />
+            {slashOpen && (
+              <SlashMenu
+                query={inputValue.trim()}
+                activeIndex={slashIndex}
+                onActiveChange={setSlashIndex}
+                onSelect={selectSlash}
+                onMatchCountChange={setSlashCount}
+              />
+            )}
+          </div>
           <button
             type="submit"
             disabled={!isConnected || !inputValue.trim() || connectionStatus === 'error'}
@@ -299,6 +365,32 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
           </button>
         </form>
         
+        {interruptPending && (
+          <div className="mt-2 flex items-center gap-2">
+            <span className="text-sm text-amber-700">Permission required</span>
+            <button
+              type="button"
+              onClick={() => {
+                setInterruptPending(false);
+                void resumeChat('allow');
+              }}
+              className="rounded bg-green-600 px-3 py-1 text-sm text-white"
+            >
+              Approve
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setInterruptPending(false);
+                void resumeChat('deny');
+              }}
+              className="rounded bg-gray-300 px-3 py-1 text-sm"
+            >
+              Deny
+            </button>
+          </div>
+        )}
+
         {/* Streaming mode toggle */}
         <div className="mt-2 flex items-center gap-4">
           <button

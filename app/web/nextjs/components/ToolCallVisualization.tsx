@@ -1,5 +1,3 @@
-"""Tool call visualization component for Next.js Web UI."""
-
 import React, { useState, useEffect } from 'react';
 import { useWebSocket } from '../components/WebSocketContext';
 import { WebSocketMessage, MessageType } from '../types/websocket';

@@ -68,7 +68,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from langchain_core.messages import SystemMessage
+from langchain_core.messages import BaseMessage, SystemMessage
 from pydantic import BaseModel, Field
 
 from app.core.agent import (
@@ -98,6 +98,7 @@ from app.core.experiments import (
     set_feedback,
 )
 from app.core.graph import default_run_config
+from app.core.hooks_audit import record_hook_execution
 from app.core.llm.cost_router import ModelSelection, resolve_turn_model
 from app.core.llm_migration import (
     MigrationSelection,
@@ -113,6 +114,7 @@ from app.core.observability.spans import (
 from app.core.permissions import PermissionPolicy, build_policy
 from app.core.prompt import build_system_prompt
 from app.core.shadow_traffic import record_primary_event, schedule_shadow
+from app.core.slash import SlashCommand, get_slash_registry
 from app.core.tenants import with_current_tenant
 from app.core.tools import get_tools
 from app.core.workspace import open_workspace, set_workspace, workspace_scope
@@ -181,6 +183,17 @@ class TurnSettings(BaseModel):
         description=(
             "Project directory to open for this session (the tools' root). "
             "Persisted on the session; omit to keep the stored one."
+        ),
+    )
+    tier: Literal["small", "large", "tournament"] | None = Field(
+        default=None,
+        description="A-18 model tier; slash presets override it for /plan.",
+    )
+    command: str | None = Field(
+        default=None,
+        description=(
+            "Raw P-38 slash command ('/review path'). The server resolves "
+            "it and builds the preset; clients never send prompt text."
         ),
     )
 
@@ -585,6 +598,53 @@ def _agents_md_prompt_fn(base, parsed):
     return build
 
 
+def _slash_prompt_fn(base, command: SlashCommand):
+    """Append the P-38 preset last, after every cacheable prompt section."""
+    block = command.prompt_block()
+
+    def build(state: Any, tools: Any) -> list[Any]:
+        prompt = base(state, tools)
+        preset = SystemMessage(content=block)
+        if isinstance(prompt, str):
+            return [SystemMessage(content=prompt), preset]
+        if isinstance(prompt, BaseMessage):
+            return [prompt, preset]
+        return [*list(prompt or ()), preset]
+
+    return build
+
+
+async def _resolve_slash_command(
+    session_id: str, text: str | None, *, audit: bool = True
+) -> SlashCommand | None:
+    """Resolve a command server-side and record its audit trail."""
+    command = get_slash_registry().resolve(text)
+    if command is None or not audit:
+        return command
+    emit_span(
+        span_type="slash.command",
+        name=f"slash:{command.name}",
+        attributes={
+            "slash.name": command.name,
+            "slash.args": command.args[:512],
+            "slash.tier": command.tier or "",
+            "slash.tool_choice": command.tool_choice or "",
+        },
+    )
+    try:
+        await record_hook_execution(
+            session_id,
+            "slash",
+            f"slash:{command.name}",
+            "command",
+            True,
+            message=command.args[:512],
+        )
+    except Exception as exc:
+        logger.debug("slash audit skipped (session_id=%s): %s", session_id, exc)
+    return command
+
+
 async def _load_agents_md(workspace: Path | None):
     """Load per-turn AGENTS.md instructions; never fail a turn on errors."""
     if not get_settings().agents_md_enabled:
@@ -693,6 +753,7 @@ async def _resolve_turn_model_or_raise(
     session_id: str | None = None,
     prompt_version: str | None = None,
     assignment: dict[str, Any] | None = None,
+    tier: str | None = None,
 ) -> tuple[ModelSelection, MigrationSelection]:
     """P-10 canary selection followed by the A-13 budget check (429 when spent).
 
@@ -713,6 +774,7 @@ async def _resolve_turn_model_or_raise(
         identity,
         migration.model or requested_model,
         migration.provider or requested_provider,
+        tier=tier,
     )
     if selection.blocked:
         raise HTTPException(
@@ -751,6 +813,7 @@ def _build_graph_or_raise(
     provider: str | None = None,
     policy: Any | None = None,
     system_prompt_fn: Callable[..., Any] | None = None,
+    tool_choice: str | None = None,
 ) -> Any:
     """Assemble the session graph, mapping failures to HTTP errors.
 
@@ -766,6 +829,8 @@ def _build_graph_or_raise(
     }
     if system_prompt_fn is not None:
         kwargs["system_prompt_fn"] = system_prompt_fn
+    if tool_choice is not None:
+        kwargs["tool_choice"] = tool_choice
     try:
         return build_session_graph(session_id, checkpointer, **kwargs)
     except ValueError as exc:
@@ -874,6 +939,7 @@ async def post_message(
     checkpointer, ck_degraded = await resolve_checkpointer()
     degraded = bool(degraded or ck_degraded)
     identity = _cost_identity(request, session_id)
+    slash = await _resolve_slash_command(session_id, body.command or body.content)
     assignment = await _assignment_for_turn(request, session_row)
     overrides = assignment.overrides() if assignment else {}
     prompt_version = overrides.get("prompt_version")
@@ -885,6 +951,7 @@ async def post_message(
         session_id=session_id,
         prompt_version=prompt_version,
         assignment=overrides or None,
+        tier=(slash.tier if slash else None) or body.tier,
     )
     effective_provider = (
         migration.provider or overrides.get("provider") or body.provider
@@ -899,6 +966,8 @@ async def post_message(
         prompt_fn = _agents_md_prompt_fn(
             prompt_fn or build_system_prompt, turn_agents_md
         )
+    if slash is not None:
+        prompt_fn = _slash_prompt_fn(prompt_fn or build_system_prompt, slash)
     graph = _build_graph_or_raise(
         session_id,
         checkpointer,
@@ -906,6 +975,7 @@ async def post_message(
         provider=effective_provider,
         policy=_policy_for(session_id, body.permission_mode, body.allow_list),
         system_prompt_fn=prompt_fn,
+        tool_choice=slash.tool_choice if slash else None,
     )
     config = default_run_config(session_id)
     # P-11: start the isolated shadow run before the primary turn so the two
@@ -1015,6 +1085,7 @@ async def post_resume(
     checkpointer, ck_degraded = await resolve_checkpointer()
     degraded = bool(ws_degraded or ck_degraded)
     identity = _cost_identity(request, session_id)
+    slash = await _resolve_slash_command(session_id, body.command, audit=False)
     assignment = await _assignment_for_turn(request, session_row)
     overrides = assignment.overrides() if assignment else {}
     prompt_version = overrides.get("prompt_version")
@@ -1026,6 +1097,7 @@ async def post_resume(
         session_id=session_id,
         prompt_version=prompt_version,
         assignment=overrides or None,
+        tier=(slash.tier if slash else None) or body.tier,
     )
     effective_provider = (
         migration.provider or overrides.get("provider") or body.provider
@@ -1040,6 +1112,8 @@ async def post_resume(
         prompt_fn = _agents_md_prompt_fn(
             prompt_fn or build_system_prompt, turn_agents_md
         )
+    if slash is not None:
+        prompt_fn = _slash_prompt_fn(prompt_fn or build_system_prompt, slash)
     graph = _build_graph_or_raise(
         session_id,
         checkpointer,
@@ -1047,6 +1121,7 @@ async def post_resume(
         provider=effective_provider,
         policy=_policy_for(session_id, body.permission_mode, body.allow_list),
         system_prompt_fn=prompt_fn,
+        tool_choice=slash.tool_choice if slash else None,
     )
     config = default_run_config(session_id)
 

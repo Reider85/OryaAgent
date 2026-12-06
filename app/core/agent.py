@@ -386,6 +386,7 @@ def build_session_graph(
     policy: Any | None = None,
     system_prompt_fn: Any | None = None,
     extra_tools: Any = (),
+    tool_choice: str | None = None,
 ) -> CompiledStateGraph:
     """Assemble the per-session graph through the architectural seams.
 
@@ -399,7 +400,8 @@ def build_session_graph(
     «Auto» — the alias' own provider or the config/env default);
     ``policy`` is a :class:`~app.core.permissions.PermissionPolicy`.
     ``extra_tools`` appends session-scoped tools (e.g. the P-30 ACP
-    host MCP bridge) after the built-in registry.
+    host MCP bridge) after the built-in registry. ``tool_choice`` (P-38)
+    restricts only the first agent call of a planner turn.
     """
     if model is None:
         llm = get_llm(provider=provider)
@@ -416,6 +418,7 @@ def build_session_graph(
         system_prompt_fn=system_prompt_fn or build_system_prompt,
         trim_fn=trim_messages,
         session_id=thread_id,
+        tool_choice=tool_choice,
     )
 
 

@@ -1,5 +1,3 @@
-"""WebSocket types for Next.js Web UI B-15 streaming."""
-
 export enum MessageType {
   USER = 'user',
   ASSISTANT = 'assistant',

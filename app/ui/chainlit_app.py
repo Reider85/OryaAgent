@@ -51,6 +51,12 @@ L0 files), ``/memory stats`` / ``/memory/stats`` and ``/memory compact`` /
 table, a per-file compaction report or the markdown content — again never
 a chat turn.
 
+P-38 adds eight preset commands (``/review``, ``/explain``, ``/audit``,
+``/plan``, ``/compare``, ``/check``, ``/history``, ``/component``). Unlike
+the local commands above they are ordinary chat turns: the command text
+travels in the ``command`` field of the turn/resume request and the server
+builds the system-prompt preset through ``app.core.slash``.
+
 Failure modes: an unreachable API server (``ORYA_API_URL``) leaves the
 chat with an explanatory message instead of a session; a database outage
 degrades to a locally generated ``thread_id`` and ``degraded: true`` in
@@ -75,6 +81,7 @@ from chainlit.input_widget import Select, TextInput
 from app.core.agent import PendingInterrupt, content_text, preview
 from app.core.config import get_settings
 from app.core.logging_setup import install_file_logger
+from app.core.slash import get_slash_registry
 from app.ui.interrupt import ask_permission
 from app.ui.settings import (
     UISettings,
@@ -159,6 +166,13 @@ def settings_payload(settings: UISettings) -> dict[str, Any]:
         "permission_mode": settings.permission_mode,
         "allow_list": list(settings.allow_list),
     }
+
+
+def slash_payload(text: str) -> dict[str, Any]:
+    """Send a recognized P-38 command to the server; never build a preset."""
+    if get_slash_registry().resolve(text) is None:
+        return {}
+    return {"command": text}
 
 
 async def iter_sse(lines: AsyncIterator[str]) -> AsyncIterator[tuple[str, Any]]:
@@ -1055,6 +1069,14 @@ async def _show_settings_panel(settings: UISettings) -> None:
             label="Working directory (project to open; blank = server cwd)",
             initial=settings.working_dir or "",
         ),
+        TextInput(
+            id="Slash Commands",
+            label="Slash commands (informational; type one in chat)",
+            initial="\n".join(
+                item["usage"] for item in get_slash_registry().describe()
+            ),
+            multiline=True,
+        ),
     ]
     # Remember the provider this panel was built with: the edit handler
     # compares against it to decide whether the Model list must refresh.
@@ -1259,7 +1281,7 @@ async def on_message(message: cl.Message) -> None:
         return
 
     settings = load_settings()
-    overrides = settings_payload(settings)
+    overrides = {**settings_payload(settings), **slash_payload(text)}
     reply = cl.Message(content="")
     steps: dict[str, cl.Step] = {}
 

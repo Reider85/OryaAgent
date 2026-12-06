@@ -780,6 +780,23 @@ data: {"message": "...", "code": "..."}
 
 Start it with `make ui` (separate terminal from `make dev`) or as part of `scripts/start.sh`.
 
+### Slash commands (P-38)
+
+Both UIs resolve commands through the server — `GET /slash/commands` feeds the Chainlit settings list and the Next.js autocomplete menu; clients send only the command text (`command` on turn/resume), never prompt text. All eight are ordinary chat turns, so tool calls still pass the normal `PermissionPolicy`.
+
+| Command | Effect |
+| --- | --- |
+| `/review [path\|diff]` | Findings with severity, missing tests and security issues |
+| `/explain [path\|symbol]` | Structured explanation via `read` + LSP |
+| `/audit` | `pkg audit` dependency vulnerability report |
+| `/plan [task]` | Plan only (`tier=small`, first hop `tool_choice=none`) |
+| `/compare [a b]` | File/ref comparison via `git diff` |
+| `/check [focus]` | Diagnostics + focused test run |
+| `/history [n]` | Commit summary via `git log` |
+| `/component [name]` | Scaffold via the existing `write` tool (permission-gated) |
+
+The Next.js client streams turns from `POST /sessions/{id}/messages?stream=true` (`NEXT_PUBLIC_API_URL`, default `http://localhost:8000`); in production add the UI origin to `ORYA_CORS_ORIGINS`.
+
 ---
 
 ## 💻 CLI

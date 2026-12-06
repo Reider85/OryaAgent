@@ -22,6 +22,7 @@ from app.api.metrics import router as metrics_router
 from app.api.middleware import install_middleware
 from app.api.sessions import router as sessions_router
 from app.api.skills import router as skills_router
+from app.api.slash import router as slash_router
 from app.api.sqlite_store import router as sqlite_store_router
 from app.api.workspace import router as workspace_router
 from app.core.logging_setup import (
@@ -235,6 +236,7 @@ app.include_router(llm_router)
 app.include_router(experiments_router)
 app.include_router(llm_migration_router)
 app.include_router(sessions_router)
+app.include_router(slash_router)
 app.include_router(learn_router)
 app.include_router(memory_router)
 app.include_router(metrics_router)

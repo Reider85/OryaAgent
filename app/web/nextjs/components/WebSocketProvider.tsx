@@ -1,5 +1,3 @@
-"""WebSocket provider for Next.js Web UI B-15 streaming."""
-
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { WebSocketMessage, MessageType } from '../types/websocket';
 

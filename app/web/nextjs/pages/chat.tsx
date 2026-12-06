@@ -1,5 +1,3 @@
-"""Main chat page for Next.js Web UI with B-15 WebSocket streaming."""
-
 import React, { useState } from 'react';
 import { WebSocketProvider } from '../components/WebSocketContext';
 import { ChatInterface } from '../components/ChatInterface';

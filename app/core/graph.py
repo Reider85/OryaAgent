@@ -217,7 +217,9 @@ def route_after_agent(
     return "tools"
 
 
-def _bind_tools(model: Any, tools: Sequence[Any]) -> Any:
+def _bind_tools(
+    model: Any, tools: Sequence[Any], *, tool_choice: str | None = None
+) -> Any:
     """Bind tools to the chat model (PROMPT_MVP M-12: ``graph.bind_tools``).
 
     Real providers (ChatAnthropic, ChatOpenAI, ...) implement
@@ -226,18 +228,34 @@ def _bind_tools(model: Any, tools: Sequence[Any]) -> Any:
     must keep working either way - LangGraph's ``ToolNode`` executes
     whatever tool calls the model emits - so binding failures degrade
     to an unbound model with a debug log instead of crashing.
+
+    P-38: ``tool_choice`` is forwarded to ``bind_tools`` for the planner
+    preset. Providers that reject it degrade to an unrestricted binding.
     """
     bind = getattr(model, "bind_tools", None)
     if bind is None or not tools:
         return model
+    kwargs = {"tool_choice": tool_choice} if tool_choice else {}
     try:
-        return bind(list(tools))
+        return bind(list(tools), **kwargs)
     except NotImplementedError:
         logger.debug(
             "Model %s does not support bind_tools; running unbound",
             type(model).__name__,
         )
         return model
+    except (TypeError, ValueError):
+        if not kwargs:
+            raise
+        logger.debug(
+            "Model %s rejected tool_choice=%s; running unrestricted",
+            type(model).__name__,
+            tool_choice,
+        )
+        try:
+            return bind(list(tools))
+        except NotImplementedError:
+            return model
 
 
 def _refusal_messages(refusals: Sequence[tuple[dict, str]]) -> list[ToolMessage]:
@@ -708,6 +726,7 @@ def build_graph(
     trim_fn: TrimFn | None = None,
     symbolic_classifier: Any = None,
     session_id: str | None = None,
+    tool_choice: str | None = None,
 ) -> CompiledStateGraph:
     """Build the agent-loop graph.
 
@@ -730,6 +749,9 @@ def build_graph(
             is built after trimming and never enters the state.
         symbolic_classifier: Optional injected P-21 classifier; ``session_id``
             is forwarded to its LSP tool calls for span attribution.
+        tool_choice: Optional P-38 planner restriction (``"none"``) applied
+            to the first ``agent`` call only; later calls and recovery are
+            unrestricted.
 
     Symbolic shortcut (P-21): when enabled, a deterministic rename/format/
     imports intent is executed directly before ``agent`` and the turn ends
@@ -862,11 +884,18 @@ def build_graph(
         return "agent"
 
     bound_model = _bind_tools(model, tool_list)
+    first_hop_model = (
+        _bind_tools(model, tool_list, tool_choice=tool_choice)
+        if tool_choice
+        else bound_model
+    )
+    first_hop_pending = bool(tool_choice)
 
     async def call_model(
         state: RecoveryState,
         *,
         extra: Sequence[BaseMessage] = (),
+        model_instance: Any | None = None,
     ) -> dict[str, Any]:
         """Invoke the model for ``state`` (shared by ``agent`` and ``recover``).
 
@@ -891,7 +920,7 @@ def build_graph(
             messages = [*messages, *extra]
         settings = get_settings()
         response = await _ainvoke_with_retry(
-            bound_model,
+            model_instance or bound_model,
             messages,
             attempts=settings.llm_retry_attempts,
             base_delay=settings.llm_retry_backoff_seconds,
@@ -900,7 +929,10 @@ def build_graph(
 
     async def agent_node(state: RecoveryState) -> dict[str, Any]:
         """Call the model with the current conversation."""
-        update = await call_model(state)
+        nonlocal first_hop_pending
+        restricted = first_hop_model if first_hop_pending else None
+        first_hop_pending = False
+        update = await call_model(state, model_instance=restricted)
         # A fresh user turn re-arms the M-28 recovery budget: the run starts
         # at ``agent`` with the new HumanMessage last, so an exhausted
         # ``recovery_rounds`` from a previous turn never leaks into this one.

@@ -1,7 +1,14 @@
-"""WebSocket context for state management in Next.js Web UI."""
-
-import { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  ReactNode,
+} from 'react';
 import { WebSocketMessage, MessageType } from '../types/websocket';
+import { resumeTurn, streamTurn, TurnOptions } from './chatApi';
 
 interface WebSocketContextType {
   isConnected: boolean;
@@ -9,8 +16,9 @@ interface WebSocketContextType {
   connectionError: string | null;
   messages: WebSocketMessage[];
   sendMessage: (message: any) => void;
-  sendChatMessage: (content: string) => void;
-  sendStreamRequest: (prompt: string) => void;
+  sendChatMessage: (content: string, options?: TurnOptions) => Promise<void>;
+  sendStreamRequest: (prompt: string, options?: TurnOptions) => Promise<void>;
+  resumeChat: (decision: 'allow' | 'deny' | 'always') => Promise<void>;
   clearMessages: () => void;
   connectionStatus: 'connecting' | 'connected' | 'disconnected' | 'error';
 }
@@ -37,6 +45,10 @@ export const WebSocketProvider: React.FC<WebSocketProviderProps> = ({
   const [connectionStatus, setConnectionStatus] = useState<'connecting' | 'connected' | 'disconnected' | 'error'>('disconnected');
   
   const wsRef = useRef<WebSocket | null>(null);
+  const lastTurn = useRef<{ content: string; options: TurnOptions }>({
+    content: '',
+    options: {},
+  });
   const reconnectAttempts = useRef(0);
   const reconnectTimeout = useRef<NodeJS.Timeout | null>(null);
 
@@ -63,7 +75,7 @@ export const WebSocketProvider: React.FC<WebSocketProviderProps> = ({
           
           // Update connection state
           if (message.type === MessageType.CONNECTION) {
-            setConnectionId(message.connection_id);
+            setConnectionId(message.connection_id ?? null);
           }
           
           if (message.type === MessageType.ERROR) {
@@ -156,26 +168,138 @@ export const WebSocketProvider: React.FC<WebSocketProviderProps> = ({
     }
   }, []);
 
-  // Send chat message
-  const sendChatMessage = useCallback((content: string) => {
-    sendMessage({
-      type: 'message',
-      content,
-      session_id,
-      user_id: 'default_user',
-    });
-  }, [sendMessage, session_id]);
+  const pushFrame = useCallback(
+    (frame: { event: string; data: Record<string, any> }) => {
+      const base = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        timestamp: new Date().toISOString(),
+        session_id,
+        details: frame.data,
+      };
+      const data = frame.data || {};
+      let message: WebSocketMessage | null = null;
+      switch (frame.event) {
+        case 'token':
+          message = {
+            ...base,
+            type: MessageType.STREAM_TOKEN,
+            content: String(data.content ?? ''),
+          };
+          break;
+        case 'tool_start':
+          message = {
+            ...base,
+            type: MessageType.TOOL_CALL,
+            content: String(data.tool ?? 'tool'),
+            tool_name: String(data.tool ?? ''),
+            tool_args: data.args,
+            status: 'started',
+          };
+          break;
+        case 'tool_progress':
+          message = {
+            ...base,
+            type: MessageType.STATUS,
+            content: String(data.message ?? 'tool progress'),
+            status: 'progress',
+          };
+          break;
+        case 'tool_end':
+          message = {
+            ...base,
+            type: MessageType.TOOL_RESULT,
+            content: JSON.stringify(data.output ?? data.result ?? ''),
+            tool_name: String(data.tool ?? ''),
+            status: String(data.status ?? 'ok'),
+          };
+          break;
+        case 'budget':
+          message = {
+            ...base,
+            type: MessageType.STATUS,
+            content: `cost budget ${Math.round(Number(data.ratio || 0) * 100)}%`,
+            status: data.warning ? 'warning' : 'degraded',
+          };
+          break;
+        case 'interrupt':
+          message = {
+            ...base,
+            type: MessageType.STATUS,
+            content: `permission required: ${String(data.tool ?? 'tool')}`,
+            status: 'interrupted',
+          };
+          break;
+        case 'done':
+          message = {
+            ...base,
+            type: MessageType.STREAM_COMPLETE,
+            content: String(data.reply ?? ''),
+            status: String(data.status ?? 'ok'),
+          };
+          break;
+        case 'error':
+          message = {
+            ...base,
+            type: MessageType.ERROR,
+            content: String(data.detail ?? 'stream failed'),
+          };
+          break;
+        default:
+          break;
+      }
+      if (message) {
+        setMessages((previous) => [...previous, message as WebSocketMessage]);
+      }
+    },
+    [session_id],
+  );
 
-  // Send stream request
-  const sendStreamRequest = useCallback((prompt: string) => {
-    sendMessage({
-      type: 'stream_request',
-      prompt,
-      session_id,
-      user_id: 'default_user',
-      streaming_mode: 'tokens',
-    });
-  }, [sendMessage, session_id]);
+  const sendChatMessage = useCallback(
+    async (content: string, options: TurnOptions = {}) => {
+      lastTurn.current = { content, options };
+      setMessages((previous) => [
+        ...previous,
+        {
+          id: `user-${Date.now()}`,
+          type: MessageType.USER,
+          role: 'user',
+          content,
+          timestamp: new Date().toISOString(),
+          session_id,
+        },
+      ]);
+      try {
+        await streamTurn(session_id, content, options, pushFrame);
+      } catch (error) {
+        pushFrame({
+          event: 'error',
+          data: { detail: error instanceof Error ? error.message : String(error) },
+        });
+      }
+    },
+    [session_id, pushFrame],
+  );
+
+  const sendStreamRequest = useCallback(
+    async (prompt: string, options: TurnOptions = {}) => {
+      await sendChatMessage(prompt, options);
+    },
+    [sendChatMessage],
+  );
+
+  const resumeChat = useCallback(
+    async (decision: 'allow' | 'deny' | 'always') => {
+      try {
+        await resumeTurn(session_id, decision, lastTurn.current.options, pushFrame);
+      } catch (error) {
+        pushFrame({
+          event: 'error',
+          data: { detail: error instanceof Error ? error.message : String(error) },
+        });
+      }
+    },
+    [session_id, pushFrame],
+  );
 
   // Clear messages
   const clearMessages = useCallback(() => {
@@ -206,6 +330,7 @@ export const WebSocketProvider: React.FC<WebSocketProviderProps> = ({
     sendMessage,
     sendChatMessage,
     sendStreamRequest,
+    resumeChat,
     clearMessages,
     connectionStatus,
   };
