@@ -23,6 +23,7 @@ from app.tools import (
     delete,
     edit,
     find,
+    git,
     glob,
     grep,
     list,
@@ -94,8 +95,9 @@ def get_tools(session_id: str | None = None) -> list:
     (the P-09 epoch fingerprint depends on it).
 
     P-35 inserts the seven file-operation tools directly after ``glob``:
-    ``list, find, delete, mkdir, move, copy, chmod``. The six MVP tools
-    keep their relative order at the head of the registry.
+    ``list, find, delete, mkdir, move, copy, chmod``. P-36 appends ``git``
+    right after them (before the P-00+ tool block). The six MVP tools keep
+    their relative order at the head of the registry.
     """
     from app.mcp.bridge import get_mcp_tools
 
@@ -113,6 +115,7 @@ def get_tools(session_id: str | None = None) -> list:
         move,
         copy,
         chmod,
+        git,
         oriahs_health,
         oriahs_search,
         oriahs_index,

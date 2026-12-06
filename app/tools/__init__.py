@@ -15,6 +15,7 @@ from app.tools.copy import copy
 from app.tools.delete import delete
 from app.tools.edit import edit
 from app.tools.find import find
+from app.tools.git import git
 from app.tools.glob import glob
 from app.tools.grep import grep
 from app.tools.list import list_tool as list
@@ -40,6 +41,7 @@ __all__ = [
     "delete",
     "edit",
     "find",
+    "git",
     "glob",
     "grep",
     "list",

@@ -24,6 +24,7 @@ def test_tool_kind_mapping() -> None:
     assert tool_kind("write") == "edit"
     assert tool_kind("edit") == "edit"
     assert tool_kind("bash") == "execute"
+    assert tool_kind("git") == "execute"
     assert tool_kind("grep") == "search"
     assert tool_kind("web_fetch") == "fetch"
     assert tool_kind("mystery") == "other"

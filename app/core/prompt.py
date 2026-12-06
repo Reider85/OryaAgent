@@ -49,7 +49,7 @@ logger = logging.getLogger(__name__)
 MEMORY_BLOCK_MAX_CHARS = 8192
 
 #: P-09: bump when the stable section layout changes — it starts a new epoch.
-PROMPT_SCHEMA_VERSION = "v4"
+PROMPT_SCHEMA_VERSION = "v5"
 
 _IDENTITY_BLOCK = """\
 You are OryaAgent, a senior code-agent that helps with software engineering
@@ -74,8 +74,12 @@ _BEHAVIOR_RULES_BLOCK = """\
 8. If an action fails (tool error, missing file, bad arguments), do not
    stop: reason about alternative approaches — another tool, other
    arguments, a different strategy — and try a different one.
-9. Prefer `read` over shell `cat`; prefer `glob`/`grep` for name and content
-   searches, and use `find` only when its type/limit filters are needed."""
+ 9. Prefer `read` over shell `cat`; prefer `glob`/`grep` for name and content
+    searches, and use `find` only when its type/limit filters are needed.
+10. Use the `git` tool instead of `bash git` for repository operations.
+    Never commit or push unless the user asked for it; write and network
+    git commands require approval. Supply ready-made commit messages in
+    the repository convention: `P-36: short imperative summary`."""
 
 _UNTRUSTED_POLICY_BLOCK = """\
 # Untrusted Content Policy

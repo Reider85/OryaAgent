@@ -55,6 +55,7 @@ TOOL_KINDS: dict[str, str] = {
     "write": "edit",
     "edit": "edit",
     "bash": "execute",
+    "git": "execute",
     "grep": "search",
     "glob": "search",
     "web_search": "search",

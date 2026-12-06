@@ -133,6 +133,7 @@ def get_tool_capabilities() -> dict[str, list[str]]:
         "move": ["file", "basic"],
         "copy": ["file", "basic"],
         "chmod": ["file", "basic"],
+        "git": ["system", "basic"],
         "lsp.hover": ["code", "language-specific"],
         "lsp.definition": ["code", "language-specific"],
         "lsp.references": ["code", "language-specific"],

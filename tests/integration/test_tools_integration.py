@@ -47,7 +47,8 @@ lsp_module = importlib.import_module("app.tools.lsp")
 # git-aware reindexer and P-18 memory_search. P-32 appends the ten LSP
 # tools (7 baseline + format/organize_imports/call_hierarchy); P-33 appends
 # web_search / web_fetch. P-35 inserts the seven file-operation tools
-# directly after glob (list, find, delete, mkdir, move, copy, chmod).
+# directly after glob (list, find, delete, mkdir, move, copy, chmod);
+# P-36 appends the unified git tool right after chmod.
 EXPECTED_NAMES = [
     "read",
     "write",
@@ -62,6 +63,7 @@ EXPECTED_NAMES = [
     "move",
     "copy",
     "chmod",
+    "git",
     "oriahs_health",
     "oriahs_search",
     "oriahs_index",
@@ -101,6 +103,7 @@ EXPECTED_REQUIRED_ARGS = {
     "move": {"src", "dst"},
     "copy": {"src", "dst"},
     "chmod": {"path", "mode"},
+    "git": {"subcommand"},
     "oriahs_health": set(),
     "oriahs_search": {"query"},
     "oriahs_index": {"path"},

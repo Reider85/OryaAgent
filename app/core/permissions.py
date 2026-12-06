@@ -89,6 +89,15 @@ STRICT_INTERRUPT_TOOLS = frozenset(
 #: ``permissive`` only interrupts bash commands that look destructive.
 PERMISSIVE_BASH_RE = re.compile(r"\b(rm|mv|sudo)\b")
 
+#: P-36: git subcommands grouped by risk. Read-only ones are allowlisted,
+#: writes ask by default and network operations always ask (no persistence).
+GIT_READ_ONLY_SUBCOMMANDS = frozenset({"status", "diff", "log", "branch"})
+GIT_WRITE_SUBCOMMANDS = frozenset({"add", "commit", "stash"})
+GIT_NETWORK_SUBCOMMANDS = frozenset({"push", "pull"})
+GIT_UNSAFE_FLAGS_RE = re.compile(
+    r"--force-with-lease|--force|--no-verify|[\"'](drop|clear)[\"']"
+)
+
 #: Explicit user commands that never trigger an interrupt (PROMPT_MVP M-13).
 TRUSTED_TOOLS = frozenset({"learn"})
 TRUSTED_PREFIXES = ("memory/",)
@@ -223,6 +232,12 @@ DEFAULT_ALLOW_RULES = (
         pattern=r".*",
         action="allow",
         description="read-only name-pattern search (P-35)",
+    ),
+    Rule(
+        tool="git",
+        pattern=r"^(status|diff|log|branch)(\s|$)",
+        action="allow",
+        description="read-only git commands (P-36)",
     ),
     Rule(
         tool="oriahs_search",
@@ -365,13 +380,17 @@ def _rule_text(tool_name: str, args: Mapping[str, Any]) -> str:
         return str(args.get("path", ""))
     if tool_name == "grep":
         return f"{args.get('pattern', '')} {args.get('path', args.get('glob_pattern', '*'))}"
+    if tool_name == "git":
+        subcommand = str(args.get("subcommand", ""))
+        rest = {key: value for key, value in args.items() if key != "subcommand"}
+        return f"{subcommand} {json.dumps(rest, sort_keys=True, default=str)}"
     return json.dumps(args, sort_keys=True, default=str)
 
 
 _PROTECTED_TOOLS = frozenset(
-    {"write", "edit", "delete", "mkdir", "move", "copy", "chmod"}
+    {"write", "edit", "delete", "mkdir", "move", "copy", "chmod", "git"}
 )
-_PROTECTED_PATH_KEYS = ("path", "dir_path", "root", "src", "dst")
+_PROTECTED_PATH_KEYS = ("path", "dir_path", "root", "src", "dst", "paths")
 
 
 def _protected_path(args: Mapping[str, Any]) -> str | None:
@@ -380,6 +399,10 @@ def _protected_path(args: Mapping[str, Any]) -> str | None:
         value = args.get(key)
         if isinstance(value, str) and value and is_protected_file(value):
             return value
+        if isinstance(value, (list, tuple)):
+            for item in value:
+                if isinstance(item, str) and item and is_protected_file(item):
+                    return item
     return None
 
 
@@ -447,6 +470,7 @@ class PermissionPolicy:
         """
         name = str(tool_call.get("name", ""))
         args = tool_call.get("args") or {}
+        git_subcommand = str(args.get("subcommand", "")) if name == "git" else ""
 
         # 1. Explicit user commands never interrupt (PROMPT_MVP M-13).
         if name in TRUSTED_TOOLS or name.startswith(TRUSTED_PREFIXES):
@@ -473,6 +497,19 @@ class PermissionPolicy:
             or bool(args.get("recursive"))
         ):
             decision = Decision("deny", "chmod mode not in the safe allowlist (P-35)")
+            self._emit_permission_span(name, decision, text)
+            return decision
+
+        # P-36: unsafe git options are denied before any allowlist can
+        # bypass them (same fail-closed ordering as chmod / web_fetch).
+        if name == "git" and GIT_UNSAFE_FLAGS_RE.search(text):
+            decision = Decision("deny", "unsafe git option (P-36)")
+            self._emit_permission_span(name, decision, text)
+            return decision
+        if name == "git" and git_subcommand in GIT_NETWORK_SUBCOMMANDS:
+            decision = Decision(
+                "ask", "git network operation requires approval (P-36)", no_persist=True
+            )
             self._emit_permission_span(name, decision, text)
             return decision
 
@@ -518,6 +555,13 @@ class PermissionPolicy:
                 # A-03: Emit permission audit span for allow-list
                 self._emit_permission_span(name, decision, text)
                 return decision
+
+        # P-36: git write subcommands ask by default in every mode unless an
+        # explicit allow rule (or a session approval) covered them above.
+        if name == "git" and git_subcommand in GIT_WRITE_SUBCOMMANDS:
+            decision = Decision("ask", "git write operation requires approval (P-36)")
+            self._emit_permission_span(name, decision, text)
+            return decision
 
         # 5. Mode-specific interrupt rules.
         if self.mode == "strict":

@@ -47,7 +47,9 @@ The subprocess runs in ``asyncio.to_thread`` rather than
 ``asyncio.create_subprocess_exec`` because Windows only supports asyncio
 subprocesses on a Proactor loop while uvicorn runs a Selector loop on
 Windows (see README); ``_ProcHandle`` restores kill-on-timeout/cancel on
-top of the thread.
+top of the thread. The generic pieces live in ``app.tools._subprocess``
+(P-36) and are shared with the ``git`` tool; this module keeps thin
+wrappers so its existing monkeypatch seams stay stable.
 
 Usage::
 
@@ -65,9 +67,6 @@ import logging
 import os
 import platform
 import shutil
-import subprocess
-import threading
-import time
 from pathlib import Path
 from typing import Annotated
 
@@ -82,24 +81,45 @@ from app.core.security import (
     wrap_untrusted,
 )
 from app.core.workspace import current_workspace
+from app.tools import _subprocess
+from app.tools._subprocess import (
+    DEDUP_THRESHOLD,
+    MAX_CHARS_PER_STREAM,
+    TRUNCATE_HEAD_CHARS,
+    TRUNCATE_TAIL_CHARS,
+)
+from app.tools._subprocess import (
+    ProcHandle as _BaseProcHandle,
+)
+from app.tools._subprocess import (
+    build_allowlist_env as _build_allowlist_env,
+)
+from app.tools._subprocess import (
+    dedup_lines as _dedup_lines,
+)
+from app.tools._subprocess import (
+    terminate_process as _terminate_process,
+)
+from app.tools._subprocess import (
+    truncate_stream as _truncate_stream,
+)
 from app.tools._validators import validate_path
 from app.tools.sandbox import (
     SandboxSpec,
-    WindowsJobObject,
     build_sandbox_argv,
-    egress_env,
     get_sandbox_spec,
 )
 
 logger = logging.getLogger(__name__)
 
-#: Max chars per stream before truncation (BACKLOG5 M-10).
-MAX_CHARS_PER_STREAM = 5_000
-#: Chars kept at the start / end of an over-long stream.
-TRUNCATE_HEAD_CHARS = 2_500
-TRUNCATE_TAIL_CHARS = 2_500
-#: Threshold for deduplication: >= 100 identical consecutive lines collapse.
-DEDUP_THRESHOLD = 100
+# Re-exported from the shared seam (P-36); tests import them from here.
+__all__ = [
+    "bash",
+    "DEDUP_THRESHOLD",
+    "MAX_CHARS_PER_STREAM",
+    "TRUNCATE_HEAD_CHARS",
+    "TRUNCATE_TAIL_CHARS",
+]
 
 
 def _is_wsl_bash(path: str) -> bool:
@@ -163,96 +183,6 @@ def _resolve_shell() -> list[str]:
         return ["/bin/bash", "-lc"]
 
 
-def _build_allowlist_env(
-    explicit_env: dict[str, str] | None,
-    spec: SandboxSpec | None = None,
-) -> dict[str, str]:
-    """Build subprocess env from allowlist + explicit env.
-
-    Allowlist: PATH, HOME, USER, LANG, LC_ALL, TERM, COLUMNS, LINES
-    Windows additions: SystemRoot, TEMP, TMP, COMSPEC, PATHEXT, USERPROFILE,
-                      APPDATA, LOCALAPPDATA, SYSTEMDRIVE, WINDIR
-    """
-    # Base allowlist (POSIX + Windows essentials)
-    allowlist = {
-        "PATH": os.environ.get("PATH", ""),
-        "HOME": os.environ.get("HOME", os.environ.get("USERPROFILE", "")),
-        "USER": os.environ.get("USER", os.environ.get("USERNAME", "")),
-        "LANG": os.environ.get("LANG", "C"),
-        "LC_ALL": os.environ.get("LC_ALL", ""),
-        "TERM": os.environ.get("TERM", "dumb"),
-        "COLUMNS": os.environ.get("COLUMNS", "80"),
-        "LINES": os.environ.get("LINES", "24"),
-        # Windows-specific essentials
-        "SystemRoot": os.environ.get("SystemRoot", ""),
-        "TEMP": os.environ.get("TEMP", ""),
-        "TMP": os.environ.get("TMP", ""),
-        "COMSPEC": os.environ.get("COMSPEC", ""),
-        "PATHEXT": os.environ.get("PATHEXT", ""),
-        "USERPROFILE": os.environ.get("USERPROFILE", ""),
-        "APPDATA": os.environ.get("APPDATA", ""),
-        "LOCALAPPDATA": os.environ.get("LOCALAPPDATA", ""),
-        "SYSTEMDRIVE": os.environ.get("SYSTEMDRIVE", ""),
-        "WINDIR": os.environ.get("WINDIR", ""),
-    }
-
-    # Remove empty values
-    allowlist = {k: v for k, v in allowlist.items() if v}
-
-    # Merge explicit env (takes precedence)
-    if explicit_env:
-        allowlist.update(explicit_env)
-
-    # Sandbox egress proxy wins: an explicit env must not bypass the filter.
-    if spec is not None:
-        allowlist.update(egress_env(spec))
-
-    return allowlist
-
-
-def _dedup_lines(text: str) -> str:
-    """Collapse runs of identical lines: >= 100 identical -> single marker."""
-    lines = text.splitlines()
-    if len(lines) < DEDUP_THRESHOLD:
-        return text
-
-    deduped = []
-    i = 0
-    while i < len(lines):
-        j = i + 1
-        while j < len(lines) and lines[j] == lines[i]:
-            j += 1
-
-        count = j - i
-        if count >= DEDUP_THRESHOLD:
-            deduped.append(f"... [{count} identical lines] ...")
-        else:
-            deduped.extend(lines[i:j])
-
-        i = j
-
-    return "\n".join(deduped)
-
-
-def _truncate_stream(text: str) -> str:
-    """Cut an over-long stream to head + marker + tail (char-based).
-
-    Works on characters so a single huge line (e.g. minified JSON) is cut
-    too; the head is trimmed back to the last line boundary when possible.
-    """
-    if len(text) <= MAX_CHARS_PER_STREAM:
-        return text
-
-    head = text[:TRUNCATE_HEAD_CHARS]
-    line_break = head.rfind("\n")
-    if line_break > 0:
-        head = head[:line_break]
-    tail = text[-TRUNCATE_TAIL_CHARS:]
-    removed = len(text) - len(head) - len(tail)
-
-    return f"{head}\n... [{removed} chars truncated] ...\n{tail}"
-
-
 def _build_output(
     stdout: str,
     stderr: str,
@@ -276,68 +206,15 @@ def _build_output(
     return wrap_untrusted(json.dumps(result, ensure_ascii=False))
 
 
-def _terminate_process(proc: subprocess.Popen[str] | None) -> None:
-    """terminate -> wait(5s) -> kill. Safe to call from any thread."""
-    if proc is None or proc.poll() is not None:
-        return
-    try:
-        proc.terminate()
-        proc.wait(timeout=5)
-    except Exception:  # best-effort escalation to kill
-        try:
-            proc.kill()
-            proc.wait(timeout=5)
-        except Exception:  # process already gone
-            pass
+class _ProcHandle(_BaseProcHandle):
+    """Handle whose terminate hook resolves the module global at call time.
 
-
-class _ProcHandle:
-    """Thread-safe bridge from the worker thread to the event loop.
-
-    The thread registers its ``Popen`` handle here; the event loop then
-    terminates the process on timeout or task cancellation even though
-    Windows cannot spawn subprocesses on the Selector event loop (see
-    module docstring).
+    Keeping the hook in ``bash`` preserves the monkeypatch seam used by
+    ``tests.unit.test_tools.test_bash_cancel_kills_process``.
     """
 
-    __slots__ = ("_job", "_lock", "_proc", "_cancelled")
-
     def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._proc: subprocess.Popen[str] | None = None
-        self._job: WindowsJobObject | None = None
-        self._cancelled = False
-
-    @property
-    def cancelled(self) -> bool:
-        with self._lock:
-            return self._cancelled
-
-    def attach(self, proc: subprocess.Popen[str]) -> None:
-        """Register the freshly spawned process, killing it if we lost a race."""
-        with self._lock:
-            self._proc = proc
-            cancelled = self._cancelled
-        if cancelled:
-            _terminate_process(proc)
-
-    def attach_job(self, job: WindowsJobObject) -> None:
-        """Register the sandbox job so cancellation kills the whole group."""
-        with self._lock:
-            self._job = job
-            cancelled = self._cancelled
-        if cancelled:
-            job.terminate()
-
-    def cancel(self) -> None:
-        """Mark the handle cancelled and kill the process if it is running."""
-        with self._lock:
-            self._cancelled = True
-            proc = self._proc
-            job = self._job
-        _terminate_process(proc)
-        if job is not None:
-            job.terminate()
+        super().__init__(terminate=lambda proc: _terminate_process(proc))
 
 
 async def _execute_subprocess(
@@ -349,41 +226,17 @@ async def _execute_subprocess(
     handle: _ProcHandle,
     spec: SandboxSpec | None = None,
 ) -> tuple[str, str, int, float]:
-    """Execute command in a worker thread; return stdout, stderr, exit_code, ms.
-
-    Raises ``TimeoutError`` when the command exceeded ``timeout`` (the
-    process is killed first); ``CancelledError`` from the awaiting task
-    propagates untouched so ``bash()`` can kill the process.
-    """
-    start_time = time.monotonic()
-
+    """Build argv and execute it in a worker thread (see module docstring)."""
     if shell[0] == "cmd.exe":
         cmd_args = shell + [f'"{command}"']
     else:
         cmd_args = shell + [command]
-
     if spec is not None:
         cmd_args = build_sandbox_argv(cmd_args, cwd, spec)
 
-    try:
-        # Run in worker thread to avoid blocking event loop
-        stdout, stderr, returncode = await asyncio.to_thread(
-            _run_sync_subprocess,
-            cmd_args,
-            timeout,
-            cwd,
-            env,
-            handle,
-            spec,
-        )
-    except TimeoutError:
-        raise
-    except Exception as exc:  # e.g. executable not found -> JSON error result
-        duration_ms = (time.monotonic() - start_time) * 1000
-        return "", str(exc), 1, duration_ms
-
-    duration_ms = (time.monotonic() - start_time) * 1000
-    return stdout, stderr, returncode, duration_ms
+    return await _subprocess.execute_in_thread(
+        cmd_args, timeout, cwd, env, handle, spec, runner=_run_sync_subprocess
+    )
 
 
 def _run_sync_subprocess(
@@ -394,44 +247,10 @@ def _run_sync_subprocess(
     handle: _ProcHandle,
     spec: SandboxSpec | None = None,
 ) -> tuple[str, str, int]:
-    """Synchronous subprocess execution (runs in a worker thread).
-
-    Returns ``(stdout, stderr, returncode)``.
-    """
-    if handle.cancelled:
-        # Cancelled before we spawned anything - the task never reads this.
-        return "", "", -1
-
-    proc = subprocess.Popen(
-        cmd_args,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        cwd=str(cwd) if cwd else None,
-        env=env,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
+    """Synchronous execution via the shared seam (worker thread)."""
+    return _subprocess.run_sync(
+        cmd_args, timeout, cwd, env, handle, spec, terminate=_terminate_process
     )
-    handle.attach(proc)
-
-    job: WindowsJobObject | None = None
-    if spec is not None and spec.capability == "job-objects":
-        job = WindowsJobObject(spec)
-        if job.active:
-            job.attach(proc.pid)
-            handle.attach_job(job)
-
-    try:
-        stdout, stderr = proc.communicate(timeout=timeout)
-        return stdout, stderr, proc.returncode or 0
-    except subprocess.TimeoutExpired:
-        _terminate_process(proc)
-        if job is not None:
-            job.terminate()
-        raise TimeoutError(f"Command timed out after {timeout}s")
-    finally:
-        if job is not None:
-            job.close()
 
 
 @tool

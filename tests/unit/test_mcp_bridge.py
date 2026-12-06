@@ -133,7 +133,7 @@ async def test_tools_append_at_end_of_get_tools():
     names = [tool.name for tool in get_tools()]
 
     assert names[-1] == "mcp__srv__read_file"
-    assert names[:21] == [
+    assert names[:22] == [
         "read",
         "write",
         "edit",
@@ -147,6 +147,7 @@ async def test_tools_append_at_end_of_get_tools():
         "move",
         "copy",
         "chmod",
+        "git",
         "oriahs_health",
         "oriahs_search",
         "oriahs_index",
