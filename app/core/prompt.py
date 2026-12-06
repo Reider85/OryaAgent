@@ -49,7 +49,7 @@ logger = logging.getLogger(__name__)
 MEMORY_BLOCK_MAX_CHARS = 8192
 
 #: P-09: bump when the stable section layout changes — it starts a new epoch.
-PROMPT_SCHEMA_VERSION = "v3"
+PROMPT_SCHEMA_VERSION = "v4"
 
 _IDENTITY_BLOCK = """\
 You are OryaAgent, a senior code-agent that helps with software engineering
@@ -73,7 +73,9 @@ _BEHAVIOR_RULES_BLOCK = """\
 7. If uncertain about the user's intent — ask instead of guessing.
 8. If an action fails (tool error, missing file, bad arguments), do not
    stop: reason about alternative approaches — another tool, other
-   arguments, a different strategy — and try a different one."""
+   arguments, a different strategy — and try a different one.
+9. Prefer `read` over shell `cat`; prefer `glob`/`grep` for name and content
+   searches, and use `find` only when its type/limit filters are needed."""
 
 _UNTRUSTED_POLICY_BLOCK = """\
 # Untrusted Content Policy

@@ -17,11 +17,18 @@ from app.core.tools.triggers import (
 )
 from app.tools import (
     bash,
+    chmod,
     code_chunker,
+    copy,
+    delete,
     edit,
+    find,
     glob,
     grep,
+    list,
     memory_search,
+    mkdir,
+    move,
     oriahs_delete,
     oriahs_health,
     oriahs_index,
@@ -85,6 +92,10 @@ def get_tools(session_id: str | None = None) -> list:
     at the END of the list; the canonical prefix never moves. The list is
     warmed once at startup by the lifespan and stays stable within a turn
     (the P-09 epoch fingerprint depends on it).
+
+    P-35 inserts the seven file-operation tools directly after ``glob``:
+    ``list, find, delete, mkdir, move, copy, chmod``. The six MVP tools
+    keep their relative order at the head of the registry.
     """
     from app.mcp.bridge import get_mcp_tools
 
@@ -95,6 +106,13 @@ def get_tools(session_id: str | None = None) -> list:
         bash,
         grep,
         glob,
+        list,
+        find,
+        delete,
+        mkdir,
+        move,
+        copy,
+        chmod,
         oriahs_health,
         oriahs_search,
         oriahs_index,

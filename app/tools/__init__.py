@@ -9,11 +9,18 @@ list - never hardcode tools elsewhere (PROMPT_MVP 9).
 from __future__ import annotations
 
 from app.tools.bash import bash
+from app.tools.chmod import chmod
 from app.tools.code_chunker import code_chunker
+from app.tools.copy import copy
+from app.tools.delete import delete
 from app.tools.edit import edit
+from app.tools.find import find
 from app.tools.glob import glob
 from app.tools.grep import grep
+from app.tools.list import list_tool as list
 from app.tools.memory import memory_search
+from app.tools.mkdir import mkdir
+from app.tools.move import move
 from app.tools.oriahs import oriahs_health
 from app.tools.oriahs_delete import oriahs_delete
 from app.tools.oriahs_index import oriahs_index
@@ -27,11 +34,18 @@ from app.tools.write import write
 
 __all__ = [
     "bash",
+    "chmod",
     "code_chunker",
+    "copy",
+    "delete",
     "edit",
+    "find",
     "glob",
     "grep",
+    "list",
     "memory_search",
+    "mkdir",
+    "move",
     "oriahs_delete",
     "oriahs_health",
     "oriahs_index",

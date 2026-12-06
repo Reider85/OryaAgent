@@ -133,13 +133,20 @@ async def test_tools_append_at_end_of_get_tools():
     names = [tool.name for tool in get_tools()]
 
     assert names[-1] == "mcp__srv__read_file"
-    assert names[:14] == [
+    assert names[:21] == [
         "read",
         "write",
         "edit",
         "bash",
         "grep",
         "glob",
+        "list",
+        "find",
+        "delete",
+        "mkdir",
+        "move",
+        "copy",
+        "chmod",
         "oriahs_health",
         "oriahs_search",
         "oriahs_index",

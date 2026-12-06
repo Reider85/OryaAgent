@@ -57,6 +57,7 @@ import yaml
 from app.core.agents_md.confinement import is_protected_file
 from app.core.config import Settings, get_settings
 from app.core.observability.spans import emit_span
+from app.tools._file_ops import chmod_mode_allowed
 from app.tools._validators import hostname_of
 from app.tools.sandbox import is_sensitive_path, sandbox_capability
 
@@ -71,6 +72,11 @@ STRICT_INTERRUPT_TOOLS = frozenset(
         "write",
         "edit",
         "bash",
+        "delete",
+        "mkdir",
+        "move",
+        "copy",
+        "chmod",
         "lsp_format",
         "lsp_organize_imports",
         "lsp_rename",
@@ -206,6 +212,18 @@ DEFAULT_ALLOW_RULES = (
     Rule(tool="read", pattern=r".*", action="allow"),
     Rule(tool="glob", pattern=r".*", action="allow"),
     Rule(tool="grep", pattern=r".*", action="allow"),
+    Rule(
+        tool="list",
+        pattern=r".*",
+        action="allow",
+        description="read-only directory listing (P-35)",
+    ),
+    Rule(
+        tool="find",
+        pattern=r".*",
+        action="allow",
+        description="read-only name-pattern search (P-35)",
+    ),
     Rule(
         tool="oriahs_search",
         pattern=r".*",
@@ -350,6 +368,21 @@ def _rule_text(tool_name: str, args: Mapping[str, Any]) -> str:
     return json.dumps(args, sort_keys=True, default=str)
 
 
+_PROTECTED_TOOLS = frozenset(
+    {"write", "edit", "delete", "mkdir", "move", "copy", "chmod"}
+)
+_PROTECTED_PATH_KEYS = ("path", "dir_path", "root", "src", "dst")
+
+
+def _protected_path(args: Mapping[str, Any]) -> str | None:
+    """Return the first protected path in a file-operation call, if any."""
+    for key in _PROTECTED_PATH_KEYS:
+        value = args.get(key)
+        if isinstance(value, str) and value and is_protected_file(value):
+            return value
+    return None
+
+
 def _web_fetch_host_allowed(url: str) -> bool:
     """P-33: empty allowlist = unrestricted; otherwise exact/subdomain match."""
     allowed = [host.lower() for host in get_settings().web_fetch_allowlist_list]
@@ -435,6 +468,14 @@ class PermissionPolicy:
                 self._emit_permission_span(name, decision, text)
                 return decision
 
+        if name == "chmod" and (
+            not chmod_mode_allowed(str(args.get("mode", "")))
+            or bool(args.get("recursive"))
+        ):
+            decision = Decision("deny", "chmod mode not in the safe allowlist (P-35)")
+            self._emit_permission_span(name, decision, text)
+            return decision
+
         # P-33: a configured domain allowlist wins over session/allow rules —
         # an unknown host goes through the human node (approval is per-call).
         if name == "web_fetch" and not _web_fetch_host_allowed(
@@ -446,7 +487,8 @@ class PermissionPolicy:
             self._emit_permission_span(name, decision, text)
             return decision
 
-        if name in {"write", "edit"} and is_protected_file(str(args.get("path", ""))):
+        protected = _protected_path(args) if name in _PROTECTED_TOOLS else None
+        if protected is not None:
             decision = Decision(
                 "ask",
                 "protected AGENTS.md file requires explicit approval",

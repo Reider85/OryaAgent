@@ -46,7 +46,8 @@ lsp_module = importlib.import_module("app.tools.lsp")
 # ``code_chunker``, P-04 appends the wait/delete pair and P-05 the
 # git-aware reindexer and P-18 memory_search. P-32 appends the ten LSP
 # tools (7 baseline + format/organize_imports/call_hierarchy); P-33 appends
-# web_search / web_fetch.
+# web_search / web_fetch. P-35 inserts the seven file-operation tools
+# directly after glob (list, find, delete, mkdir, move, copy, chmod).
 EXPECTED_NAMES = [
     "read",
     "write",
@@ -54,6 +55,13 @@ EXPECTED_NAMES = [
     "bash",
     "grep",
     "glob",
+    "list",
+    "find",
+    "delete",
+    "mkdir",
+    "move",
+    "copy",
+    "chmod",
     "oriahs_health",
     "oriahs_search",
     "oriahs_index",
@@ -86,6 +94,13 @@ EXPECTED_REQUIRED_ARGS = {
     "bash": {"command"},
     "grep": {"pattern"},
     "glob": {"pattern"},
+    "list": set(),
+    "find": {"pattern"},
+    "delete": {"path"},
+    "mkdir": {"path"},
+    "move": {"src", "dst"},
+    "copy": {"src", "dst"},
+    "chmod": {"path", "mode"},
     "oriahs_health": set(),
     "oriahs_search": {"query"},
     "oriahs_index": {"path"},
