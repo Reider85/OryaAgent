@@ -27,6 +27,7 @@ from app.tools.oriahs_delete import oriahs_delete
 from app.tools.oriahs_index import oriahs_index
 from app.tools.oriahs_search import oriahs_search
 from app.tools.oriahs_wait_index import oriahs_wait_index
+from app.tools.pkg import pkg
 from app.tools.read import read
 from app.tools.reindex_codebase import reindex_codebase
 from app.tools.web_fetch import web_fetch
@@ -53,6 +54,7 @@ __all__ = [
     "oriahs_index",
     "oriahs_search",
     "oriahs_wait_index",
+    "pkg",
     "read",
     "reindex_codebase",
     "web_fetch",

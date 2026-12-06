@@ -93,6 +93,7 @@ def create_triggers() -> dict[str, Callable[[TurnContext], bool]]:
         "bash": lambda ctx: True,
         "grep": lambda ctx: True,
         "glob": lambda ctx: True,
+        "pkg": lambda ctx: True,
         # Retrieval orchestration - visible when appropriate
         "retrieval_orchestrate": lambda ctx: (
             ctx.referential_marker or ctx.asking_about_past
@@ -134,6 +135,7 @@ def get_tool_capabilities() -> dict[str, list[str]]:
         "copy": ["file", "basic"],
         "chmod": ["file", "basic"],
         "git": ["system", "basic"],
+        "pkg": ["system", "package"],
         "lsp.hover": ["code", "language-specific"],
         "lsp.definition": ["code", "language-specific"],
         "lsp.references": ["code", "language-specific"],

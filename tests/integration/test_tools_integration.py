@@ -48,7 +48,7 @@ lsp_module = importlib.import_module("app.tools.lsp")
 # tools (7 baseline + format/organize_imports/call_hierarchy); P-33 appends
 # web_search / web_fetch. P-35 inserts the seven file-operation tools
 # directly after glob (list, find, delete, mkdir, move, copy, chmod);
-# P-36 appends the unified git tool right after chmod.
+# P-36 appends the unified git tool and P-37 the pkg tool right after chmod.
 EXPECTED_NAMES = [
     "read",
     "write",
@@ -64,6 +64,7 @@ EXPECTED_NAMES = [
     "copy",
     "chmod",
     "git",
+    "pkg",
     "oriahs_health",
     "oriahs_search",
     "oriahs_index",
@@ -104,6 +105,7 @@ EXPECTED_REQUIRED_ARGS = {
     "copy": {"src", "dst"},
     "chmod": {"path", "mode"},
     "git": {"subcommand"},
+    "pkg": {"ecosystem", "action"},
     "oriahs_health": set(),
     "oriahs_search": {"query"},
     "oriahs_index": {"path"},

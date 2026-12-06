@@ -1872,6 +1872,21 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("ORYA_WEB_FETCH_ALLOWLIST"),
         description="P-33: CSV/JSON of hosts fetchable without approval (empty = all).",
     )
+    pkg_pip_index_urls: str = Field(
+        default="",
+        validation_alias=AliasChoices("ORYA_PKG_PIP_INDEX_URLS"),
+        description=(
+            "P-37: CSV/JSON of https package indexes for pip/uv install "
+            "(empty = ecosystem default)."
+        ),
+    )
+    pkg_npm_registries: str = Field(
+        default="",
+        validation_alias=AliasChoices("ORYA_PKG_NPM_REGISTRIES"),
+        description=(
+            "P-37: CSV/JSON of https npm registries (empty = ecosystem default)."
+        ),
+    )
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -2010,6 +2025,16 @@ class Settings(BaseSettings):
             host.lower().removeprefix("*.").rstrip(".")
             for host in parse_env_list(self.web_fetch_allowlist)
         ]
+
+    @property
+    def pkg_pip_index_urls_list(self) -> list[str]:
+        """P-37: configured pip/uv index URLs (empty = ecosystem default)."""
+        return parse_env_list(self.pkg_pip_index_urls)
+
+    @property
+    def pkg_npm_registries_list(self) -> list[str]:
+        """P-37: configured npm registries (empty = ecosystem default)."""
+        return parse_env_list(self.pkg_npm_registries)
 
     def prod_warnings(self) -> list[str]:
         """Non-fatal production-readiness notes (A-12; ``orya config check``).

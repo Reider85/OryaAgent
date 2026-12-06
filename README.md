@@ -1320,6 +1320,19 @@ and redirects (SSRF), caps the body at 2 MB and the timeout at 15 s.
 | `ORYA_SERPER_API_KEY` / `SERPER_API_KEY` | Serper API key |
 | `ORYA_WEB_FETCH_ALLOWLIST` | CSV/JSON of hosts fetchable without approval (empty = unrestricted); others go through the human node |
 
+### Package managers (P-37)
+
+The `pkg` tool wraps npm/pip/uv/cargo/go with a fixed command matrix. Model-supplied
+`--index-url`/`--registry` options are rejected; trusted sources come only from:
+
+| Var | Effect |
+| --- | --- |
+| `ORYA_PKG_PIP_INDEX_URLS` | CSV/JSON of https indexes for `pip`/`uv install` (empty = ecosystem default) |
+| `ORYA_PKG_NPM_REGISTRIES` | CSV/JSON of https npm registries (empty = ecosystem default) |
+
+Install and audit commands always require approval; run/build/test require approval
+in strict mode. Output is truncated, deduplicated and framed as untrusted content.
+
 ### Database & Redis
 
 | Var | Effect |

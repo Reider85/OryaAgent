@@ -77,6 +77,7 @@ STRICT_INTERRUPT_TOOLS = frozenset(
         "move",
         "copy",
         "chmod",
+        "pkg",
         "lsp_format",
         "lsp_organize_imports",
         "lsp_rename",
@@ -97,6 +98,12 @@ GIT_NETWORK_SUBCOMMANDS = frozenset({"push", "pull"})
 GIT_UNSAFE_FLAGS_RE = re.compile(
     r"--force-with-lease|--force|--no-verify|[\"'](drop|clear)[\"']"
 )
+
+#: P-37: package indexes/registries must come from settings, never the model.
+PKG_UNSAFE_ARGS_RE = re.compile(
+    r"--(?:index-url|extra-index-url|registry|trusted-host|proxy|cert)\b|\"-i\""
+)
+PKG_APPROVAL_ACTIONS = frozenset({"install", "audit"})
 
 #: Explicit user commands that never trigger an interrupt (PROMPT_MVP M-13).
 TRUSTED_TOOLS = frozenset({"learn"})
@@ -384,6 +391,15 @@ def _rule_text(tool_name: str, args: Mapping[str, Any]) -> str:
         subcommand = str(args.get("subcommand", ""))
         rest = {key: value for key, value in args.items() if key != "subcommand"}
         return f"{subcommand} {json.dumps(rest, sort_keys=True, default=str)}"
+    if tool_name == "pkg":
+        ecosystem = str(args.get("ecosystem", ""))
+        action = str(args.get("action", ""))
+        rest = {
+            key: value
+            for key, value in args.items()
+            if key not in {"ecosystem", "action"}
+        }
+        return f"{ecosystem} {action} {json.dumps(rest, sort_keys=True, default=str)}"
     return json.dumps(args, sort_keys=True, default=str)
 
 
@@ -520,6 +536,19 @@ class PermissionPolicy:
         ):
             decision = Decision(
                 "ask", "web_fetch host not in ORYA_WEB_FETCH_ALLOWLIST", no_persist=True
+            )
+            self._emit_permission_span(name, decision, text)
+            return decision
+
+        # P-37: model-supplied indexes/registries are always denied and
+        # install/audit always ask (no session persistence), like network git.
+        if name == "pkg" and PKG_UNSAFE_ARGS_RE.search(text):
+            decision = Decision("deny", "unsafe package index option (P-37)")
+            self._emit_permission_span(name, decision, text)
+            return decision
+        if name == "pkg" and str(args.get("action", "")) in PKG_APPROVAL_ACTIONS:
+            decision = Decision(
+                "ask", "pkg install/audit requires approval (P-37)", no_persist=True
             )
             self._emit_permission_span(name, decision, text)
             return decision

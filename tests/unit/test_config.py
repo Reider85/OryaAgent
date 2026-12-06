@@ -113,6 +113,8 @@ def test_defaults():
     assert s.context_max_tokens == 120_000
     assert s.log_level == "INFO"
     assert s.memory_dir == Path.home() / ".orya" / "memory"
+    assert s.pkg_pip_index_urls_list == []
+    assert s.pkg_npm_registries_list == []
     assert s.memory_compact_interval_s == 86400  # M-27 periodic compaction
     assert s.sessions_dir == Path.home() / ".orya" / "sessions"
     # UI (M-17/M-24)
@@ -328,6 +330,22 @@ def test_env_overrides(monkeypatch: pytest.MonkeyPatch):
     assert s.permission_policy == "permissive"
     assert s.recursion_limit == 50
     assert s.log_level == "DEBUG"
+
+
+def test_pkg_registry_env_overrides(monkeypatch: pytest.MonkeyPatch):
+    """P-37: indexes/registries come from settings only (CSV or JSON)."""
+    monkeypatch.setenv(
+        "ORYA_PKG_PIP_INDEX_URLS",
+        "https://pypi.org/simple,https://mirror.example/simple",
+    )
+    monkeypatch.setenv("ORYA_PKG_NPM_REGISTRIES", '["https://registry.npmjs.org/"]')
+    clear_settings_cache()
+    s = get_settings()
+    assert s.pkg_pip_index_urls_list == [
+        "https://pypi.org/simple",
+        "https://mirror.example/simple",
+    ]
+    assert s.pkg_npm_registries_list == ["https://registry.npmjs.org/"]
 
 
 def test_recovery_env_overrides(monkeypatch: pytest.MonkeyPatch):

@@ -49,7 +49,7 @@ logger = logging.getLogger(__name__)
 MEMORY_BLOCK_MAX_CHARS = 8192
 
 #: P-09: bump when the stable section layout changes — it starts a new epoch.
-PROMPT_SCHEMA_VERSION = "v5"
+PROMPT_SCHEMA_VERSION = "v6"
 
 _IDENTITY_BLOCK = """\
 You are OryaAgent, a senior code-agent that helps with software engineering
@@ -79,7 +79,11 @@ _BEHAVIOR_RULES_BLOCK = """\
 10. Use the `git` tool instead of `bash git` for repository operations.
     Never commit or push unless the user asked for it; write and network
     git commands require approval. Supply ready-made commit messages in
-    the repository convention: `P-36: short imperative summary`."""
+    the repository convention: `P-36: short imperative summary`.
+11. Use the `pkg` tool instead of `bash npm/pip/uv/cargo/go` for package
+    operations. Never supply `--index-url` or `--registry` yourself:
+    registries are configured by the operator, and install/audit require
+    approval."""
 
 _UNTRUSTED_POLICY_BLOCK = """\
 # Untrusted Content Policy

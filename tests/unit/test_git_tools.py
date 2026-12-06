@@ -86,7 +86,7 @@ def test_registry_has_git_after_chmod():
         "chmod",
         "git",
     ]
-    assert PROMPT_SCHEMA_VERSION == "v5"
+    assert PROMPT_SCHEMA_VERSION == "v6"
     assert "git` tool instead of `bash git`" in _BEHAVIOR_RULES_BLOCK
     assert "P-36: short imperative summary" in _BEHAVIOR_RULES_BLOCK
 
