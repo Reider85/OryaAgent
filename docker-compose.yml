@@ -493,7 +493,7 @@ services:
   # P-15: Grafana with file-provisioned Prometheus datasource + 4 dashboards
   grafana:
     profiles: ["observability"]
-    image: grafana/grafana:12.2.0
+    image: grafana/grafana:13.3.2
     restart: unless-stopped
     depends_on:
       prometheus:
