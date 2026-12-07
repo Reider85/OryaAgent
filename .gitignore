@@ -161,3 +161,6 @@ logs/
 # Test reports
 junit.xml
 test-results/
+
+# Next.js dependencies (installed locally, never committed)
+app/web/nextjs/node_modules/
