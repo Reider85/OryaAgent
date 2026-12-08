@@ -2,9 +2,9 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
-  ArrowRight,
   ArrowUp,
   Check,
+  ChevronRight,
   Folder,
   FolderOpen,
   Search,
@@ -17,7 +17,6 @@ export default function FolderPicker() {
   const opened = props.opened || "";
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
 
   const filtered = dirs.filter((entry) =>
     String(entry.name || "")
@@ -27,11 +26,8 @@ export default function FolderPicker() {
 
   const invoke = async (name, payload) => {
     setBusy(true);
-    setError("");
     try {
       await callAction({ name, payload });
-    } catch (err) {
-      setError(String(err));
     } finally {
       setBusy(false);
     }
@@ -41,12 +37,14 @@ export default function FolderPicker() {
   const navigate = (path) => invoke("picker_nav", { path });
 
   return (
-    <div className="w-full rounded-lg border bg-card p-4 text-sm shadow-sm">
-      <div className="mb-3 flex items-center gap-2 border-b pb-3">
-        <FolderOpen className="h-5 w-5 text-primary" />
+    <div className="w-full rounded-lg border bg-card text-sm shadow-sm">
+      <div className="flex items-center gap-2 border-b px-3 py-2">
+        <FolderOpen className="h-5 w-5 shrink-0 text-primary" />
         <div className="min-w-0 flex-1">
-          <div className="font-medium">Open project</div>
-          <div className="break-all font-mono text-xs text-muted-foreground">
+          <div className="text-xs font-medium text-muted-foreground">
+            Current folder
+          </div>
+          <div className="truncate font-mono text-xs" title={current}>
             {current}
           </div>
         </div>
@@ -64,27 +62,18 @@ export default function FolderPicker() {
         )}
       </div>
 
-      {opened === current ? (
-        <div className="mb-3 flex items-center gap-2 rounded-md border border-green-500/40 bg-green-500/10 px-3 py-2 text-green-700 dark:text-green-300">
-          <Check className="h-4 w-4 shrink-0" />
-          <span className="break-all">
-            Project opened: <span className="font-mono">{opened}</span>
+      {opened && (
+        <div className="flex items-center gap-2 border-b px-3 py-1.5 text-xs text-muted-foreground">
+          <Check className="h-3.5 w-3.5 shrink-0 text-green-600" />
+          <span className="truncate">
+            Current project: <span className="font-mono">{opened}</span>
           </span>
-        </div>
-      ) : opened ? (
-        <div className="mb-3 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
-          Current project: <span className="font-mono">{opened}</span> — click a
-          folder to switch
-        </div>
-      ) : (
-        <div className="mb-3 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
-          No project selected — the server cwd is used until you pick a folder.
         </div>
       )}
 
       {dirs.length > 5 && (
-        <div className="relative mb-2">
-          <Search className="absolute left-2 top-2 h-4 w-4 text-muted-foreground" />
+        <div className="relative px-3 pt-2">
+          <Search className="absolute left-5 top-4 h-4 w-4 text-muted-foreground" />
           <Input
             className="pl-8"
             placeholder="Filter folders"
@@ -94,46 +83,43 @@ export default function FolderPicker() {
         </div>
       )}
 
-      <div className="flex max-h-64 flex-col gap-1 overflow-y-auto rounded-md border p-1">
+      <div className="m-2 flex max-h-64 flex-col gap-0.5 overflow-y-auto rounded-md border p-1">
         {filtered.length === 0 && (
           <div className="px-2 py-3 text-center text-xs text-muted-foreground">
-            No subfolders here — select this folder or go up.
+            No subfolders here — open this folder or go up.
           </div>
         )}
         {filtered.map((entry) => (
-          <div
+          <button
             key={entry.path}
-            className="flex items-center gap-1 rounded-md px-1 hover:bg-accent"
+            type="button"
+            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent disabled:opacity-50"
+            disabled={busy}
+            title={`Open ${entry.path}`}
+            onClick={() => navigate(entry.path)}
           >
-            <button
-              type="button"
-              className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left"
-              disabled={busy}
-              title={`Select ${entry.path}`}
-              onClick={() => select(entry.path)}
-            >
-              <Folder className="h-4 w-4 shrink-0 text-muted-foreground" />
-              <span className="truncate">{entry.name}</span>
-            </button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              disabled={busy}
-              title={`Browse into ${entry.path}`}
-              onClick={() => navigate(entry.path)}
-            >
-              <ArrowRight className="h-4 w-4" />
-            </Button>
-          </div>
+            <Folder className="h-4 w-4 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+            <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground/60" />
+          </button>
         ))}
       </div>
 
-      {error && <div className="mt-2 text-xs text-destructive">{error}</div>}
+      {props.error && (
+        <div className="mx-2 mb-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          {props.error}
+        </div>
+      )}
 
-      <div className="mt-3 flex flex-wrap items-center gap-2 border-t pt-3">
-        <Button type="button" size="sm" disabled={busy} onClick={() => select(current)}>
-          <FolderOpen className="h-4 w-4" /> Select this folder
+      <div className="flex flex-wrap items-center gap-2 border-t px-3 py-2">
+        <Button
+          type="button"
+          size="sm"
+          disabled={busy}
+          title={current}
+          onClick={() => select(current)}
+        >
+          <FolderOpen className="h-4 w-4" /> Open this folder
         </Button>
         <Button
           type="button"
@@ -145,9 +131,7 @@ export default function FolderPicker() {
           <X className="h-4 w-4" /> Cancel
         </Button>
         {props.truncated && (
-          <span className="text-xs text-muted-foreground">
-            Listing truncated
-          </span>
+          <span className="text-xs text-muted-foreground">Listing truncated</span>
         )}
       </div>
     </div>

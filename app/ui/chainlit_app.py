@@ -58,10 +58,13 @@ travels in the ``command`` field of the turn/resume request and the server
 builds the system-prompt preset through ``app.core.slash``.
 
 The «Open project» picker is a Chainlit ``CustomElement``
-(``public/elements/FolderPicker.jsx``): clicking a folder row selects and
-persists it, while the arrow button only browses into it. The Python
-``picker_*`` action callbacks bridge those clicks to the FastAPI session
-PATCH.
+(``public/elements/FolderPicker.jsx``) that behaves like a regular folder
+browser: clicking a folder row navigates into it, and the **Open this
+folder** button selects the folder currently shown. Once a project is
+opened the card folds into a one-line confirmation with a **Change
+project** action, so the picker never keeps a whole window open after the
+choice. The Python ``picker_*`` action callbacks bridge those clicks to
+the FastAPI session PATCH.
 
 Failure modes: an unreachable API server (``ORYA_API_URL``) leaves the
 chat with an explanatory message instead of a session; a database outage
@@ -76,7 +79,7 @@ import json
 import logging
 import shlex
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -768,20 +771,12 @@ async def _update_browser(content: str) -> None:
         await message.update()
 
 
-async def _start_project_browser(path: str | None = None) -> None:
-    """Open the folder browser at ``path`` (default: the current project)."""
-    if path is None:
-        path = load_settings().working_dir
-    data = await _browse(path)
-    if data is not None:
-        await _show_browser(data)
-
-
 async def _apply_project(
     path: str,
     *,
     show_confirmation: bool = True,
     reset_panel_baseline: bool = False,
+    report_error: Callable[[str], Awaitable[None]] | None = None,
 ) -> str | None:
     """Open ``path``: persist it on the session row + save as UI default.
 
@@ -790,7 +785,18 @@ async def _apply_project(
     the UI must never report a project the server does not know about.
     A 400 (bad path) keeps both the old default and the old session row.
     Returns the opened path, or ``None`` when nothing was opened.
+
+    ``report_error`` lets a caller show the failure where the user clicked
+    (the JSX picker renders it inline); without it the legacy folder-browser
+    message is rewritten.
     """
+
+    async def _fail(message: str) -> None:
+        if report_error is None:
+            await _update_browser(message)
+        else:
+            await report_error(message)
+
     thread_id = cl.user_session.get("thread_id")
     resolved = path
     if thread_id:
@@ -803,7 +809,7 @@ async def _apply_project(
             logger.warning(
                 "project open not persisted (thread_id=%s): %s", thread_id, exc
             )
-            await _update_browser(
+            await _fail(
                 f"Project **not opened** — cannot reach the API: {exc}. "
                 "The folder was not selected; retry."
             )
@@ -813,7 +819,7 @@ async def _apply_project(
                 detail = str(response.json().get("detail") or response.text)
             except ValueError:
                 detail = response.text
-            await _update_browser(f"Cannot open `{path}`: {detail}")
+            await _fail(f"Cannot open `{path}`: {detail}")
             return None
         if response.status_code == 200:
             row = response.json()
@@ -825,7 +831,7 @@ async def _apply_project(
                 response.status_code,
                 thread_id,
             )
-            await _update_browser(
+            await _fail(
                 f"Project **not opened** — the API returned {response.status_code}."
             )
             return None
@@ -849,7 +855,14 @@ async def _apply_project(
     return resolved
 
 
-def _picker_props(data: dict[str, Any], opened: str | None = None) -> dict[str, Any]:
+_PICKER_HINT = (
+    "📁 **Open project** — browse to a folder, then press **Open this folder**."
+)
+
+
+def _picker_props(
+    data: dict[str, Any], opened: str | None = None, *, error: str = ""
+) -> dict[str, Any]:
     """JSON-only props of the JSX card (never file contents)."""
     return {
         "path": str(data.get("path") or ""),
@@ -857,30 +870,85 @@ def _picker_props(data: dict[str, Any], opened: str | None = None) -> dict[str, 
         "dirs": data.get("dirs") or [],
         "truncated": bool(data.get("truncated")),
         "opened": opened if opened is not None else (load_settings().working_dir or ""),
+        "error": error,
     }
 
 
 async def _show_folder_picker(
-    data: dict[str, Any], *, opened: str | None = None
+    data: dict[str, Any], *, opened: str | None = None, error: str = ""
 ) -> None:
-    """Create or update the JSX folder card; one element per session."""
-    props = _picker_props(data, opened)
+    """Create or update the JSX folder card; one message/element per session.
+
+    The card reuses a single message: navigating rewrites its element in
+    place, and reopening after a pick (the «Change project» action) swaps a
+    fresh element back into the same message instead of stacking a second
+    window below the confirmation.
+    """
+    props = _picker_props(data, opened, error=error)
     cl.user_session.set("folder_picker_data", data)
     async with _browser_lock():
+        message = cl.user_session.get("folder_picker_msg")
         element = cl.user_session.get("folder_picker_el")
-        if element is None:
+        created = element is None
+        if created:
             element = cl.CustomElement(name="FolderPicker", props=props)
             # Claim the slot before awaiting so a second click reuses it.
             cl.user_session.set("folder_picker_el", element)
-            await cl.Message(
-                content="📁 **Open project** — click a folder to select it.",
-                elements=[element],
-            ).send()
+        else:
+            element.props = props
+            # CustomElement.update() re-sends its frozen content, so keep both.
+            element.content = json.dumps(props)
+        if message is None:
+            message = cl.Message(content=_PICKER_HINT, elements=[element])
+            cl.user_session.set("folder_picker_msg", message)
+            await message.send()
             return
-        element.props = props
-        # CustomElement.update() re-sends its frozen content, so keep both.
-        element.content = json.dumps(props)
+        if created:
+            # Reopened after a pick/cancel: re-attach the element in place.
+            if message.actions:
+                await message.remove_actions()  # the «Change project» button
+            message.content = _PICKER_HINT
+            message.actions = []
+            message.elements = [element]
+            await message.update()
+            return
         await element.update()
+
+
+async def _collapse_folder_picker(content: str, *, change_action: bool = False) -> None:
+    """Fold the picker into one line of text in the same message.
+
+    Removes the card (so the folder window cannot hang in the chat) and
+    rewrites its message to ``content``. A successful pick keeps a
+    «Change project» action next to the confirmation.
+    """
+    async with _browser_lock():
+        element = cl.user_session.get("folder_picker_el")
+        message = cl.user_session.get("folder_picker_msg")
+        if element is not None:
+            await element.remove()
+        cl.user_session.set("folder_picker_el", None)
+        cl.user_session.set("folder_picker_data", None)
+        actions: list[cl.Action] = []
+        if change_action:
+            actions.append(
+                cl.Action(
+                    name="open_project",
+                    payload={},
+                    label="Change project",
+                    icon="folder",
+                )
+            )
+        if message is None:
+            await cl.Message(content=content, actions=actions).send()
+            return
+        if message.actions:
+            await message.remove_actions()
+        message.content = content
+        message.actions = actions
+        # Do not re-send the removed element on update.
+        message.elements = []
+        await message.update()
 
 
 @cl.action_callback("picker_nav")
@@ -896,31 +964,33 @@ async def on_picker_nav(action: cl.Action) -> None:
 
 @cl.action_callback("picker_open")
 async def on_picker_open(action: cl.Action) -> None:
-    """JSX card: clicking a folder selects and persists it immediately."""
+    """JSX card: open the displayed folder and fold the picker away."""
     path = str(action.payload.get("path") or "")
     if not path:
         await cl.Message(
             content="Cannot open a project: no folder was selected."
         ).send()
         return
+    data = cl.user_session.get("folder_picker_data") or {"path": path}
+
+    async def _report_error(message: str) -> None:
+        await _show_folder_picker(data, error=message)
+
     opened = await _apply_project(
-        path, show_confirmation=False, reset_panel_baseline=True
+        path,
+        show_confirmation=False,
+        reset_panel_baseline=True,
+        report_error=_report_error,
     )
     if opened is None:
         return
-    data = cl.user_session.get("folder_picker_data") or {"path": path}
-    await _show_folder_picker(data, opened=opened)
+    await _collapse_folder_picker(f"✅ Project opened: `{opened}`", change_action=True)
 
 
 @cl.action_callback("picker_cancel")
 async def on_picker_cancel(action: cl.Action) -> None:
-    """JSX card: dismiss the picker and drop its cached state."""
-    element = cl.user_session.get("folder_picker_el")
-    if element is not None:
-        await element.remove()
-        cl.user_session.set("folder_picker_el", None)
-        cl.user_session.set("folder_picker_data", None)
-    await cl.Message(content="Open project cancelled.").send()
+    """JSX card: fold the picker into a one-line cancellation."""
+    await _collapse_folder_picker("Open project cancelled.")
 
 
 @cl.action_callback("open_project")

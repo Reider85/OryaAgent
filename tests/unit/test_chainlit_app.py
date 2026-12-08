@@ -1709,13 +1709,13 @@ async def test_picker_nav_updates_the_same_element_in_place(
     assert same.content == json.dumps(same.props)
 
 
-async def test_picker_open_selects_the_clicked_folder_and_marks_it_opened(
+async def test_picker_open_selects_the_folder_and_folds_the_picker_away(
     fake_cl: _FakeCl,
     patch_client,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """One click on a folder row persists the project and updates the card."""
+    """Selecting a project persists it and collapses the folder window."""
     _patch_registry(monkeypatch)
     fake_cl.user_session.set("thread_id", "sess-1")
     project = tmp_path / "chosen"
@@ -1748,19 +1748,26 @@ async def test_picker_open_selects_the_clicked_folder_and_marks_it_opened(
     requests = patch_client(handler)
     await ui.on_open_project(SimpleNamespace(payload={}))
     element = fake_cl.user_session.get("folder_picker_el")
+    message = fake_cl.user_session.get("folder_picker_msg")
 
     await ui.on_picker_open(SimpleNamespace(payload={"path": str(project)}))
 
     patches = [r for r in requests if r.method == "PATCH"]
     assert json.loads(patches[0].content) == {"working_dir": str(project)}
     assert ui.load_settings().working_dir == str(project.resolve())
-    assert element.props["opened"] == str(project.resolve())
     assert fake_cl.user_session.get("panel_working_dir") == str(project.resolve())
     row = fake_cl.user_session.get("session_row")
     assert row["working_dir"] == str(project.resolve())
+    # The card is gone and its message is now a one-line confirmation.
+    assert element.removed == 1
+    assert fake_cl.user_session.get("folder_picker_el") is None
+    assert fake_cl.user_session.get("folder_picker_data") is None
+    assert message.content == f"✅ Project opened: `{project.resolve()}`"
+    assert message.elements == []
+    assert [a.label for a in message.actions] == ["Change project"]
 
 
-async def test_picker_open_failure_does_not_mark_the_folder_as_opened(
+async def test_picker_open_failure_is_shown_inline_and_keeps_the_card(
     fake_cl: _FakeCl, patch_client, tmp_path: Path
 ) -> None:
     fake_cl.user_session.set("thread_id", "sess-1")
@@ -1780,23 +1787,48 @@ async def test_picker_open_failure_does_not_mark_the_folder_as_opened(
     await ui.on_picker_open(SimpleNamespace(payload={"path": str(project)}))
 
     assert ui.load_settings().working_dir == "/old/project"
-    assert element.updates == 0
-    assert any("**not opened**" in m.content for m in fake_cl.messages)
+    assert element.removed == 0
+    assert element.updates == 1
+    assert "**not opened**" in element.props["error"]
+    assert fake_cl.user_session.get("folder_picker_el") is element
 
 
-async def test_picker_cancel_removes_the_element(
+async def test_picker_cancel_folds_the_card_into_a_message(
     fake_cl: _FakeCl, patch_client
 ) -> None:
     patch_client(lambda request: httpx.Response(200, json=_browse_payload()))
     await ui.on_open_project(SimpleNamespace(payload={}))
     element = fake_cl.user_session.get("folder_picker_el")
+    message = fake_cl.user_session.get("folder_picker_msg")
 
     await ui.on_picker_cancel(SimpleNamespace(payload={}))
 
     assert element.removed == 1
     assert fake_cl.user_session.get("folder_picker_el") is None
     assert fake_cl.user_session.get("folder_picker_data") is None
-    assert any("Open project cancelled." in m.content for m in fake_cl.messages)
+    assert message.content == "Open project cancelled."
+    assert message.elements == []
+    assert message.actions == []
+
+
+async def test_open_project_after_cancel_reuses_the_same_message(
+    fake_cl: _FakeCl, patch_client
+) -> None:
+    """«Open project» after a fold re-attaches the card, never stacks a window."""
+    patch_client(
+        lambda request: httpx.Response(200, json=_browse_payload(names=("app",)))
+    )
+    await ui.on_open_project(SimpleNamespace(payload={}))
+    await ui.on_picker_cancel(SimpleNamespace(payload={}))
+    message = fake_cl.user_session.get("folder_picker_msg")
+
+    await ui.on_open_project(SimpleNamespace(payload={}))
+
+    assert len(fake_cl.messages) == 1
+    element = fake_cl.user_session.get("folder_picker_el")
+    assert isinstance(element, _FakeElement)
+    assert message.content == ui._PICKER_HINT
+    assert message.elements == [element]
 
 
 async def test_sidebar_reports_the_authoritative_session_project(
@@ -1823,18 +1855,21 @@ async def test_sidebar_reports_the_authoritative_session_project(
 
 
 def test_folder_picker_jsx_contract() -> None:
-    """The card must select on folder click and navigate only via the arrow."""
+    """The card browses on row click and selects via one explicit button."""
     source = (
         Path(__file__).resolve().parents[2] / "public/elements/FolderPicker.jsx"
     ).read_text(encoding="utf-8")
 
     assert "callAction({ name, payload })" in source
-    assert "onClick={() => select(entry.path)}" in source
     assert "onClick={() => navigate(entry.path)}" in source
+    assert "onClick={() => select(current)}" in source
     assert 'invoke("picker_open", { path })' in source
     assert 'invoke("picker_nav", { path })' in source
     assert 'invoke("picker_cancel", {})' in source
-    assert "Select this folder" in source
+    assert "Open this folder" in source
+    assert "ChevronRight" in source
+    assert "ArrowRight" not in source
+    assert "{props.error}" in source
 
 
 async def test_open_command_starts_the_browser(fake_cl: _FakeCl, patch_client) -> None:
