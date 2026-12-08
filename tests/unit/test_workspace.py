@@ -10,8 +10,10 @@ import pytest
 from langchain_core.tools import ToolException
 
 from app.core.workspace import (
+    bound_workspace,
     current_workspace,
     open_workspace,
+    reset_workspace,
     set_workspace,
     workspace_scope,
 )
@@ -67,6 +69,22 @@ def test_set_workspace_none_falls_back_to_cwd(tmp_path: Path):
     set_workspace(tmp_path)
     set_workspace(None)
     assert current_workspace() == Path.cwd()
+
+
+def test_bound_workspace_is_none_without_an_opened_project():
+    assert bound_workspace() is None
+    assert current_workspace() == Path.cwd()
+
+
+def test_bound_workspace_tracks_only_the_explicit_binding(tmp_path: Path):
+    with workspace_scope(tmp_path):
+        assert bound_workspace() == tmp_path
+    assert bound_workspace() is None
+
+    token = set_workspace(tmp_path)
+    assert bound_workspace() == tmp_path
+    reset_workspace(token)
+    assert bound_workspace() is None
 
 
 # --- tools ------------------------------------------------------------------

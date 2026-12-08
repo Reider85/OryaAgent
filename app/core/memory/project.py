@@ -8,13 +8,15 @@ on the same definition so a session can never read another project's items.
 from __future__ import annotations
 
 from app.core.config import get_settings
-from app.core.workspace import current_workspace
+from app.core.workspace import bound_workspace
 
 
 def current_project() -> str:
-    """Project tag for the current task (setting overrides workspace name)."""
+    """Project tag for the current task (setting overrides opened workspace)."""
     settings = get_settings()
-    return settings.memory_search_project or current_workspace().name or "default"
+    workspace = bound_workspace()
+    name = workspace.name if workspace is not None else "default"
+    return settings.memory_search_project or name
 
 
 def is_visible_project(

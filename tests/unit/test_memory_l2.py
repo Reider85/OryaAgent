@@ -19,7 +19,9 @@ from app.core.memory.outbox import (
     MemoryOperationType,
     MemoryOutbox,
 )
+from app.core.memory.project import current_project
 from app.core.oriahs_client import OriaHSClient
+from app.core.workspace import workspace_scope
 from app.mcp.oriahs_mcp import OriaHSConfig, OriaHSMCPServer
 
 
@@ -32,6 +34,18 @@ def _isolated(monkeypatch: pytest.MonkeyPatch, tmp_path):
     clear_settings_cache()
     yield
     clear_settings_cache()
+
+
+def test_current_project_is_default_until_a_project_is_opened(tmp_path):
+    """L2 tags must not inherit the API server's cwd (OryaAgent)."""
+    assert current_project() == "default"
+
+    project = tmp_path / "OriaAI"
+    project.mkdir()
+    with workspace_scope(project):
+        assert current_project() == "OriaAI"
+
+    assert current_project() == "default"
 
 
 def test_default_collection_spec_matches_contract():

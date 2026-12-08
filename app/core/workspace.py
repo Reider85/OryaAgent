@@ -11,7 +11,10 @@ arbitrary project directory for a session:
   — bind the workspace to the *current task* through a ``ContextVar`` so
   concurrent sessions never see each other's project (no ``os.chdir``);
 * :func:`current_workspace` — the bound directory, falling back to
-  ``Path.cwd()`` when a session opened no project.
+  ``Path.cwd()`` when a session opened no project;
+* :func:`bound_workspace` — the bound directory *only*, ``None`` when no
+  project was opened. Prompt/memory identity must use this so the server's
+  cwd is never presented as a user-selected project.
 
 The tools read it through :func:`current_workspace` only:
 ``app/tools/_validators.py`` resolves relative paths against it and adds
@@ -41,6 +44,15 @@ def current_workspace() -> Path:
     """Directory the tools of this task work in (process cwd when unset)."""
     workspace = _WORKSPACE.get()
     return workspace if workspace is not None else Path.cwd()
+
+
+def bound_workspace() -> Path | None:
+    """Project explicitly opened for this task; ``None`` when none was.
+
+    Unlike :func:`current_workspace` this never falls back to ``Path.cwd()``:
+    the process cwd is a server implementation detail, not a user selection.
+    """
+    return _WORKSPACE.get()
 
 
 def set_workspace(path: Path | None) -> contextvars.Token:

@@ -71,6 +71,7 @@ import logging
 import shlex
 import uuid
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 import chainlit as cl
@@ -648,6 +649,7 @@ def _browser_actions(data: dict[str, Any]) -> list[cl.Action]:
             payload={"path": data.get("path")},
             label="Open this folder",
             icon="folder-open",
+            tooltip=f"Select {data.get('path')} as this session's project",
         )
     )
     actions.append(
@@ -663,9 +665,19 @@ def _browser_content(data: dict[str, Any]) -> str:
     plural = "" if len(dirs) == 1 else "s"
     count = f"\n\n{len(dirs)} folder{plural}" if dirs else ""
     empty = "\n\n_(no subfolders — open this folder or go up)_" if not dirs else ""
+    current = str(data.get("path") or "")
+    opened = load_settings().working_dir
+    if opened and Path(opened).expanduser() == Path(current):
+        state = f"✅ Opened project: `{opened}`"
+    elif opened:
+        state = f"Opened project: `{opened}` (not this folder)"
+    else:
+        state = "Opened project: none — the server cwd is used until one is opened"
     return (
         f"📁 **Open project** — pick a folder{note}:\n\n"
-        f"`{data.get('path')}`{count}{empty}"
+        f"`{current}`{count}{empty}\n\n"
+        f"{state}. Folder buttons only **navigate**; press "
+        "**Open this folder** to actually select it."
     )
 
 
@@ -762,9 +774,10 @@ async def _start_project_browser(path: str | None = None) -> None:
 async def _apply_project(path: str) -> None:
     """Open ``path``: persist it on the session row + save as UI default.
 
-    The session patch is best-effort — the UI default is saved even when
-    the database is down (the turn-level override still applies), and a
-    400 (bad path) keeps both the old default and the old session row.
+    A project is selected only when the API confirms the patch. A network
+    failure or an unexpected status keeps the old default and says so —
+    the UI must never report a project the server does not know about.
+    A 400 (bad path) keeps both the old default and the old session row.
     """
     thread_id = cl.user_session.get("thread_id")
     resolved = path
@@ -778,22 +791,30 @@ async def _apply_project(path: str) -> None:
             logger.warning(
                 "project open not persisted (thread_id=%s): %s", thread_id, exc
             )
+            await _update_browser(
+                f"Project **not opened** — cannot reach the API: {exc}. "
+                "The folder was not selected; retry."
+            )
+            return
+        if response.status_code == 400:
+            try:
+                detail = str(response.json().get("detail") or response.text)
+            except ValueError:
+                detail = response.text
+            await _update_browser(f"Cannot open `{path}`: {detail}")
+            return
+        if response.status_code == 200:
+            resolved = str(response.json().get("working_dir") or path)
         else:
-            if response.status_code == 400:
-                try:
-                    detail = str(response.json().get("detail") or response.text)
-                except ValueError:
-                    detail = response.text
-                await _update_browser(f"Cannot open `{path}`: {detail}")
-                return
-            if response.status_code == 200:
-                resolved = str(response.json().get("working_dir") or path)
-            else:
-                logger.warning(
-                    "project open: unexpected status %s (thread_id=%s)",
-                    response.status_code,
-                    thread_id,
-                )
+            logger.warning(
+                "project open: unexpected status %s (thread_id=%s)",
+                response.status_code,
+                thread_id,
+            )
+            await _update_browser(
+                f"Project **not opened** — the API returned {response.status_code}."
+            )
+            return
     settings = load_settings()
     settings.working_dir = resolved
     save_settings(settings)
@@ -960,11 +981,12 @@ def _merge_working_dir(
 
 
 async def _persist_working_dir(working_dir: str | None) -> bool:
-    """PATCH the current session's project; return False on HTTP 400 only.
+    """PATCH the current session's project; False when it was not applied.
 
-    Network/database failures are transient — the value stays a valid UI
-    default and is saved locally. An invalid path typed in the dialog is
-    rejected by the API and must not be persisted at all.
+    A 400 (invalid path) and a network/database failure both mean the server
+    did not open the project, so the caller must keep the previous default.
+    A pre-chat Confirm with no session yet is remembered locally and shipped
+    when the session is created.
     """
     thread_id = cl.user_session.get("thread_id")
     if not thread_id:
@@ -976,7 +998,10 @@ async def _persist_working_dir(working_dir: str | None) -> bool:
             )
     except httpx.HTTPError as exc:
         logger.warning("project patch not persisted (thread_id=%s): %s", thread_id, exc)
-        return True
+        await cl.Message(
+            content=f"Project **not opened** — cannot reach the API: {exc}"
+        ).send()
+        return False
     if response.status_code == 400:
         try:
             detail = str(response.json().get("detail") or response.text)

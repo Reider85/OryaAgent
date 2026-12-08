@@ -55,6 +55,8 @@ def _isolated_config(monkeypatch: pytest.MonkeyPatch) -> None:
             session["title"] = data["title"]
         if "status" in data:
             session["status"] = data["status"]
+        if "working_dir" in data:
+            session["working_dir"] = data["working_dir"]
         if "metadata" in data:
             session["metadata"] = {
                 **session.get("metadata", {}),
@@ -182,6 +184,22 @@ def test_update_web_session() -> None:
     data = response.json()
 
     assert data["status"] == "completed"
+
+
+def test_update_web_session_changes_workspace() -> None:
+    """The Next.js `workspace` field must reach the session's working_dir."""
+    created = client.post(
+        "/web/api/sessions",
+        json={"name": "Project Session", "workspace": "/tmp/old"},
+    )
+    session_id = created.json()["id"]
+
+    response = client.patch(
+        f"/web/api/sessions/{session_id}", json={"workspace": "/tmp/OriaAI"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["workspace"] == "/tmp/OriaAI"
 
 
 def test_delete_web_session() -> None:

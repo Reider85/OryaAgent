@@ -22,9 +22,11 @@ from app.core.prompt import (
     lsp_capabilities_block,
     memory_retrieval_block,
     project_context_block,
+    stable_project_context_block,
     tool_descriptions,
     untrusted_content_policy_block,
 )
+from app.core.workspace import workspace_scope
 
 
 @tool
@@ -156,12 +158,35 @@ def test_project_context_includes_cwd_and_git_block():
 
 def test_project_context_shows_the_opened_workspace(tmp_path: Path):
     """A session that opened a project reports that directory (not cwd)."""
-    from app.core.workspace import workspace_scope
-
     with workspace_scope(tmp_path):
         block = project_context_block()
+        stable = stable_project_context_block()
 
     assert f"Working directory: {tmp_path}" in block
+    assert f"Working directory: {tmp_path}" in stable
+    assert "no project opened" not in block
+    assert "no project opened" not in stable
+
+
+def test_unopened_project_is_not_presented_as_a_selection():
+    """The server cwd is a fallback, not a project the user selected."""
+    block = project_context_block()
+    stable = stable_project_context_block()
+
+    for text in (block, stable):
+        assert "Working directory: (none — no project opened" in text
+        assert f"API server cwd: {Path.cwd()}" in text
+        assert "not a user selection" in text
+        assert "answer that no project is selected" in text
+
+
+def test_stable_prefix_changes_when_a_project_is_opened(tmp_path: Path):
+    """P-09: opened/no-project prefixes differ, so the epoch invalidates."""
+    unopened = stable_project_context_block()
+    with workspace_scope(tmp_path):
+        opened = stable_project_context_block()
+
+    assert unopened != opened
 
 
 def test_project_md_injected_when_present(_isolated_memory_dir: Path):

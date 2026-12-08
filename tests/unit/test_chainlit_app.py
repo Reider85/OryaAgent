@@ -1441,6 +1441,7 @@ def test_browser_actions_include_dirs_up_open_and_cancel() -> None:
     ]
     assert actions[0].tooltip == "/proj/src"
     assert actions[2].tooltip == "/home"
+    assert actions[3].tooltip == "Select /proj as this session's project"
     assert actions[4].tooltip == ""
 
 
@@ -1468,6 +1469,24 @@ def test_browser_content_reports_path_and_truncation() -> None:
 def test_browser_content_counts_folders() -> None:
     assert "2 folders" in ui._browser_content(_browse_payload(names=("app", "src")))
     assert "1 folder" in ui._browser_content(_browse_payload(names=("app",)))
+
+
+def test_browser_content_says_folder_clicks_only_navigate() -> None:
+    content = ui._browser_content(_browse_payload())
+
+    assert "Folder buttons only **navigate**" in content
+    assert "**Open this folder** to actually select it" in content
+    assert "Opened project: none" in content
+
+
+def test_browser_content_marks_the_currently_opened_folder(tmp_path: Path) -> None:
+    ui.save_settings(ui.UISettings(working_dir=str(tmp_path)))
+
+    content = ui._browser_content(_browse_payload(path=str(tmp_path)))
+
+    assert f"✅ Opened project: `{tmp_path}`" in content
+    other = ui._browser_content(_browse_payload(path=str(tmp_path / "other")))
+    assert "(not this folder)" in other
 
 
 async def test_open_project_button_starts_the_browser(
@@ -1571,6 +1590,47 @@ async def test_open_project_open_400_keeps_the_old_default(
     saved = ui.load_settings()
     assert saved.working_dir is None  # untouched
     assert "Cannot open" in browser.content
+
+
+async def test_open_project_open_network_failure_keeps_the_old_default(
+    fake_cl: _FakeCl, patch_client, tmp_path: Path
+) -> None:
+    """A project the API never saw must not be reported as opened."""
+    fake_cl.user_session.set("thread_id", "sess-1")
+    browser = ui.cl.Message(content="browser", actions=[])  # type: ignore[attr-defined]
+    fake_cl.user_session.set("project_browser", browser)
+    ui.save_settings(ui.UISettings(working_dir="/old/project"))
+    project = tmp_path / "opened"
+    project.mkdir()
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    patch_client(refuse)
+
+    await ui.on_open_project_open(SimpleNamespace(payload={"path": str(project)}))
+
+    assert ui.load_settings().working_dir == "/old/project"
+    assert "**not opened**" in browser.content
+    assert "Project opened" not in browser.content
+
+
+async def test_open_project_open_unexpected_status_keeps_the_old_default(
+    fake_cl: _FakeCl, patch_client, tmp_path: Path
+) -> None:
+    fake_cl.user_session.set("thread_id", "sess-1")
+    browser = ui.cl.Message(content="browser", actions=[])  # type: ignore[attr-defined]
+    fake_cl.user_session.set("project_browser", browser)
+    ui.save_settings(ui.UISettings(working_dir="/old/project"))
+    project = tmp_path / "opened"
+    project.mkdir()
+
+    patch_client(lambda request: httpx.Response(503, text="unavailable"))
+
+    await ui.on_open_project_open(SimpleNamespace(payload={"path": str(project)}))
+
+    assert ui.load_settings().working_dir == "/old/project"
+    assert "**not opened**" in browser.content
 
 
 async def test_open_project_cancel_dismisses_the_browser(
@@ -1895,6 +1955,48 @@ async def test_settings_confirm_bad_path_keeps_the_open_project(
 
     assert ui.load_settings().working_dir == str(project)
     assert any("Cannot open" in m.content for m in fake_cl.messages)
+
+
+async def test_settings_confirm_network_failure_rolls_back_the_project(
+    fake_cl: _FakeCl, patch_client, tmp_path: Path
+) -> None:
+    """A failed PATCH leaves the server's project unchanged in the UI too."""
+    fake_cl.user_session.set("thread_id", "sess-1")
+    old = tmp_path / "old"
+    old.mkdir()
+    ui.save_settings(ui.UISettings(working_dir=str(old)))
+    fake_cl.user_session.set("panel_working_dir", str(old))
+    new = tmp_path / "new"
+    new.mkdir()
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    patch_client(refuse)
+
+    assert await ui._persist_working_dir(str(new)) is False
+    assert any("**not opened**" in m.content for m in fake_cl.messages)
+
+
+async def test_settings_confirm_network_failure_keeps_the_saved_default(
+    fake_cl: _FakeCl, patch_client, tmp_path: Path
+) -> None:
+    old = tmp_path / "old"
+    old.mkdir()
+    ui.save_settings(ui.UISettings(working_dir=str(old)))
+    fake_cl.user_session.set("panel_working_dir", str(old))
+    fake_cl.user_session.set("thread_id", "sess-1")
+    new = tmp_path / "new"
+    new.mkdir()
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    patch_client(refuse)
+
+    await ui.on_settings_update({"Working directory": str(new)})
+
+    assert ui.load_settings().working_dir == str(old)
 
 
 async def test_switch_to_session_without_project_clears_the_default(

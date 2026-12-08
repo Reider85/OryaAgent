@@ -41,7 +41,7 @@ from langchain_core.utils.function_calling import convert_to_openai_function
 
 from app.core.config import get_settings
 from app.core.memory import MDStore, get_md_store
-from app.core.workspace import current_workspace
+from app.core.workspace import bound_workspace, current_workspace
 
 logger = logging.getLogger(__name__)
 
@@ -175,6 +175,21 @@ def _git_status_line(workspace: Path | None = None) -> str:
     return result.stdout.strip() or "(clean)"
 
 
+def _project_selection_block() -> str:
+    """Working-directory line; the server cwd is never a user selection."""
+    bound = bound_workspace()
+    if bound is not None:
+        return f"Working directory: {bound}\n"
+    return (
+        "Working directory: (none — no project opened; "
+        f"API server cwd: {Path.cwd()})\n"
+        "No project has been opened for this session. The path above is the "
+        "API server's default directory, not a user selection. If asked which "
+        "project is selected, answer that no project is selected and ask the "
+        "user to open one.\n"
+    )
+
+
 def project_context_block(memory_dir: Path | None = None) -> str:
     """Opened project (workspace), git status and the project's ``PROJECT.md``."""
     store = _memory_store(memory_dir)
@@ -184,9 +199,9 @@ def project_context_block(memory_dir: Path | None = None) -> str:
         project_md = f"(no PROJECT.md — create {store.memory_dir / 'PROJECT.md'})"
     return (
         "# Project Context\n"
-        f"Working directory: {workspace}\n"
-        f"Git status:\n{_git_status_line(workspace)}\n\n"
-        f"## PROJECT.md\n{project_md}"
+        + _project_selection_block()
+        + f"Git status:\n{_git_status_line(workspace)}\n\n"
+        + f"## PROJECT.md\n{project_md}"
     )
 
 
@@ -225,14 +240,14 @@ def format_memory_block(memory_dir: Path | None = None) -> str:
 def stable_project_context_block(memory_dir: Path | None = None) -> str:
     """P-09: the cacheable part of project context (no per-turn git status)."""
     store = _memory_store(memory_dir)
-    workspace = current_workspace()
     project_md = store.read("PROJECT.md")
     if not project_md.strip():
         project_md = f"(no PROJECT.md — create {store.memory_dir / 'PROJECT.md'})"
     return (
         "# Project Context\n"
-        f"Working directory: {workspace}\n\n"
-        f"## PROJECT.md\n{project_md}"
+        + _project_selection_block()
+        + "\n"
+        + f"## PROJECT.md\n{project_md}"
     )
 
 

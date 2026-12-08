@@ -225,7 +225,7 @@ async def get_web_session(session_id: str) -> WebSessionResponse:
 async def update_web_session(
     session_id: str, updates: dict[str, Any]
 ) -> WebSessionResponse:
-    """Update session for Next.js frontend."""
+    """Update session for Next.js frontend (``workspace`` → ``working_dir``)."""
     try:
         # Convert to format expected by existing API
         patch_data = {}
@@ -235,6 +235,9 @@ async def update_web_session(
 
         if "description" in updates:
             patch_data["metadata"] = {"description": updates["description"]}
+
+        if "workspace" in updates:
+            patch_data["working_dir"] = updates["workspace"]
 
         if "status" in updates:
             # Map status values (frontend to backend)
