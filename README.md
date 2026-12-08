@@ -15,7 +15,7 @@ FastAPI · LangGraph · Chainlit · PostgreSQL · Redis
 
 ![OryaAgent demo](assets/demo.gif)
 
-[Quick start](#-quick-start) · [Full guide](docs/README_FULL.md) · [ENV.md](ENV.md) · [Why OryaAgent?](#-why-oryaagent)
+[Quick start](#-quick-start) · [Full guide](analytics/README.md) · [ENV.md](ENV.md) · [Why OryaAgent?](#-why-oryaagent)
 
 </div>
 
