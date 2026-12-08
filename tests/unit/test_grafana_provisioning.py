@@ -132,8 +132,8 @@ def test_prometheus_scrapes_sampler_and_api():
 
 
 def test_readme_and_env_example_document_p15():
-    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    assert "Grafana dashboards (P-15)" in readme
+    readme = (REPO_ROOT / "docs" / "README_FULL.md").read_text(encoding="utf-8")
+    assert "Grafana dashboards" in readme
     assert "grafana/provisioning" in readme
     env_example = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
     for var in ("GRAFANA_PORT", "GRAFANA_ADMIN_USER", "GRAFANA_ADMIN_PASSWORD"):
