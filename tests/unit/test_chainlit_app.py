@@ -53,10 +53,29 @@ class _SessionStore:
         return self.data.get(key, default)
 
 
+class _FakeElement:
+    """Minimal stand-in for ``cl.CustomElement`` (in-place updates by id)."""
+
+    def __init__(self, name: str = "", props: dict | None = None, **_: Any) -> None:
+        self.name = name
+        self.props = dict(props or {})
+        self.content = json.dumps(self.props)
+        self.id = str(id(self))
+        self.updates = 0
+        self.removed = 0
+
+    async def update(self) -> None:
+        self.updates += 1
+
+    async def remove(self) -> None:
+        self.removed += 1
+
+
 class _FakeMessage:
     def __init__(self, content: str = "", actions: Any = None) -> None:
         self.content = content
         self.actions = actions or []
+        self.elements: list[Any] = []
         self.tokens: list[str] = []
         self.sent = 0
         self.updated = 0
@@ -88,8 +107,12 @@ class _FakeCl:
 
     def Message(self, content: str = "", **kwargs: Any) -> _FakeMessage:  # noqa: N802
         message = _FakeMessage(content, actions=kwargs.get("actions"))
+        message.elements = kwargs.get("elements") or []
         self.messages.append(message)
         return message
+
+    def CustomElement(self, **kwargs: Any) -> _FakeElement:  # noqa: N802
+        return _FakeElement(**kwargs)
 
     def ChatSettings(self, inputs: Any = None, **_: Any) -> Any:  # noqa: N802
         panel = SimpleNamespace(inputs=inputs or [], elements=inputs or [])
@@ -1499,15 +1522,16 @@ async def test_open_project_button_starts_the_browser(
     await ui.on_open_project(SimpleNamespace(payload={}))
 
     assert requests[0].url.path == "/workspace/browse"
-    message = fake_cl.user_session.get("project_browser")
-    assert message is fake_cl.messages[-1]
-    assert "Open this folder" in [a.label for a in message.actions]
+    element = fake_cl.user_session.get("folder_picker_el")
+    assert isinstance(element, _FakeElement)
+    assert fake_cl.messages[-1].elements == [element]
+    assert "app" in [d["name"] for d in element.props["dirs"]]
 
 
 async def test_open_project_second_click_updates_the_same_message(
     fake_cl: _FakeCl, patch_client
 ) -> None:
-    """The picker lives in one message — repeated clicks never stack new ones."""
+    """The card lives in one element — repeated clicks never stack new ones."""
     patch_client(
         lambda request: httpx.Response(200, json=_browse_payload(names=("app",)))
     )
@@ -1517,13 +1541,9 @@ async def test_open_project_second_click_updates_the_same_message(
     await ui.on_open_project(SimpleNamespace(payload={}))
 
     assert len(fake_cl.messages) == 1
-    message = fake_cl.user_session.get("project_browser")
-    assert message.sent == 1
-    assert message.updated == 2
-    # the client appends `action` events — every rewrite must first drop
-    # the previous button set or the folders stack up in the DOM
-    assert message.removed_actions == 2
-    assert "app" in [a.label for a in message.actions]
+    element = fake_cl.user_session.get("folder_picker_el")
+    assert element.updates == 2
+    assert len(fake_cl.messages[0].elements) == 1
 
 
 async def test_open_project_nav_updates_in_place(
@@ -1648,6 +1668,175 @@ async def test_open_project_cancel_dismisses_the_browser(
     assert browser.removed_actions == 1  # the folder buttons must vanish too
 
 
+async def test_open_project_button_opens_the_jsx_folder_picker(
+    fake_cl: _FakeCl, patch_client
+) -> None:
+    """The sidebar button now opens one reusable JSX card, not ghost buttons."""
+    requests = patch_client(
+        lambda request: httpx.Response(200, json=_browse_payload(names=("app",)))
+    )
+
+    await ui.on_open_project(SimpleNamespace(payload={}))
+
+    assert requests[0].url.path == "/workspace/browse"
+    element = fake_cl.user_session.get("folder_picker_el")
+    assert isinstance(element, _FakeElement)
+    assert element.name == "FolderPicker"
+    assert element.props["path"] == "/proj"
+    assert element.props["dirs"] == [{"name": "app", "path": "/proj/app"}]
+    assert element.props["opened"] == ""
+    assert fake_cl.messages[-1].elements == [element]
+
+
+async def test_picker_nav_updates_the_same_element_in_place(
+    fake_cl: _FakeCl, patch_client
+) -> None:
+    patch_client(
+        lambda request: httpx.Response(
+            200,
+            json=_browse_payload(path=request.url.params.get("path", "/proj")),
+        )
+    )
+    await ui.on_open_project(SimpleNamespace(payload={}))
+    element = fake_cl.user_session.get("folder_picker_el")
+
+    await ui.on_picker_nav(SimpleNamespace(payload={"path": "/proj/app"}))
+
+    same = fake_cl.user_session.get("folder_picker_el")
+    assert same is element
+    assert same.updates == 1
+    assert same.props["path"] == "/proj/app"
+    assert same.content == json.dumps(same.props)
+
+
+async def test_picker_open_selects_the_clicked_folder_and_marks_it_opened(
+    fake_cl: _FakeCl,
+    patch_client,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """One click on a folder row persists the project and updates the card."""
+    _patch_registry(monkeypatch)
+    fake_cl.user_session.set("thread_id", "sess-1")
+    project = tmp_path / "chosen"
+    project.mkdir()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/workspace/browse":
+            return httpx.Response(
+                200,
+                json=_browse_payload(
+                    path=str(project), parent=str(tmp_path), names=("app",)
+                ),
+            )
+        if request.method == "PATCH":
+            return httpx.Response(
+                200,
+                json={"session_id": "sess-1", "working_dir": str(project.resolve())},
+            )
+        if request.url.path == "/sessions/sess-1":
+            return httpx.Response(
+                200,
+                json={
+                    "session_id": "sess-1",
+                    "working_dir": str(project.resolve()),
+                    "messages": [],
+                },
+            )
+        return httpx.Response(200, json={"items": [], "total": 0, "page": 1})
+
+    requests = patch_client(handler)
+    await ui.on_open_project(SimpleNamespace(payload={}))
+    element = fake_cl.user_session.get("folder_picker_el")
+
+    await ui.on_picker_open(SimpleNamespace(payload={"path": str(project)}))
+
+    patches = [r for r in requests if r.method == "PATCH"]
+    assert json.loads(patches[0].content) == {"working_dir": str(project)}
+    assert ui.load_settings().working_dir == str(project.resolve())
+    assert element.props["opened"] == str(project.resolve())
+    assert fake_cl.user_session.get("panel_working_dir") == str(project.resolve())
+    row = fake_cl.user_session.get("session_row")
+    assert row["working_dir"] == str(project.resolve())
+
+
+async def test_picker_open_failure_does_not_mark_the_folder_as_opened(
+    fake_cl: _FakeCl, patch_client, tmp_path: Path
+) -> None:
+    fake_cl.user_session.set("thread_id", "sess-1")
+    ui.save_settings(ui.UISettings(working_dir="/old/project"))
+    project = tmp_path / "chosen"
+    project.mkdir()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/workspace/browse":
+            return httpx.Response(200, json=_browse_payload(path=str(project)))
+        raise httpx.ConnectError("connection refused", request=request)
+
+    patch_client(handler)
+    await ui.on_open_project(SimpleNamespace(payload={}))
+    element = fake_cl.user_session.get("folder_picker_el")
+
+    await ui.on_picker_open(SimpleNamespace(payload={"path": str(project)}))
+
+    assert ui.load_settings().working_dir == "/old/project"
+    assert element.updates == 0
+    assert any("**not opened**" in m.content for m in fake_cl.messages)
+
+
+async def test_picker_cancel_removes_the_element(
+    fake_cl: _FakeCl, patch_client
+) -> None:
+    patch_client(lambda request: httpx.Response(200, json=_browse_payload()))
+    await ui.on_open_project(SimpleNamespace(payload={}))
+    element = fake_cl.user_session.get("folder_picker_el")
+
+    await ui.on_picker_cancel(SimpleNamespace(payload={}))
+
+    assert element.removed == 1
+    assert fake_cl.user_session.get("folder_picker_el") is None
+    assert fake_cl.user_session.get("folder_picker_data") is None
+    assert any("Open project cancelled." in m.content for m in fake_cl.messages)
+
+
+async def test_sidebar_reports_the_authoritative_session_project(
+    fake_cl: _FakeCl, patch_client
+) -> None:
+    fake_cl.user_session.set("thread_id", "sess-1")
+    ui.save_settings(ui.UISettings(working_dir="/stale/project"))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/sessions/sess-1":
+            return httpx.Response(
+                200,
+                json={"session_id": "sess-1", "working_dir": "/authoritative/project"},
+            )
+        return httpx.Response(200, json={"items": [], "total": 0, "page": 1})
+
+    patch_client(handler)
+
+    await ui._show_sidebar()
+
+    sidebar = fake_cl.user_session.get("sidebar_message")
+    assert "`/authoritative/project`" in sidebar.content
+    assert "/stale/project" not in sidebar.content
+
+
+def test_folder_picker_jsx_contract() -> None:
+    """The card must select on folder click and navigate only via the arrow."""
+    source = (
+        Path(__file__).resolve().parents[2] / "public/elements/FolderPicker.jsx"
+    ).read_text(encoding="utf-8")
+
+    assert "callAction({ name, payload })" in source
+    assert "onClick={() => select(entry.path)}" in source
+    assert "onClick={() => navigate(entry.path)}" in source
+    assert 'invoke("picker_open", { path })' in source
+    assert 'invoke("picker_nav", { path })' in source
+    assert 'invoke("picker_cancel", {})' in source
+    assert "Select this folder" in source
+
+
 async def test_open_command_starts_the_browser(fake_cl: _FakeCl, patch_client) -> None:
     fake_cl.user_session.set("thread_id", "sess-1")
     requests = patch_client(
@@ -1657,7 +1846,7 @@ async def test_open_command_starts_the_browser(fake_cl: _FakeCl, patch_client) -
     await ui.on_message(ui.cl.Message(content="/open"))  # type: ignore[arg-type]
 
     assert requests[0].url.path == "/workspace/browse"
-    assert fake_cl.user_session.get("project_browser") is not None
+    assert fake_cl.user_session.get("folder_picker_el") is not None
 
 
 async def test_open_command_with_a_path_opens_directly(

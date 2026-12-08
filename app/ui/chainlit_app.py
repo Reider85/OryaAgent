@@ -57,6 +57,12 @@ the local commands above they are ordinary chat turns: the command text
 travels in the ``command`` field of the turn/resume request and the server
 builds the system-prompt preset through ``app.core.slash``.
 
+The «Open project» picker is a Chainlit ``CustomElement``
+(``public/elements/FolderPicker.jsx``): clicking a folder row selects and
+persists it, while the arrow button only browses into it. The Python
+``picker_*`` action callbacks bridge those clicks to the FastAPI session
+PATCH.
+
 Failure modes: an unreachable API server (``ORYA_API_URL``) leaves the
 chat with an explanatory message instead of a session; a database outage
 degrades to a locally generated ``thread_id`` and ``degraded: true`` in
@@ -771,13 +777,19 @@ async def _start_project_browser(path: str | None = None) -> None:
         await _show_browser(data)
 
 
-async def _apply_project(path: str) -> None:
+async def _apply_project(
+    path: str,
+    *,
+    show_confirmation: bool = True,
+    reset_panel_baseline: bool = False,
+) -> str | None:
     """Open ``path``: persist it on the session row + save as UI default.
 
     A project is selected only when the API confirms the patch. A network
     failure or an unexpected status keeps the old default and says so —
     the UI must never report a project the server does not know about.
     A 400 (bad path) keeps both the old default and the old session row.
+    Returns the opened path, or ``None`` when nothing was opened.
     """
     thread_id = cl.user_session.get("thread_id")
     resolved = path
@@ -795,16 +807,18 @@ async def _apply_project(path: str) -> None:
                 f"Project **not opened** — cannot reach the API: {exc}. "
                 "The folder was not selected; retry."
             )
-            return
+            return None
         if response.status_code == 400:
             try:
                 detail = str(response.json().get("detail") or response.text)
             except ValueError:
                 detail = response.text
             await _update_browser(f"Cannot open `{path}`: {detail}")
-            return
+            return None
         if response.status_code == 200:
-            resolved = str(response.json().get("working_dir") or path)
+            row = response.json()
+            cl.user_session.set("session_row", row)
+            resolved = str(row.get("working_dir") or path)
         else:
             logger.warning(
                 "project open: unexpected status %s (thread_id=%s)",
@@ -814,7 +828,7 @@ async def _apply_project(path: str) -> None:
             await _update_browser(
                 f"Project **not opened** — the API returned {response.status_code}."
             )
-            return
+            return None
     settings = load_settings()
     settings.working_dir = resolved
     save_settings(settings)
@@ -826,17 +840,95 @@ async def _apply_project(path: str) -> None:
     # project), while a first render (no baseline yet) adopts the new one.
     baseline = cl.user_session.get("panel_working_dir")
     await _show_settings_panel(settings)
-    if baseline is not None:
+    if baseline is not None and not reset_panel_baseline:
         cl.user_session.set("panel_working_dir", baseline)
     await _show_sidebar()
     logger.info("project opened: %s (thread_id=%s)", resolved, thread_id)
-    await _update_browser(f"✅ Project opened: `{resolved}`")
+    if show_confirmation:
+        await _update_browser(f"✅ Project opened: `{resolved}`")
+    return resolved
+
+
+def _picker_props(data: dict[str, Any], opened: str | None = None) -> dict[str, Any]:
+    """JSON-only props of the JSX card (never file contents)."""
+    return {
+        "path": str(data.get("path") or ""),
+        "parent": data.get("parent"),
+        "dirs": data.get("dirs") or [],
+        "truncated": bool(data.get("truncated")),
+        "opened": opened if opened is not None else (load_settings().working_dir or ""),
+    }
+
+
+async def _show_folder_picker(
+    data: dict[str, Any], *, opened: str | None = None
+) -> None:
+    """Create or update the JSX folder card; one element per session."""
+    props = _picker_props(data, opened)
+    cl.user_session.set("folder_picker_data", data)
+    async with _browser_lock():
+        element = cl.user_session.get("folder_picker_el")
+        if element is None:
+            element = cl.CustomElement(name="FolderPicker", props=props)
+            # Claim the slot before awaiting so a second click reuses it.
+            cl.user_session.set("folder_picker_el", element)
+            await cl.Message(
+                content="📁 **Open project** — click a folder to select it.",
+                elements=[element],
+            ).send()
+            return
+        element.props = props
+        # CustomElement.update() re-sends its frozen content, so keep both.
+        element.content = json.dumps(props)
+        await element.update()
+
+
+@cl.action_callback("picker_nav")
+async def on_picker_nav(action: cl.Action) -> None:
+    """JSX card: browse into a folder (no project is opened)."""
+    path = str(action.payload.get("path") or "")
+    if not path:
+        return
+    data = await _browse(path)
+    if data is not None:
+        await _show_folder_picker(data)
+
+
+@cl.action_callback("picker_open")
+async def on_picker_open(action: cl.Action) -> None:
+    """JSX card: clicking a folder selects and persists it immediately."""
+    path = str(action.payload.get("path") or "")
+    if not path:
+        await cl.Message(
+            content="Cannot open a project: no folder was selected."
+        ).send()
+        return
+    opened = await _apply_project(
+        path, show_confirmation=False, reset_panel_baseline=True
+    )
+    if opened is None:
+        return
+    data = cl.user_session.get("folder_picker_data") or {"path": path}
+    await _show_folder_picker(data, opened=opened)
+
+
+@cl.action_callback("picker_cancel")
+async def on_picker_cancel(action: cl.Action) -> None:
+    """JSX card: dismiss the picker and drop its cached state."""
+    element = cl.user_session.get("folder_picker_el")
+    if element is not None:
+        await element.remove()
+        cl.user_session.set("folder_picker_el", None)
+        cl.user_session.set("folder_picker_data", None)
+    await cl.Message(content="Open project cancelled.").send()
 
 
 @cl.action_callback("open_project")
 async def on_open_project(action: cl.Action) -> None:
-    """Sidebar button: start the folder browser at the current project."""
-    await _start_project_browser()
+    """Sidebar button: open the JSX folder picker at the current project."""
+    data = await _browse()
+    if data is not None:
+        await _show_folder_picker(data)
 
 
 @cl.action_callback("open_project_nav")
@@ -864,12 +956,14 @@ async def on_open_project_cancel(action: cl.Action) -> None:
 
 
 async def _handle_open(text: str) -> None:
-    """``/open [path]`` — the slash-command twin of the browser button."""
+    """``/open [path]`` — slash-command twin of the folder picker."""
     path = text[len("/open") :].strip()
     if path:
         await _apply_project(path)
         return
-    await _start_project_browser()
+    data = await _browse()
+    if data is not None:
+        await _show_folder_picker(data)
 
 
 # --- handlers ----------------------------------------------------------------
@@ -912,6 +1006,31 @@ async def on_chat_start() -> None:
     # at every chat start (Chainlit 2.x has no per-message widgets).
 
 
+async def _session_project() -> tuple[bool, str | None]:
+    """Authoritative project of the current session from ``GET /sessions/{id}``.
+
+    ``(False, None)`` means the row could not be read; callers then fall back
+    to the local UI default. An explicit ``working_dir: null`` is a real
+    answer: this session has no project open.
+    """
+    thread_id = cl.user_session.get("thread_id")
+    if not thread_id:
+        return False, None
+    try:
+        async with make_client() as client:
+            response = await client.get(f"/sessions/{thread_id}")
+            if response.status_code != 200:
+                return False, None
+            row = response.json()
+    except (httpx.HTTPError, ValueError):
+        return False, None
+    if not isinstance(row, dict) or "working_dir" not in row:
+        return False, None
+    cl.user_session.set("session_row", row)
+    value = row["working_dir"]
+    return True, str(value) if value else None
+
+
 async def _show_sidebar() -> None:
     """Session switcher + «Open project» button (M-17, folder browser).
 
@@ -927,7 +1046,8 @@ async def _show_sidebar() -> None:
     sidebar (with buttons that still act on the old list).
     """
     settings = load_settings()
-    project = settings.working_dir or "(server cwd)"
+    has_row, stored = await _session_project()
+    project = (stored if has_row else settings.working_dir) or "(server cwd)"
     actions: list[cl.Action] = [
         cl.Action(name="new_session", payload={"thread_id": None}, label="New session"),
         cl.Action(name="open_project", payload={}, label="Open project"),

@@ -21,6 +21,7 @@ RUN uv sync --no-dev --no-install-project
 # + alembic wiring (alembic.ini, alembic/) — the api container runs
 # `orya db migrate` on start (A-11).
 COPY app ./app
+COPY public ./public
 COPY alembic.ini ./
 COPY alembic ./alembic
 RUN uv sync --no-dev

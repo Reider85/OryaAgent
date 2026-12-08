@@ -204,6 +204,13 @@ def test_dockerfile_ships_runtime_deps():
     assert "EXPOSE 8000 8001" in text
 
 
+def test_dockerfile_ships_the_folder_picker_jsx():
+    """Chainlit fetches /public/elements/FolderPicker.jsx at runtime."""
+    text = DOCKERFILE_PATH.read_text(encoding="utf-8")
+    assert "COPY public ./public" in text
+    assert (REPO_ROOT / "public/elements/FolderPicker.jsx").is_file()
+
+
 @pytest.mark.parametrize("profiles", [(), ("app",)])
 def test_docker_compose_config_validates(profiles: tuple[str, ...]):
     """`docker compose config` — guarded: skipped when docker is absent."""
