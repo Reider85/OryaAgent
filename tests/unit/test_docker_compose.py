@@ -12,6 +12,7 @@ import yaml
 REPO_ROOT = Path(__file__).parents[2]
 COMPOSE_PATH = REPO_ROOT / "docker-compose.yml"
 DOCKERFILE_PATH = REPO_ROOT / "deploy" / "Dockerfile"
+DOCKERFILE_POSTGRES_PATH = REPO_ROOT / "deploy" / "Dockerfile.postgres"
 
 INFRA_SERVICES = {"postgres", "redis"}
 APP_SERVICES = {"api", "chainlit", "oriahs-mcp", "judge-mcp"}
@@ -457,3 +458,13 @@ def test_p13_backup_mounts_and_minio_bucket():
         "/data/memory/memory_l1.db"
     )
     assert "orya-backups" in _services()["minio"]["command"]
+
+
+def test_p13_postgres_dockerfile_installs_wal_g():
+    """P-13: the postgres image downloads the real wal-g asset and checksums it."""
+    text = DOCKERFILE_POSTGRES_PATH.read_text(encoding="utf-8")
+    assert "wal-g-linux-amd64.tar.gz" not in text
+    assert "WALG_VERSION=v3.0.2" in text
+    assert "WALG_ASSET=wal-g-pg-ubuntu-20.04-amd64.tar.gz" in text
+    assert "sha256sum -c" in text
+    assert 'mv "/usr/local/bin/${WALG_ASSET%.tar.gz}" /usr/local/bin/wal-g' in text

@@ -5,10 +5,15 @@
 FROM postgres:16
 
 ARG WALG_VERSION=v3.0.2
+ARG WALG_ASSET=wal-g-pg-ubuntu-20.04-amd64.tar.gz
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
-    && curl -fsSL "https://github.com/wal-g/wal-g/releases/download/${WALG_VERSION}/wal-g-linux-amd64.tar.gz" \
-       | tar -xz -C /usr/local/bin wal-g \
+    && curl -fsSL "https://github.com/wal-g/wal-g/releases/download/${WALG_VERSION}/${WALG_ASSET}" -o "/tmp/${WALG_ASSET}" \
+    && curl -fsSL "https://github.com/wal-g/wal-g/releases/download/${WALG_VERSION}/${WALG_ASSET}.sha256" -o "/tmp/${WALG_ASSET}.sha256" \
+    && (cd /tmp && sha256sum -c "${WALG_ASSET}.sha256") \
+    && tar -xzf "/tmp/${WALG_ASSET}" -C /usr/local/bin \
+    && mv "/usr/local/bin/${WALG_ASSET%.tar.gz}" /usr/local/bin/wal-g \
     && chmod +x /usr/local/bin/wal-g \
+    && rm -f "/tmp/${WALG_ASSET}" "/tmp/${WALG_ASSET}.sha256" \
     && rm -rf /var/lib/apt/lists/*
