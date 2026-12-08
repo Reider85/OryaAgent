@@ -49,10 +49,12 @@ def _fake_runner_patch(monkeypatch: pytest.MonkeyPatch) -> None:
         return BatchResult(id=task.id, status="pass", attempts=1, cost_usd=0.01)
 
     monkeypatch.setattr(
-        "app.api.batch.BatchRunner",
+        "app.batch.runner.BatchRunner",
         lambda **kwargs: RealBatchRunner(task_runner=fake_runner),
     )
-    monkeypatch.setattr("app.api.batch.validate_path", lambda value: Path(value))
+    monkeypatch.setattr(
+        "app.tools._validators.validate_path", lambda value: Path(value)
+    )
 
 
 def test_batch_routes_registered(client: TestClient) -> None:

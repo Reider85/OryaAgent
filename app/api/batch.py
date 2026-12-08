@@ -16,12 +16,9 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from app.batch.comparator import BenchmarkComparator
 from app.batch.jobs import get_batch_jobs
 from app.batch.loader import load_prompts
-from app.batch.runner import BatchRunner
 from app.core.config import get_settings
-from app.tools._validators import validate_path
 
 router = APIRouter(tags=["batch"])
 
@@ -52,6 +49,8 @@ def _require_enabled() -> None:
 
 def _safe_path(value: str) -> Path:
     """Resolve a caller-supplied path inside the allowlisted roots."""
+    from app.tools._validators import validate_path
+
     try:
         return validate_path(value)
     except Exception as exc:
@@ -71,6 +70,8 @@ def _output_path(value: str | None, job_id: str) -> Path:
 @router.post("/sessions/{session_id}/batch/run")
 async def run_batch_sync(session_id: str, request: BatchRunRequest) -> dict[str, Any]:
     """Run a whole benchmark file in-process with a 60-minute ceiling."""
+    from app.batch.runner import BatchRunner
+
     _require_enabled()
     prompts = _safe_path(request.input)
     if not prompts.is_file():
@@ -98,6 +99,8 @@ async def run_batch_sync(session_id: str, request: BatchRunRequest) -> dict[str,
 @router.post("/sessions/{session_id}/batch/run/async")
 async def run_batch_async(session_id: str, request: BatchRunRequest) -> dict[str, str]:
     """Start a detached batch job; return its id without awaiting the run."""
+    from app.batch.runner import BatchRunner
+
     _require_enabled()
     prompts = _safe_path(request.input)
     if not prompts.is_file():
@@ -167,6 +170,8 @@ async def batch_results(job_id: str) -> FileResponse:
 @router.post("/batch/compare")
 async def compare_batches(request: BatchCompareRequest) -> dict[str, Any]:
     """Diff status, latency and cost between two benchmark runs."""
+    from app.batch.comparator import BenchmarkComparator
+
     _require_enabled()
     try:
         report = BenchmarkComparator().compare(

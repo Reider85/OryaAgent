@@ -40,7 +40,6 @@ from langchain_core.language_models import BaseChatModel
 
 from app.core import config as app_config
 from app.core.llm.connection_pool import get_connection_pool, stage_tcp_attrs
-from app.core.llm.prompt_cache import get_prompt_cache
 from app.core.llm.registry import (
     ProviderSpec,
     load_models,
@@ -307,7 +306,10 @@ def get_llm(
     # A-19: PromptCacheLayout integration - only when explicitly enabled
     if enable_prompt_cache is True:
         # Wrap with PromptCacheLayout
-        from app.core.llm.prompt_cache import PromptCacheLayoutWrapper
+        from app.core.llm.prompt_cache import (
+            PromptCacheLayoutWrapper,
+            get_prompt_cache,
+        )
 
         # Create a wrapper that applies prompt caching
         instance = PromptCacheLayoutWrapper(

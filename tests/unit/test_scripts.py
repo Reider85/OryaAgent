@@ -127,6 +127,24 @@ def test_start_scripts_force_selector_event_loop():
         )
 
 
+def test_start_scripts_allow_slow_cold_start():
+    """Importing app.main can take minutes on a cold Windows cache — the
+    local API health-wait must not fail before uvicorn reaches its lifespan."""
+    for path in (START_SH, START_PS1):
+        text = _read(path)
+        assert '/health" 180 "API /health"' in text, (
+            f"{path.name}: local API health-wait must allow 180s"
+        )
+
+
+def test_start_scripts_kill_api_tree_on_health_timeout():
+    """A timed-out API process must not be left listening on the port."""
+    assert "taskkill /PID $apiProc.Id /T /F" in _read(START_PS1)
+    sh = _read(START_SH)
+    assert "kill_pid_tree" in sh
+    assert 'powershell -NoProfile -Command "taskkill /PID $pid /T /F"' in sh
+
+
 def test_start_and_stop_scripts_manage_the_mcp_process():
     """Local mode runs oriahs-mcp on :8765 (parity with the stack); stop must
     kill it by pid file and sweep the port."""

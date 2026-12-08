@@ -175,6 +175,18 @@ PY
     fi
 }
 
+kill_pid_tree() {
+    local pid="$1"
+    case "$pid" in
+        '' | *[!0-9]*) return 0 ;;
+    esac
+    if [ "$IS_WINDOWS" = 1 ]; then
+        powershell -NoProfile -Command "taskkill /PID $pid /T /F" >/dev/null 2>&1 || true
+    else
+        kill "$pid" 2>/dev/null || true
+    fi
+}
+
 wait_http() {
     local url="$1" timeout="$2" what="$3" optional="${4:-0}" i=0
     while [ "$i" -lt "$timeout" ]; do
@@ -625,10 +637,12 @@ fi
 spawn_bg "$API_LOG" "$API_ERR_LOG" "$API_PID_FILE" "$PY_EXE" "${uvicorn_args[@]}"
 done_msg "API pid=$(cat "$API_PID_FILE") -> $API_LOG"
 
-if ! wait_http "http://127.0.0.1:$API_PORT/health" 60 "API /health"; then
+if ! wait_http "http://127.0.0.1:$API_PORT/health" 180 "API /health"; then
     show_log_tail "$API_ERR_LOG"
     show_log_tail "$API_LOG"
-    fail "API не поднялся — подробности в логах выше"
+    kill_pid_tree "$(cat "$API_PID_FILE" 2>/dev/null || true)"
+    rm -f "$API_PID_FILE"
+    fail "API не поднялся — подробности в логах выше; запущенный процесс остановлен"
 fi
 done_msg "API здоров: http://127.0.0.1:$API_PORT/health"
 

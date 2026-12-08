@@ -12,10 +12,16 @@ Business logic must never import partner packages directly — only via
 
 from __future__ import annotations
 
-from app.core.llm.adapters.anthropic import build_anthropic
-from app.core.llm.adapters.gemini import build_gemini
-from app.core.llm.adapters.local import build_health_url, check_health
-from app.core.llm.adapters.openai_compat import build_openai_compat
+from importlib import import_module
+from typing import Any
+
+_EXPORTS = {
+    "build_anthropic": "app.core.llm.adapters.anthropic",
+    "build_gemini": "app.core.llm.adapters.gemini",
+    "build_health_url": "app.core.llm.adapters.local",
+    "build_openai_compat": "app.core.llm.adapters.openai_compat",
+    "check_health": "app.core.llm.adapters.local",
+}
 
 __all__ = [
     "build_anthropic",
@@ -24,3 +30,10 @@ __all__ = [
     "build_openai_compat",
     "check_health",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    module = _EXPORTS.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return getattr(import_module(module), name)

@@ -6,7 +6,7 @@ import os
 
 from fastapi import APIRouter, HTTPException
 
-from app.core.llm.adapters import check_health
+from app.core.llm.adapters.local import check_health
 from app.core.llm.factory import list_models, list_providers
 from app.core.llm.registry import load_providers
 from app.core.llm.remote import (

@@ -560,10 +560,12 @@ $apiProc = Start-Process -FilePath $PyExe `
 Set-Content -LiteralPath $ApiPidFile -Value $apiProc.Id -Encoding ascii
 Write-Done "API pid=$($apiProc.Id) -> $ApiLog"
 
-if (-not (Wait-Http "http://127.0.0.1:$ApiPort/health" 60 "API /health")) {
+if (-not (Wait-Http "http://127.0.0.1:$ApiPort/health" 180 "API /health")) {
     Show-LogTail $ApiErrLog
     Show-LogTail $ApiLog
-    Stop-Fail "API не поднялся — подробности в логах выше"
+    $null = Invoke-Native { & taskkill /PID $apiProc.Id /T /F } -Quiet
+    Remove-Item -LiteralPath $ApiPidFile -Force -ErrorAction SilentlyContinue
+    Stop-Fail "API не поднялся — подробности в логах выше; запущенный процесс остановлен"
 }
 Write-Done "API здоров: http://127.0.0.1:$ApiPort/health"
 

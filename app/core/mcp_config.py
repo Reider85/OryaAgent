@@ -59,5 +59,9 @@ def get_fallback_config() -> dict[str, Any]:
     }
 
 
-# Kept as a module attribute for callers written against the B-02 API.
-FALLBACK_CONFIG = get_fallback_config()
+def __getattr__(name: str) -> Any:
+    if name == "FALLBACK_CONFIG":
+        value = get_fallback_config()
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
