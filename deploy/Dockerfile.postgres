@@ -2,7 +2,7 @@
 # P-13: PostgreSQL image with wal-g for WAL archiving / PITR. The archive_command
 # runs inside the database server, so the binary must be present there. Version
 # is pinned; upgrade explicitly after validating a restore drill.
-FROM postgres:16
+FROM postgres:19
 
 ARG WALG_VERSION=v3.0.2
 ARG WALG_ASSET=wal-g-pg-ubuntu-20.04-amd64.tar.gz
