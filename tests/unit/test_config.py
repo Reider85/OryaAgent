@@ -104,7 +104,11 @@ def test_defaults():
     assert s.database_max_overflow == 10
     assert s.redis_url == "redis://localhost:6379"
     assert s.permission_policy == "strict"
-    assert s.recursion_limit == 25
+    assert s.recursion_limit == 100
+    assert s.agent_soft_stop_enabled is True
+    assert s.agent_finalize_reserve == 4
+    assert s.doom_loop_threshold == 3
+    assert s.doom_loop_action == "ask"
     # Failure recovery (M-28)
     assert s.recovery_max_rounds == 3
     assert s.recovery_variants == 5
@@ -321,6 +325,10 @@ def test_env_overrides(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql://db:5432/x")
     monkeypatch.setenv("ORYA_PERMISSION_POLICY", "permissive")
     monkeypatch.setenv("ORYA_RECURSION_LIMIT", "50")
+    monkeypatch.setenv("ORYA_AGENT_SOFT_STOP_ENABLED", "false")
+    monkeypatch.setenv("ORYA_AGENT_FINALIZE_RESERVE", "7")
+    monkeypatch.setenv("ORYA_DOOM_LOOP_THRESHOLD", "5")
+    monkeypatch.setenv("ORYA_DOOM_LOOP_ACTION", "finalize")
     monkeypatch.setenv("LOG_LEVEL", "DEBUG")
     clear_settings_cache()
     s = get_settings()
@@ -329,6 +337,10 @@ def test_env_overrides(monkeypatch: pytest.MonkeyPatch):
     assert s.database_url == "postgresql://db:5432/x"
     assert s.permission_policy == "permissive"
     assert s.recursion_limit == 50
+    assert s.agent_soft_stop_enabled is False
+    assert s.agent_finalize_reserve == 7
+    assert s.doom_loop_threshold == 5
+    assert s.doom_loop_action == "finalize"
     assert s.log_level == "DEBUG"
 
 

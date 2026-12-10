@@ -370,7 +370,7 @@ The most common knobs:
 
 ## The Agent Loop
 
-`app/core/graph.py :: build_graph(...)` assembles a LangGraph state machine with five nodes:
+`app/core/graph.py :: build_graph(...)` assembles a LangGraph state machine with the core loop nodes:
 
 ```
    ┌───────┐    ┌────────┐    ┌───────┐    ┌────────┐
@@ -389,8 +389,11 @@ The most common knobs:
 - **`tools`** — runs the batch. A cache hit returns `ToolMessage(metadata={"from_cache": True})`.
 - **`assess`** — triages tool results. Success → back to `agent`. Error → `recover`.
 - **`recover`** — asks the model for alternative plans (bounded by `ORYA_RECOVERY_MAX_ROUNDS` / `ORYA_RECOVERY_VARIANTS`). Recover-node tokens are **dropped from the streamed reply** so the user only sees the final answer.
+- **`finalize`** — soft stop. When a doom loop is detected, an injected `until(state)` condition fires, or LangGraph is close to `ORYA_RECURSION_LIMIT`, the turn ends with a text-only answer (`tool_choice="none"` + `MAX_STEPS_PROMPT`) instead of raising `GraphRecursionError`. The `done` payload carries `stop_reason` (`doom_loop` / `recursion_guard` / `condition`); this is an audit signal, not a UI error.
 
 **Batch semantics** — if any call in one AI message is refused (by a rule or by the user), the whole batch is refused. Providers require exactly one `ToolMessage` per tool-call id; partial execution would desync the conversation history.
+
+**Loop guards** — a repeated tool call with identical arguments is a doom loop (`ORYA_DOOM_LOOP_THRESHOLD`, default 3): the permission gate asks the user (or `ORYA_DOOM_LOOP_ACTION=finalize` stops immediately). `build_graph(..., until=...)` adds a caller-supplied stop condition for planners. The recursion limit is only an emergency backstop; `ORYA_AGENT_SOFT_STOP_ENABLED` turns it into a normal text answer.
 
 ## Built-in Tools
 

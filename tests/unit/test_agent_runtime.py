@@ -407,8 +407,22 @@ async def test_stream_turn_forwards_events_and_ends_with_done() -> None:
     assert done["status"] == "ok"
     assert done["reply"] == "Let me check."
     assert done["pending"] is None
+    assert done["stop_reason"] == ""
     assert done["tool_steps"][0]["tool"] == "read"
     assert done["tool_steps"][0]["from_cache"] is False
+
+
+async def test_stream_turn_forwards_soft_stop_reason() -> None:
+    graph = _FakeStateGraph(
+        state=_FakeState(next=(), values={"messages": [], "stop_reason": "doom_loop"}),
+        events=_turn_events(),
+    )
+
+    events = [event async for event in agent.stream_turn(graph, "go", {})]
+
+    assert events[-1][0] == "done"
+    assert events[-1][1]["status"] == "ok"
+    assert events[-1][1]["stop_reason"] == "doom_loop"
 
 
 async def test_stream_turn_forwards_progress_without_creating_a_tool_step() -> None:

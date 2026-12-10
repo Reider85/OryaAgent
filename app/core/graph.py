@@ -92,6 +92,7 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import ToolException
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.graph.state import CompiledStateGraph
+from langgraph.managed import RemainingSteps
 from langgraph.types import Command, interrupt
 
 from app.core.chaos import ChaosFault, maybe_delay
@@ -103,6 +104,12 @@ from app.core.observability.spans import (
     emit_span,
 )
 from app.core.security import sanitize_untrusted
+from app.prompts.max_steps import (
+    DOOM_LOOP_PROMPT,
+    MAX_STEPS_PROMPT,
+    STEP_LIMIT_FALLBACK,
+    STOP_CONDITION_PROMPT,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +143,11 @@ class RecoveryState(MessagesState):
     ``int`` (not ``Annotated``) on purpose: the key is written whole, never
     incremented by a reducer, and checkpoints predating M-28 simply lack it
     (``state.get("recovery_rounds") or 0``).
+
+    BETA-LIMITS: ``stop_reason`` is the human-readable reason the turn was
+    finalized early (``doom_loop`` / ``recursion_guard`` / ``condition``);
+    ``remaining_steps`` is LangGraph's managed countdown used to finalize
+    before the hard ``recursion_limit`` can raise.
     """
 
     recovery_rounds: int
@@ -143,11 +155,143 @@ class RecoveryState(MessagesState):
     symbolic_used: bool
     #: P-21: a prepared rename exceeded the file cap and needs user approval.
     symbolic_confirm: bool
+    #: BETA-LIMITS: reason for the soft finalize (empty = natural stop).
+    stop_reason: str
+    #: BETA-LIMITS: managed LangGraph countdown to ``recursion_limit``.
+    remaining_steps: RemainingSteps
 
 
 #: Name of the M-28 alternatives node — also used by the runtime to keep
 #: its intermediate prose out of the streamed assistant reply.
 RECOVER_NODE_NAME = "recover"
+
+#: BETA-LIMITS: text-only node that ends the turn on a stop condition.
+FINALIZE_NODE_NAME = "finalize"
+
+
+def _finalize_prompt(reason: str) -> str:
+    """Pick the model-facing directive for a soft stop (BETA-LIMITS)."""
+    if reason == "doom_loop":
+        return DOOM_LOOP_PROMPT
+    if reason in {"recursion_guard", "max_steps"}:
+        return MAX_STEPS_PROMPT
+    return STOP_CONDITION_PROMPT
+
+
+def tool_call_signature(call: Mapping[str, Any]) -> str:
+    """Canonical identity of one tool call: name + stable argument digest.
+
+    Key order and provider-generated call ids must not defeat doom-loop
+    detection, so arguments are serialized with ``sort_keys=True`` and
+    hashed. Anything that is not JSON-serializable falls back to ``str``.
+    """
+    name = str(call.get("name") or "")
+    args = call.get("args") or {}
+    try:
+        payload = json.dumps(args, sort_keys=True, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        payload = str(args)
+    return f"{name}:{hashlib.sha256(payload.encode('utf-8')).hexdigest()}"
+
+
+def _turn_tool_calls(messages: Sequence[BaseMessage]) -> list[dict[str, Any]]:
+    """Tool calls requested in the current user turn, in order.
+
+    A new turn starts after the last ``HumanMessage``; calls from earlier
+    turns must not contribute to the doom-loop counter.
+    """
+    start = 0
+    for index in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[index], HumanMessage):
+            start = index + 1
+            break
+    calls: list[dict[str, Any]] = []
+    for message in messages[start:]:
+        if isinstance(message, AIMessage):
+            calls.extend(dict(call) for call in (message.tool_calls or ()))
+    return calls
+
+
+def is_doom_loop(messages: Sequence[BaseMessage], threshold: int) -> bool:
+    """True when the last ``threshold`` calls are identical (BETA-LIMITS).
+
+    Mirrors opencode's detector: same tool name and identical arguments
+    repeated N times in a row. ``threshold <= 0`` disables the check.
+    """
+    if threshold <= 0:
+        return False
+    calls = _turn_tool_calls(messages)
+    if len(calls) < threshold:
+        return False
+    signatures = {tool_call_signature(call) for call in calls[-threshold:]}
+    return len(signatures) == 1
+
+
+def _remaining_steps(state: Any) -> int | None:
+    """Managed LangGraph countdown, when the real graph injected it."""
+    remaining = state.get("remaining_steps") if isinstance(state, Mapping) else None
+    return remaining if isinstance(remaining, int) else None
+
+
+def _remaining_low(state: Any, settings: Any, *, extra: int = 0) -> bool:
+    """True when the hard recursion limit is close enough to finalize now."""
+    remaining = _remaining_steps(state)
+    if remaining is None:
+        return False
+    reserve = max(0, int(settings.agent_finalize_reserve)) + max(0, extra)
+    return remaining <= reserve
+
+
+def _unanswered_tool_calls(
+    messages: Sequence[BaseMessage],
+) -> list[dict[str, Any]]:
+    """Calls of the latest AI message that still lack a ``ToolMessage``."""
+    last_ai = -1
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if isinstance(message, AIMessage) and getattr(message, "tool_calls", None):
+            last_ai = index
+            break
+    if last_ai < 0:
+        return []
+    answered: set[str] = set()
+    for message in messages[last_ai + 1 :]:
+        if isinstance(message, ToolMessage):
+            call_id = getattr(message, "tool_call_id", None)
+            if call_id:
+                answered.add(str(call_id))
+    calls = getattr(messages[last_ai], "tool_calls", None) or []
+    return [dict(call) for call in calls if str(call.get("id")) not in answered]
+
+
+def _stop_reason(
+    state: Any,
+    until: Callable[[RecoveryState], bool] | None = None,
+) -> str:
+    """Reason the next step must be a text-only finalize (BETA-LIMITS).
+
+    Order matches :func:`route_after_agent`: an explicit doom loop wins,
+    then the recursion guard, then a caller-supplied ``until`` condition.
+    """
+    explicit = str(state.get("stop_reason") or "") if isinstance(state, Mapping) else ""
+    if explicit:
+        return explicit
+    settings = get_settings()
+    messages = state.get("messages") if isinstance(state, Mapping) else None
+    messages = messages or []
+    if settings.doom_loop_threshold > 0 and is_doom_loop(
+        messages, settings.doom_loop_threshold
+    ):
+        return "doom_loop"
+    if settings.agent_soft_stop_enabled and _remaining_low(state, settings):
+        return "recursion_guard"
+    if until is not None:
+        try:
+            if until(state):
+                return "condition"
+        except Exception:  # pragma: no cover - caller fault must not break the loop
+            logger.warning("until() stop condition failed", exc_info=True)
+    return "condition"
 
 
 class DecisionLike(Protocol):
@@ -199,12 +343,21 @@ def _is_always(answer: Any) -> bool:
 def route_after_agent(
     state: MessagesState,
     policy: PolicyLike | None = None,
+    *,
+    until: Callable[[RecoveryState], bool] | None = None,
 ) -> str:
     """Route the agent node: ``human`` with a policy, else ``tools``.
 
     Both destinations are only taken when tool calls are pending; without
     tool calls the run ends. With a policy present the batch goes through
     the ``human`` permission-review node first (M-13).
+
+    BETA-LIMITS adds condition-based exits before any tool executes:
+
+    * a detected doom loop goes to ``human`` (``doom_loop_action="ask"``)
+      or straight to ``finalize``;
+    * a near-exhausted ``recursion_limit`` goes to ``finalize``;
+    * a caller-supplied ``until(state)`` condition goes to ``finalize``.
     """
     messages = state.get("messages") or []
     if not messages:
@@ -212,6 +365,23 @@ def route_after_agent(
     last = messages[-1]
     if not getattr(last, "tool_calls", None):
         return END
+    if state.get("stop_reason"):
+        return FINALIZE_NODE_NAME
+    settings = get_settings()
+    if settings.doom_loop_threshold > 0 and is_doom_loop(
+        messages, settings.doom_loop_threshold
+    ):
+        if settings.doom_loop_action == "ask" and policy is not None:
+            return "human"
+        return FINALIZE_NODE_NAME
+    if settings.agent_soft_stop_enabled and _remaining_low(state, settings):
+        return FINALIZE_NODE_NAME
+    if until is not None:
+        try:
+            if until(state):
+                return FINALIZE_NODE_NAME
+        except Exception:  # pragma: no cover - caller fault must not break the loop
+            logger.warning("until() stop condition failed", exc_info=True)
     if policy is not None:
         return "human"
     return "tools"
@@ -489,6 +659,8 @@ def build_human_node(
     policy: PolicyLike | None,
     *,
     can_interrupt: bool = True,
+    doom_loop_threshold: int | None = None,
+    doom_loop_action: str | None = None,
 ) -> Callable[[MessagesState], Awaitable[Command]]:
     """Build the ``human`` node — the permission-review hook (M-13).
 
@@ -518,6 +690,57 @@ def build_human_node(
         tool_calls = list(getattr(last, "tool_calls", None) or [])
         if policy is None or not tool_calls:
             return Command(goto="tools")
+
+        settings = get_settings()
+        threshold = (
+            doom_loop_threshold
+            if doom_loop_threshold is not None
+            else settings.doom_loop_threshold
+        )
+        action = (
+            doom_loop_action
+            if doom_loop_action is not None
+            else settings.doom_loop_action
+        )
+        if threshold > 0 and is_doom_loop(messages, threshold):
+            pending = tool_calls[-1]
+            name = str(pending.get("name", ""))
+            reason_text = (
+                f'Possible doom loop: "{name}" called {threshold} times '
+                "with identical arguments"
+            )
+            if action == "ask" and can_interrupt:
+                answer = interrupt(
+                    {
+                        "tool": name,
+                        "args": pending.get("args") or {},
+                        "reason": reason_text,
+                    }
+                )
+                if not _is_approved(answer):
+                    _emit_user_decision_span(name, "user_deny", reason="doom_loop")
+                    refusals = _refusal_messages(
+                        [(call, f"Denied: {reason_text}") for call in tool_calls]
+                    )
+                    return Command(
+                        goto=FINALIZE_NODE_NAME,
+                        update={
+                            "messages": refusals,
+                            "stop_reason": "doom_loop",
+                        },
+                    )
+                logger.info("Doom loop approved by user: %s", name)
+            else:
+                reason = (
+                    "Denied: doom loop detected"
+                    if action == "ask"
+                    else "Tools disabled: doom loop detected"
+                )
+                refusals = _refusal_messages([(call, reason) for call in tool_calls])
+                return Command(
+                    goto=FINALIZE_NODE_NAME,
+                    update={"messages": refusals, "stop_reason": "doom_loop"},
+                )
 
         refusals: list[tuple[dict, str]] = []
         for call in tool_calls:
@@ -727,6 +950,7 @@ def build_graph(
     symbolic_classifier: Any = None,
     session_id: str | None = None,
     tool_choice: str | None = None,
+    until: Callable[[RecoveryState], bool] | None = None,
 ) -> CompiledStateGraph:
     """Build the agent-loop graph.
 
@@ -752,6 +976,9 @@ def build_graph(
         tool_choice: Optional P-38 planner restriction (``"none"``) applied
             to the first ``agent`` call only; later calls and recovery are
             unrestricted.
+        until: Optional BETA-LIMITS stop condition (opencode's ``until``).
+            Checked after the model requests tools and before they execute;
+            a true result routes to the text-only ``finalize`` node.
 
     Symbolic shortcut (P-21): when enabled, a deterministic rename/format/
     imports intent is executed directly before ``agent`` and the turn ends
@@ -836,7 +1063,11 @@ def build_graph(
         from app.core.workflow import symbolic_metrics
         from app.core.workflow.symbolic_classifier import try_symbolic_shortcut
 
-        reset = {"symbolic_used": False, "symbolic_confirm": False}
+        reset = {
+            "symbolic_used": False,
+            "symbolic_confirm": False,
+            "stop_reason": "",
+        }
         if not get_settings().symbolic_shortcut_enabled:
             return reset
         messages = list(state.get("messages") or [])
@@ -884,6 +1115,7 @@ def build_graph(
         return "agent"
 
     bound_model = _bind_tools(model, tool_list)
+    final_model: Any | None = None
     first_hop_model = (
         _bind_tools(model, tool_list, tool_choice=tool_choice)
         if tool_choice
@@ -927,21 +1159,90 @@ def build_graph(
         )
         return {"messages": [response]}
 
+    async def force_final(state: RecoveryState, reason: str) -> dict[str, Any]:
+        """Produce a text-only final answer for a stop condition (BETA-LIMITS).
+
+        Pending tool calls are answered with refusal ``ToolMessage``s so the
+        provider history stays valid, then the model is invoked through the
+        same seams with ``tool_choice="none"`` and an invoke-local directive
+        from :mod:`app.prompts.max_steps`.         Provider failures degrade to the
+        deterministic ``STEP_LIMIT_FALLBACK`` text — the UI never sees an
+        exception for a limit.
+        """
+        nonlocal final_model
+        if final_model is None:
+            final_model = _bind_tools(model, tool_list, tool_choice="none")
+        messages = list(state.get("messages") or [])
+        pending = _unanswered_tool_calls(messages)
+        refusals = _refusal_messages(
+            [
+                (call, "Tools are disabled: a stop condition was reached.")
+                for call in pending
+            ]
+        )
+        base: Any = {**state, "messages": [*messages, *refusals]} if refusals else state
+        prompt = AIMessage(content=_finalize_prompt(reason))
+        try:
+            result = await call_model(base, extra=[prompt], model_instance=final_model)
+            produced = list(result.get("messages") or [])
+            response = produced[-1] if produced else None
+            calls = getattr(response, "tool_calls", None) or []
+            if calls:
+                produced.extend(
+                    _refusal_messages(
+                        [
+                            (dict(call), "Tools are disabled for this turn.")
+                            for call in calls
+                        ]
+                    )
+                )
+            result["messages"] = [*refusals, *produced]
+        except Exception as exc:
+            logger.warning(
+                "Soft finalize model call failed (%s); using fallback text",
+                exc,
+                exc_info=True,
+            )
+            result = {
+                "messages": [
+                    *refusals,
+                    AIMessage(content=STEP_LIMIT_FALLBACK),
+                ]
+            }
+        result["stop_reason"] = reason
+        return result
+
     async def agent_node(state: RecoveryState) -> dict[str, Any]:
         """Call the model with the current conversation."""
         nonlocal first_hop_pending
+        messages = state.get("messages") or []
+        reset: dict[str, Any] = {}
+        if messages and isinstance(messages[-1], HumanMessage):
+            rounds = int(state.get("recovery_rounds") or 0)
+            if rounds:
+                logger.debug("New user turn: resetting recovery budget %d -> 0", rounds)
+                reset["recovery_rounds"] = 0
+            reset["stop_reason"] = ""
+        settings = get_settings()
+        if settings.agent_soft_stop_enabled and _remaining_low(
+            state, settings, extra=1
+        ):
+            first_hop_pending = False
+            logger.info("Recursion limit close: forcing a text-only finalize")
+            update = dict(reset)
+            update.update(await force_final(state, "recursion_guard"))
+            return update
         restricted = first_hop_model if first_hop_pending else None
         first_hop_pending = False
-        update = await call_model(state, model_instance=restricted)
-        # A fresh user turn re-arms the M-28 recovery budget: the run starts
-        # at ``agent`` with the new HumanMessage last, so an exhausted
-        # ``recovery_rounds`` from a previous turn never leaks into this one.
-        rounds = int(state.get("recovery_rounds") or 0)
-        messages = state.get("messages") or []
-        if rounds and messages and isinstance(messages[-1], HumanMessage):
-            logger.debug("New user turn: resetting recovery budget %d -> 0", rounds)
-            update["recovery_rounds"] = 0
+        update = dict(reset)
+        update.update(await call_model(state, model_instance=restricted))
         return update
+
+    async def finalize_node(state: RecoveryState) -> dict[str, Any]:
+        """End the turn with a text-only answer on a stop condition."""
+        reason = _stop_reason(state, until)
+        logger.info("Agent loop finalizing: reason=%s", reason)
+        return await force_final(state, reason)
 
     async def recover_node(state: RecoveryState) -> dict[str, Any]:
         """Ask the model for alternative actions after a failed batch (M-28).
@@ -999,7 +1300,13 @@ def build_graph(
         )
         return Command(goto=RECOVER_NODE_NAME, update={"recovery_rounds": rounds + 1})
 
-    human_node = build_human_node(policy, can_interrupt=checkpointer is not None)
+    loop_settings = get_settings()
+    human_node = build_human_node(
+        policy,
+        can_interrupt=checkpointer is not None,
+        doom_loop_threshold=loop_settings.doom_loop_threshold,
+        doom_loop_action=loop_settings.doom_loop_action,
+    )
 
     graph.add_node("symbolic", symbolic_node)
     graph.add_node("agent", agent_node)
@@ -1007,12 +1314,14 @@ def build_graph(
     graph.add_node("human", human_node)
     graph.add_node("assess", assess_node)
     graph.add_node(RECOVER_NODE_NAME, recover_node)
+    graph.add_node(FINALIZE_NODE_NAME, finalize_node)
 
     graph.add_edge(START, "symbolic")
     graph.add_conditional_edges("symbolic", route_after_symbolic)
+    graph.add_edge(FINALIZE_NODE_NAME, END)
     graph.add_conditional_edges(
         "agent",
-        lambda state: route_after_agent(state, policy),
+        lambda state: route_after_agent(state, policy, until=until),
     )
     graph.add_edge("tools", "assess")
     # ``recover`` reuses the agent's routing: tool calls pending go through
@@ -1020,16 +1329,16 @@ def build_graph(
     # no tool calls means the model gave up on the alternatives -> END.
     graph.add_conditional_edges(
         "recover",
-        lambda state: route_after_agent(state, policy),
+        lambda state: route_after_agent(state, policy, until=until),
     )
     # The ``human`` and ``assess`` nodes route themselves with
-    # Command(goto=...): ``human`` to ``tools``/``agent``, ``assess`` to
-    # ``recover``/``agent``.
+    # Command(goto=...): ``human`` to ``tools``/``agent``/``finalize``,
+    # ``assess`` to ``recover``/``agent``.
 
     compiled = graph.compile(checkpointer=checkpointer)
     logger.debug(
-        "Agent graph built: nodes=agent,tools,human,assess,recover policy=%s "
-        "checkpointer=%s tools_bound=%s",
+        "Agent graph built: nodes=agent,tools,human,assess,recover,finalize "
+        "policy=%s checkpointer=%s tools_bound=%s",
         type(policy).__name__ if policy is not None else "none",
         type(checkpointer).__name__ if checkpointer is not None else "none",
         bound_model is not model,

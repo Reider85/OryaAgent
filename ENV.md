@@ -153,7 +153,11 @@ Production note: configure Redis server-side `maxmemory-policy allkeys-lru` so t
 | `ORYA_PERMISSION_AUDIT_ENABLED` (`PERMISSION_AUDIT_ENABLED`) | `true` | Emit `agent.permission` audit spans on every allow/ask/deny decision. |
 | `ORYA_RECOVERY_MAX_ROUNDS` (`RECOVERY_MAX_ROUNDS`) | `3` | Max failure-recovery rounds after a tool error. |
 | `ORYA_RECOVERY_VARIANTS` (`RECOVERY_VARIANTS`) | `5` | Alternative plans requested per recovery round. |
-| `ORYA_RECURSION_LIMIT` (`RECURSION_LIMIT`) | `25` | Max agent-loop iterations (LangGraph recursion cap). |
+| `ORYA_RECURSION_LIMIT` (`RECURSION_LIMIT`) | `100` | Emergency LangGraph recursion cap; the loop soft-finalizes a few steps before it instead of raising. |
+| `ORYA_AGENT_SOFT_STOP_ENABLED` (`AGENT_SOFT_STOP_ENABLED`) | `true` | Produce a text-only final answer before the recursion cap is reached. |
+| `ORYA_AGENT_FINALIZE_RESERVE` (`AGENT_FINALIZE_RESERVE`) | `4` | Node-steps reserved for the soft finalize call. |
+| `ORYA_DOOM_LOOP_THRESHOLD` (`DOOM_LOOP_THRESHOLD`) | `3` | Detect the same tool call with identical arguments repeated N times (0 = disabled). |
+| `ORYA_DOOM_LOOP_ACTION` (`DOOM_LOOP_ACTION`) | `ask` | Doom-loop reaction: `ask` through the permission gate or `finalize` immediately. |
 | `ORYA_SANDBOX_ENABLED` (`SANDBOX_ENABLED`) | `false` | Isolate `bash` commands: bwrap (Linux), `sandbox-exec` (macOS), Job Object (Windows). |
 | `ORYA_SANDBOX_EGRESS_DOMAINS` (`SANDBOX_EGRESS_DOMAINS`) | — | Comma-separated egress allowlist (empty = network denied inside the sandbox). |
 | `ORYA_SANDBOX_PROXY_URL` (`SANDBOX_PROXY_URL`) | `http://127.0.0.1:8899` | Local egress-filter proxy URL. |

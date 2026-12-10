@@ -382,6 +382,7 @@ def _result_dict(
         "tool_steps": result.tool_steps,
         "pending_interrupt": _pending_dict(result.pending),
         "degraded": degraded,
+        "stop_reason": result.stop_reason,
     }
     budget_report = _budget_payload(budget)
     if budget_report is not None:
@@ -450,6 +451,7 @@ async def _sse_turn(
             "tool_steps": data.get("tool_steps") or [],
             "pending_interrupt": _pending_dict(data.get("pending")),
             "degraded": degraded,
+            "stop_reason": str(data.get("stop_reason") or ""),
         }
         if budget_report is not None:
             payload["budget"] = budget_report

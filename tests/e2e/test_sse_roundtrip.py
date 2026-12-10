@@ -215,6 +215,7 @@ def test_sse_turn_streams_tokens_and_tool_steps(client, scripted_api) -> None:
     assert done["tool_steps"][0]["from_cache"] is False
     assert done["degraded"] is True  # in-memory checkpointer fallback
     assert done["pending_interrupt"] is None
+    assert done["stop_reason"] == ""
 
 
 def test_sse_turn_streams_reindex_progress(

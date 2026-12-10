@@ -623,9 +623,41 @@ class Settings(BaseSettings):
 
     # --- Agent loop (M-04) ------------------------------------------------
     recursion_limit: int = Field(
-        default=25,
+        default=100,
         validation_alias=AliasChoices("ORYA_RECURSION_LIMIT", "RECURSION_LIMIT"),
-        description="Max agent-loop iterations (LangGraph recursion_limit)",
+        description="Emergency LangGraph recursion_limit; the loop is stopped "
+        "by conditions (no tool calls, doom loop, until) and soft-finalized "
+        "before this hard backstop",
+    )
+    agent_soft_stop_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices(
+            "ORYA_AGENT_SOFT_STOP_ENABLED", "AGENT_SOFT_STOP_ENABLED"
+        ),
+        description="Finalize with a text-only answer before recursion_limit "
+        "instead of letting LangGraph raise GraphRecursionError",
+    )
+    agent_finalize_reserve: int = Field(
+        default=4,
+        validation_alias=AliasChoices(
+            "ORYA_AGENT_FINALIZE_RESERVE", "AGENT_FINALIZE_RESERVE"
+        ),
+        description="Node-steps kept in reserve for the soft finalize call "
+        "before recursion_limit",
+    )
+    doom_loop_threshold: int = Field(
+        default=3,
+        validation_alias=AliasChoices(
+            "ORYA_DOOM_LOOP_THRESHOLD", "DOOM_LOOP_THRESHOLD"
+        ),
+        description="Stop/ask when the same tool call with identical "
+        "arguments repeats this many times (0 = disabled)",
+    )
+    doom_loop_action: Literal["ask", "finalize"] = Field(
+        default="ask",
+        validation_alias=AliasChoices("ORYA_DOOM_LOOP_ACTION", "DOOM_LOOP_ACTION"),
+        description="Reaction to a detected doom loop: ask the user through "
+        "the permission gate, or finalize immediately",
     )
 
     # --- Failure recovery (M-28) ------------------------------------------

@@ -25,12 +25,15 @@ from app.core.graph import (
     build_graph,
     build_human_node,
     default_run_config,
+    is_doom_loop,
     recovery_nudge,
     resume_command,
     route_after_agent,
+    tool_call_signature,
     tool_error_text,
 )
 from app.core.permissions import Decision, PermissionConfig, PermissionPolicy
+from app.prompts.max_steps import STEP_LIMIT_FALLBACK
 
 
 @pytest.fixture(autouse=True)
@@ -674,7 +677,12 @@ async def test_recovery_budget_exhausted_returns_to_plain_agent(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     """After ``recovery_max_rounds`` failures no further recover calls (M-28)."""
-    _recovery_env(monkeypatch, tmp_path, ORYA_RECOVERY_MAX_ROUNDS="2")
+    _recovery_env(
+        monkeypatch,
+        tmp_path,
+        ORYA_RECOVERY_MAX_ROUNDS="2",
+        ORYA_DOOM_LOOP_THRESHOLD="0",
+    )
     model = _ScriptedModel(
         _ai_with_calls(("boom", {"text": "x"}, "c1")),
         _ai_with_calls(("boom", {"text": "x"}, "c2")),
@@ -876,3 +884,262 @@ def test_recovery_nudge_frames_errors_as_untrusted_and_counts_variants():
     start = nudge.content.index("[UNTRUSTED_CONTENT_START]")
     end = nudge.content.index("[UNTRUSTED_CONTENT_END]")
     assert start < nudge.content.index("kaboom: no such file") < end
+
+
+class _LoopingModel:
+    """Chat model that keeps requesting tools until the finalize prompt."""
+
+    def __init__(self, tool_name: str) -> None:
+        self.tool_name = tool_name
+        self.prompts: list[list[Any]] = []
+        self.calls = 0
+
+    async def ainvoke(self, messages: Any, **kwargs: Any) -> AIMessage:
+        self.prompts.append(list(messages))
+        text = " ".join(str(getattr(m, "content", "")) for m in messages[-3:])
+        if "MAXIMUM STEPS REACHED" in text or "stop condition" in text.lower():
+            return AIMessage(content="limit summary")
+        self.calls += 1
+        return _ai_with_calls(
+            (self.tool_name, {"text": f"step-{self.calls}"}, f"c{self.calls}")
+        )
+
+
+def test_tool_call_signature_ignores_argument_order():
+    left = {"name": "echo", "args": {"a": 1, "b": 2}, "id": "x"}
+    right = {"name": "echo", "args": {"b": 2, "a": 1}, "id": "y"}
+
+    assert tool_call_signature(left) == tool_call_signature(right)
+    assert tool_call_signature(left) != tool_call_signature(
+        {"name": "echo", "args": {"a": 1, "b": 3}, "id": "x"}
+    )
+
+
+def test_is_doom_loop_detects_three_identical_calls_in_one_turn():
+    messages = [
+        HumanMessage("hi"),
+        _ai_with_calls(("echo", {"text": "x"}, "c1")),
+        _ai_with_calls(("echo", {"text": "x"}, "c2")),
+        _ai_with_calls(("echo", {"text": "x"}, "c3")),
+    ]
+
+    assert is_doom_loop(messages, 3) is True
+    assert is_doom_loop(messages, 4) is False
+    assert is_doom_loop(messages, 0) is False
+
+
+def test_is_doom_loop_ignores_calls_from_previous_turns():
+    messages = [
+        HumanMessage("old"),
+        _ai_with_calls(("echo", {"text": "x"}, "a1")),
+        _ai_with_calls(("echo", {"text": "x"}, "a2")),
+        HumanMessage("new"),
+        _ai_with_calls(("echo", {"text": "x"}, "b1")),
+    ]
+
+    assert is_doom_loop(messages, 3) is False
+
+
+async def test_until_condition_finalizes_before_tools(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    _recovery_env(monkeypatch, tmp_path, ORYA_DOOM_LOOP_THRESHOLD="0")
+    executed: list[str] = []
+
+    @tool
+    def tracked(text: str) -> str:
+        """Record execution before answering."""
+        executed.append(text)
+        return "ok"
+
+    model = _ScriptedModel(
+        _ai_with_calls(("tracked", {"text": "x"}, "c1")),
+        AIMessage(content="stopped by condition"),
+    )
+    graph = build_graph(
+        [tracked],
+        model,
+        None,
+        MockPolicy("allow"),
+        until=lambda state: True,
+    )
+
+    result = await graph.ainvoke({"messages": [HumanMessage("hi")]})
+
+    assert executed == []
+    assert result["stop_reason"] == "condition"
+    assert result["messages"][-1].content == "stopped by condition"
+    assert any(
+        isinstance(m, ToolMessage) and m.tool_call_id == "c1"
+        for m in result["messages"]
+    )
+    final_prompt = str(model.prompts[-1][-1].content).lower()
+    assert "stop condition" in final_prompt
+
+
+async def test_doom_loop_asks_and_deny_finalizes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    _recovery_env(monkeypatch, tmp_path)
+    executed: list[str] = []
+
+    @tool
+    def tracked(text: str) -> str:
+        """Record execution before answering."""
+        executed.append(text)
+        return "ok"
+
+    model = _ScriptedModel(
+        _ai_with_calls(("tracked", {"text": "x"}, "c1")),
+        _ai_with_calls(("tracked", {"text": "x"}, "c2")),
+        _ai_with_calls(("tracked", {"text": "x"}, "c3")),
+        AIMessage(content="doom loop stopped"),
+    )
+    graph = build_graph([tracked], model, InMemorySaver(), MockPolicy("allow"))
+    config = default_run_config("thread-doom-ask")
+
+    await graph.ainvoke({"messages": [HumanMessage("hi")]}, config)
+
+    assert executed == ["x", "x"]
+    paused = await graph.aget_state(config)
+    assert paused.next
+    interrupts = [
+        value
+        for task in (paused.tasks or ())
+        for pending in (task.interrupts or ())
+        if (value := getattr(pending, "value", None))
+    ]
+    assert interrupts and "doom loop" in str(interrupts[0].get("reason", "")).lower()
+
+    result = await graph.ainvoke(resume_command("deny"), config)
+
+    assert executed == ["x", "x"]
+    assert result["stop_reason"] == "doom_loop"
+    assert result["messages"][-1].content == "doom loop stopped"
+
+
+async def test_doom_loop_finalize_action_skips_the_repeated_tool(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    _recovery_env(monkeypatch, tmp_path, ORYA_DOOM_LOOP_ACTION="finalize")
+    executed: list[str] = []
+
+    @tool
+    def tracked(text: str) -> str:
+        """Record execution before answering."""
+        executed.append(text)
+        return "ok"
+
+    model = _ScriptedModel(
+        _ai_with_calls(("tracked", {"text": "x"}, "c1")),
+        _ai_with_calls(("tracked", {"text": "x"}, "c2")),
+        _ai_with_calls(("tracked", {"text": "x"}, "c3")),
+        AIMessage(content="doom loop summary"),
+    )
+    graph = build_graph([tracked], model, InMemorySaver(), MockPolicy("allow"))
+
+    result = await graph.ainvoke(
+        {"messages": [HumanMessage("hi")]}, default_run_config("thread-doom-final")
+    )
+
+    assert executed == ["x", "x"]
+    assert result["stop_reason"] == "doom_loop"
+    assert result["messages"][-1].content == "doom loop summary"
+
+
+async def test_recursion_guard_finalizes_before_graph_recursion_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    _recovery_env(
+        monkeypatch,
+        tmp_path,
+        ORYA_RECURSION_LIMIT="12",
+        ORYA_AGENT_FINALIZE_RESERVE="3",
+        ORYA_DOOM_LOOP_THRESHOLD="0",
+    )
+    executed: list[str] = []
+
+    @tool
+    def tracked(text: str) -> str:
+        """Record execution before answering."""
+        executed.append(text)
+        return "ok"
+
+    model = _LoopingModel("tracked")
+    graph = build_graph([tracked], model, InMemorySaver(), MockPolicy("allow"))
+
+    result = await graph.ainvoke(
+        {"messages": [HumanMessage("hi")]},
+        default_run_config("thread-recursion-guard"),
+    )
+
+    assert result["stop_reason"] == "recursion_guard"
+    assert result["messages"][-1].content == "limit summary"
+    assert executed  # some work happened before the guard
+    assert len(executed) < model.calls + 1  # the final call did not execute tools
+
+
+async def test_finalize_provider_failure_returns_fallback_text(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    _recovery_env(
+        monkeypatch,
+        tmp_path,
+        ORYA_DOOM_LOOP_THRESHOLD="0",
+        ORYA_LLM_RETRY_ATTEMPTS="1",
+    )
+    model = _ScriptedModel(
+        _ai_with_calls(("echo", {"text": "x"}, "c1")),
+        RuntimeError("provider down"),
+    )
+    graph = build_graph(
+        [echo],
+        model,
+        None,
+        MockPolicy("allow"),
+        until=lambda state: True,
+    )
+
+    result = await graph.ainvoke({"messages": [HumanMessage("hi")]})
+
+    assert result["stop_reason"] == "condition"
+    assert result["messages"][-1].content == STEP_LIMIT_FALLBACK
+
+
+class _BindingModel:
+    """Fake model recording ``bind_tools`` so the finalize seam is visible."""
+
+    def __init__(self, *responses: AIMessage) -> None:
+        self.responses = list(responses)
+        self.binds: list[tuple[list[Any], dict[str, Any]]] = []
+
+    def bind_tools(self, tools: Any, **kwargs: Any) -> Any:
+        self.binds.append((list(tools), dict(kwargs)))
+        return self
+
+    async def ainvoke(self, messages: Any, **kwargs: Any) -> AIMessage:
+        return self.responses.pop(0)
+
+
+async def test_finalize_keeps_tools_and_sets_tool_choice_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    _recovery_env(monkeypatch, tmp_path, ORYA_DOOM_LOOP_THRESHOLD="0")
+    model = _BindingModel(
+        _ai_with_calls(("echo", {"text": "x"}, "c1")),
+        AIMessage(content="final text"),
+    )
+    graph = build_graph(
+        [echo],
+        model,
+        None,
+        MockPolicy("allow"),
+        until=lambda state: True,
+    )
+
+    result = await graph.ainvoke({"messages": [HumanMessage("hi")]})
+
+    assert result["messages"][-1].content == "final text"
+    tools, kwargs = model.binds[-1]
+    assert [getattr(tool, "name", "") for tool in tools] == ["echo"]
+    assert kwargs == {"tool_choice": "none"}

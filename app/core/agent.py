@@ -387,6 +387,7 @@ def build_session_graph(
     system_prompt_fn: Any | None = None,
     extra_tools: Any = (),
     tool_choice: str | None = None,
+    until: Any | None = None,
 ) -> CompiledStateGraph:
     """Assemble the per-session graph through the architectural seams.
 
@@ -419,6 +420,7 @@ def build_session_graph(
         trim_fn=trim_messages,
         session_id=thread_id,
         tool_choice=tool_choice,
+        until=until,
     )
 
 
@@ -460,6 +462,9 @@ class TurnResult:
     reply: str = ""
     tool_steps: list[dict[str, Any]] = field(default_factory=list)
     pending: PendingInterrupt | None = None
+    #: BETA-LIMITS: soft-stop reason (``doom_loop`` / ``recursion_guard`` /
+    #: ``condition``); empty when the model stopped naturally.
+    stop_reason: str = ""
 
 
 async def _aggregate_turn(
@@ -514,8 +519,16 @@ async def _aggregate_turn(
             step["from_cache"] = bool(data.get("from_cache"))
         yield kind, data
 
-    if await has_pending_interrupt(graph, config):
+    try:
         state = await graph.aget_state(config)
+    except Exception:
+        state = None
+    values = getattr(state, "values", None) or {}
+    stop_reason = (
+        str(values.get("stop_reason") or "") if isinstance(values, dict) else ""
+    )
+
+    if state is not None and getattr(state, "next", None):
         yield (
             "done",
             {
@@ -523,6 +536,7 @@ async def _aggregate_turn(
                 "reply": "".join(reply_parts),
                 "tool_steps": tool_steps,
                 "pending": get_pending_interrupt(state),
+                "stop_reason": stop_reason,
             },
         )
         return
@@ -551,6 +565,7 @@ async def _aggregate_turn(
             "reply": reply,
             "tool_steps": tool_steps,
             "pending": None,
+            "stop_reason": stop_reason,
         },
     )
 
@@ -592,6 +607,7 @@ async def _final_done(events: AsyncIterator[TurnStreamEvent]) -> TurnResult:
                 reply=data["reply"],
                 tool_steps=data["tool_steps"],
                 pending=data["pending"],
+                stop_reason=str(data.get("stop_reason") or ""),
             )
     raise RuntimeError("turn stream ended without a 'done' event")
 
