@@ -26,7 +26,7 @@ ai, assistant, chatbot, code-assistant, prompt-engineering, mcp
 
 В том же ⚙ окне:
 - Description: "Senior Python coding agent with UI and long-term memory. FastAPI + LangGraph + Chainlit."
-- Website: укажи ссылку на GitHub Pages (после Промпта 8) или на свой демо-сайт
+- Website: https://reider85.github.io/OryaAgent/ (лендинг; документация — https://reider85.github.io/OryaAgent/docs/)
 
 ## Releases feed
 

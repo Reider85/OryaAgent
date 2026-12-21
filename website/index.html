@@ -1,0 +1,424 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>OryaAgent — self-hosted AI coding agent with long-term memory</title>
+    <meta
+      name="description"
+      content="OryaAgent is a self-hosted AI coding agent with long-term memory, a web UI and 30+ LLM providers. Built with FastAPI, LangGraph, Chainlit, PostgreSQL and Redis."
+    />
+    <meta name="theme-color" content="#0f0b1f" />
+    <link rel="canonical" href="https://reider85.github.io/OryaAgent/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="OryaAgent" />
+    <meta property="og:title" content="OryaAgent — self-hosted AI coding agent" />
+    <meta
+      property="og:description"
+      content="Self-hosted AI coding agent with long-term memory, a web UI and 30+ LLM providers."
+    />
+    <meta property="og:url" content="https://reider85.github.io/OryaAgent/" />
+    <meta property="og:image" content="https://opengraph.githubassets.com/main/Reider85/OryaAgent" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="OryaAgent — self-hosted AI coding agent" />
+    <meta
+      name="twitter:description"
+      content="Self-hosted AI coding agent with long-term memory, a web UI and 30+ LLM providers."
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="nav">
+      <a class="brand" href="./" aria-label="OryaAgent home">
+        <span class="brand-mark" aria-hidden="true">O</span>
+        <span>OryaAgent</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#compare">Compare</a>
+        <a href="#quickstart">Quick start</a>
+        <a href="./docs/">Docs</a>
+        <a
+          class="btn btn-small btn-primary"
+          href="https://github.com/Reider85/OryaAgent"
+          target="_blank"
+          rel="noopener"
+          data-star-link
+        >
+          <span aria-hidden="true">&#9733;</span> Star on GitHub
+        </a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="hero-glow" aria-hidden="true"></div>
+        <div class="container hero-inner">
+          <div class="hero-copy">
+            <p class="eyebrow">FastAPI · LangGraph · Chainlit · PostgreSQL · Redis</p>
+            <h1>
+              Your codebase,<br />
+              <span class="gradient">an agent that remembers it.</span>
+            </h1>
+            <p class="lead">
+              OryaAgent is a <strong>self-hosted AI coding agent</strong> with long-term
+              memory, a web UI and 30+ LLM providers. Bring your own key — or point it
+              at a local model — and keep every byte on your machine.
+            </p>
+            <div class="hero-actions">
+              <a
+                class="btn btn-primary btn-lg"
+                href="https://github.com/Reider85/OryaAgent/stargazers"
+                target="_blank"
+                rel="noopener"
+                data-star-link
+              >
+                <span aria-hidden="true">&#9733;</span>
+                <span>Star on GitHub</span>
+                <span class="star-count" data-star-count hidden></span>
+              </a>
+              <a class="btn btn-ghost btn-lg" href="./docs/">Read the docs</a>
+              <a class="btn btn-ghost btn-lg" href="#quickstart">Quick start</a>
+            </div>
+            <ul class="badges" aria-label="Project badges">
+              <li>
+                <img
+                  src="https://img.shields.io/github/stars/Reider85/OryaAgent?style=social"
+                  alt="GitHub stars"
+                  height="20"
+                />
+              </li>
+              <li>
+                <img
+                  src="https://img.shields.io/github/v/release/Reider85/OryaAgent?include_prereleases=false&sort=semver"
+                  alt="Latest release"
+                  height="20"
+                />
+              </li>
+              <li>
+                <img
+                  src="https://img.shields.io/badge/Python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-blue"
+                  alt="Python versions"
+                  height="20"
+                />
+              </li>
+              <li>
+                <img
+                  src="https://img.shields.io/badge/License-MIT-green"
+                  alt="MIT license"
+                  height="20"
+                />
+              </li>
+            </ul>
+          </div>
+          <figure class="hero-media">
+            <img
+              src="./assets/demo.gif"
+              alt="OryaAgent demo: a chat session in the web UI with streaming responses and tool calls"
+              loading="lazy"
+              onerror="this.closest('figure').classList.add('media-missing')"
+            />
+            <figcaption>Chainlit web UI · streaming SSE · approval dialogs</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section id="features" class="section">
+        <div class="container">
+          <p class="section-kicker">What you get</p>
+          <h2>An agent loop you can actually trust</h2>
+          <div class="grid features">
+            <article class="card">
+              <div class="icon" aria-hidden="true">&#129302;</div>
+              <h3>A real agent loop</h3>
+              <p>
+                A LangGraph state machine with streaming SSE output, automatic failure
+                recovery and an interrupt-driven permission gate on every destructive
+                operation.
+              </p>
+            </article>
+            <article class="card">
+              <div class="icon" aria-hidden="true">&#129504;</div>
+              <h3>Long-term memory</h3>
+              <p>
+                Six Markdown files — project, learned facts, preferences, decisions — with
+                atomic writes, background compaction and hybrid lexical + semantic search.
+                The agent <em>remembers you</em> across sessions.
+              </p>
+            </article>
+            <article class="card">
+              <div class="icon" aria-hidden="true">&#128268;</div>
+              <h3>30+ LLM providers, one YAML seam</h3>
+              <p>
+                Anthropic, OpenAI, Gemini, Grok, DeepSeek, Qwen, GLM/Z.AI, Kimi,
+                OpenRouter, Ollama, vLLM… plus one-command import from aider, continue,
+                cline and opencode.
+              </p>
+            </article>
+            <article class="card">
+              <div class="icon" aria-hidden="true">&#128187;</div>
+              <h3>Web UI out of the box</h3>
+              <p>
+                Chainlit chat with session management, provider/model pickers,
+                approve/deny dialogs and slash commands like
+                <code>/review</code>, <code>/plan</code>, <code>/explain</code> and
+                <code>/audit</code>.
+              </p>
+            </article>
+            <article class="card">
+              <div class="icon" aria-hidden="true">&#128176;</div>
+              <h3>Cost control</h3>
+              <p>
+                Per-user daily USD budgets with automatic model degrade (70/90/100%),
+                tiered routing and provider-native prompt caching.
+              </p>
+            </article>
+            <article class="card">
+              <div class="icon" aria-hidden="true">&#128737;</div>
+              <h3>Production-grade security</h3>
+              <p>
+                Bearer-JWT auth, rate limiting, multi-tenant row-level security,
+                prompt-injection detection, session-log encryption at rest and an OS-level
+                bash sandbox.
+              </p>
+            </article>
+            <article class="card">
+              <div class="icon" aria-hidden="true">&#128202;</div>
+              <h3>Full observability</h3>
+              <p>
+                Langfuse traces, Grafana dashboards, Prometheus metrics, ClickHouse audit
+                trail and PII masking — all wired in.
+              </p>
+            </article>
+            <article class="card">
+              <div class="icon" aria-hidden="true">&#128051;</div>
+              <h3>One command up</h3>
+              <p>
+                <code>scripts/start.sh</code> brings up everything; Docker Compose profiles
+                scale from dev-infra to the full app + observability stack.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="compare" class="section section-alt">
+        <div class="container">
+          <p class="section-kicker">Why OryaAgent?</p>
+          <h2>Self-hosted, memory-first, no telemetry</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col"></th>
+                  <th scope="col" class="highlight">OryaAgent</th>
+                  <th scope="col">aider</th>
+                  <th scope="col">continue</th>
+                  <th scope="col">cline</th>
+                  <th scope="col">opencode</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Self-hosted, no telemetry</th>
+                  <td class="highlight"><span class="yes">&#10003;</span></td>
+                  <td><span class="yes">&#10003;</span></td>
+                  <td><span class="no">&#10007;</span></td>
+                  <td><span class="no">&#10007;</span></td>
+                  <td><span class="no">&#10007;</span></td>
+                </tr>
+                <tr>
+                  <th scope="row">Long-term memory</th>
+                  <td class="highlight"><span class="yes">&#10003;</span> 6 MD files</td>
+                  <td><span class="no">&#10007;</span></td>
+                  <td><span class="partial">~</span></td>
+                  <td><span class="no">&#10007;</span></td>
+                  <td><span class="no">&#10007;</span></td>
+                </tr>
+                <tr>
+                  <th scope="row">Web UI (no IDE lock-in)</th>
+                  <td class="highlight"><span class="yes">&#10003;</span> Chainlit</td>
+                  <td><span class="no">&#10007;</span></td>
+                  <td><span class="yes">&#10003;</span> VSCode</td>
+                  <td><span class="yes">&#10003;</span> VSCode</td>
+                  <td><span class="no">&#10007;</span></td>
+                </tr>
+                <tr>
+                  <th scope="row">Permission gate on destructive ops</th>
+                  <td class="highlight"><span class="yes">&#10003;</span></td>
+                  <td><span class="no">&#10007;</span></td>
+                  <td><span class="partial">~</span></td>
+                  <td><span class="yes">&#10003;</span></td>
+                  <td><span class="no">&#10007;</span></td>
+                </tr>
+                <tr>
+                  <th scope="row">30+ LLM providers</th>
+                  <td class="highlight"><span class="yes">&#10003;</span></td>
+                  <td><span class="yes">&#10003;</span></td>
+                  <td><span class="yes">&#10003;</span></td>
+                  <td><span class="yes">&#10003;</span></td>
+                  <td><span class="yes">&#10003;</span></td>
+                </tr>
+                <tr>
+                  <th scope="row">Cost-aware routing &amp; budgets</th>
+                  <td class="highlight"><span class="yes">&#10003;</span></td>
+                  <td><span class="no">&#10007;</span></td>
+                  <td><span class="no">&#10007;</span></td>
+                  <td><span class="no">&#10007;</span></td>
+                  <td><span class="no">&#10007;</span></td>
+                </tr>
+                <tr>
+                  <th scope="row">Tiered model routing</th>
+                  <td class="highlight"><span class="yes">&#10003;</span></td>
+                  <td><span class="no">&#10007;</span></td>
+                  <td><span class="no">&#10007;</span></td>
+                  <td><span class="no">&#10007;</span></td>
+                  <td><span class="no">&#10007;</span></td>
+                </tr>
+                <tr>
+                  <th scope="row">Built-in observability stack</th>
+                  <td class="highlight"><span class="yes">&#10003;</span></td>
+                  <td><span class="no">&#10007;</span></td>
+                  <td><span class="no">&#10007;</span></td>
+                  <td><span class="no">&#10007;</span></td>
+                  <td><span class="no">&#10007;</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section id="quickstart" class="section">
+        <div class="container">
+          <p class="section-kicker">Quick start</p>
+          <h2>Running in under five minutes</h2>
+          <div class="quickstart-grid">
+            <div class="code-card">
+              <div class="code-head">
+                <span>Local install</span>
+                <button class="copy-btn" type="button" data-copy-target="code-local">
+                  Copy
+                </button>
+              </div>
+              <pre id="code-local"><code>git clone https://github.com/Reider85/OryaAgent.git
+cd OryaAgent
+uv sync                  # install dependencies
+docker compose up -d     # postgres + redis
+make dev                 # API on :8000
+make ui                  # web UI on :8001  ← open http://localhost:8001</code></pre>
+            </div>
+            <div class="quickstart-side">
+              <div class="code-card">
+                <div class="code-head">
+                  <span>One command (Linux / macOS / Git Bash)</span>
+                  <button class="copy-btn" type="button" data-copy-target="code-start">
+                    Copy
+                  </button>
+                </div>
+                <pre id="code-start"><code>scripts/start.sh</code></pre>
+              </div>
+              <div class="code-card">
+                <div class="code-head">
+                  <span>Windows</span>
+                  <button
+                    class="copy-btn"
+                    type="button"
+                    data-copy-target="code-start-win"
+                  >
+                    Copy
+                  </button>
+                </div>
+                <pre id="code-start-win"><code>scripts\start.ps1</code></pre>
+              </div>
+              <div class="code-card">
+                <div class="code-head">
+                  <span>Docker image</span>
+                  <button
+                    class="copy-btn"
+                    type="button"
+                    data-copy-target="code-docker"
+                  >
+                    Copy
+                  </button>
+                </div>
+                <pre id="code-docker"><code>docker run --rm -p 8000:8000 -p 8001:8001 \
+  ghcr.io/reider85/orya-agent:latest</code></pre>
+              </div>
+            </div>
+          </div>
+          <p class="note">
+            You need an API key for your provider (e.g. <code>ORYA_LLM_API_KEY</code> in
+            <code>.env</code>) — or point the agent at a local Ollama / LM Studio / vLLM
+            server. Every knob is described in
+            <a href="./docs/env/">ENV.md</a>.
+          </p>
+        </div>
+      </section>
+
+      <section class="section cta-section">
+        <div class="container cta-card">
+          <div>
+            <p class="section-kicker">Support the project</p>
+            <h2>Found OryaAgent useful? Give it a star.</h2>
+            <p class="lead">
+              Stars help other developers discover a self-hosted, memory-first coding agent.
+              Issues, discussions and PRs are welcome too.
+            </p>
+          </div>
+          <div class="cta-actions">
+            <a
+              class="btn btn-primary btn-lg"
+              href="https://github.com/Reider85/OryaAgent/stargazers"
+              target="_blank"
+              rel="noopener"
+              data-star-link
+            >
+              <span aria-hidden="true">&#9733;</span>
+              <span>Star on GitHub</span>
+              <span class="star-count" data-star-count hidden></span>
+            </a>
+            <a
+              class="btn btn-ghost btn-lg"
+              href="https://github.com/Reider85/OryaAgent/issues"
+              target="_blank"
+              rel="noopener"
+              >Report a bug</a
+            >
+            <a
+              class="btn btn-ghost btn-lg"
+              href="./docs/"
+              >Read the docs</a
+            >
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <span>MIT License © OryaAgent Team</span>
+        <nav aria-label="Footer">
+          <a href="https://github.com/Reider85/OryaAgent" target="_blank" rel="noopener"
+            >GitHub</a
+          >
+          <a href="./docs/">Documentation</a>
+          <a
+            href="https://github.com/Reider85/OryaAgent/blob/main/docs/README_FULL.md"
+            target="_blank"
+            rel="noopener"
+            >Full guide</a
+          >
+          <a
+            href="https://github.com/Reider85/OryaAgent/issues"
+            target="_blank"
+            rel="noopener"
+            >Issues</a
+          >
+        </nav>
+      </div>
+    </footer>
+
+    <script src="./app.js" defer></script>
+  </body>
+</html>

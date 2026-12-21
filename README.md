@@ -12,10 +12,11 @@ FastAPI · LangGraph · Chainlit · PostgreSQL · Redis
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Code style: Ruff](https://img.shields.io/badge/Code%20style-Ruff-000.svg)](https://docs.astral.sh/ruff/)
 [![GitHub stars](https://img.shields.io/github/stars/Reider85/OryaAgent?style=social)](https://github.com/Reider85/OryaAgent/stargazers)
+[![Docs](https://img.shields.io/badge/docs-GitHub%20Pages-blue.svg)](https://reider85.github.io/OryaAgent/docs/)
 
 ![OryaAgent demo](assets/demo.gif)
 
-[Quick start](#-quick-start) · [Full guide](analytics/README.md) · [ENV.md](ENV.md) · [Why OryaAgent?](#-why-oryaagent)
+[Website](https://reider85.github.io/OryaAgent/) · [Quick start](#-quick-start) · [Full guide](docs/README_FULL.md) · [Docs site](https://reider85.github.io/OryaAgent/docs/) · [ENV.md](ENV.md) · [Why OryaAgent?](#-why-oryaagent)
 
 </div>
 

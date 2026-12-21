@@ -1,0 +1,73 @@
+site_name: OryaAgent
+site_description: Senior Python coding agent with UI and long-term memory
+site_url: https://reider85.github.io/OryaAgent/docs/
+repo_name: Reider85/OryaAgent
+repo_url: https://github.com/Reider85/OryaAgent
+edit_uri: edit/main/docs/
+
+docs_dir: docs
+
+theme:
+  name: material
+  language: en
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: deep purple
+      accent: indigo
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: deep purple
+      accent: indigo
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.expand
+    - navigation.top
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.code.annotate
+
+nav:
+  - Home: index.md
+  - Full guide: README_FULL.md
+  - Environment variables: env.md
+  - ACP server: acp.md
+  - Disaster recovery: DR.md
+  - Memory import/export: B-17-memory-import-export.md
+  - Search tool: B-02-oriahs-search-tool.md
+
+exclude_docs: |
+  TOPICS_AND_SOCIAL_PREVIEW.md
+  agents-md-test-plan.md
+
+plugins:
+  - search
+  - include-markdown
+
+validation:
+  omitted_files: info
+  not_found: ignore
+  absolute_links: ignore
+  unrecognized_links: ignore
+  anchors: ignore
+
+markdown_extensions:
+  - admonition
+  - footnotes
+  - toc:
+      permalink: true
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.tasklist:
+      custom_checkbox: true

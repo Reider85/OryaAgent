@@ -164,3 +164,6 @@ test-results/
 
 # Next.js dependencies (installed locally, never committed)
 app/web/nextjs/node_modules/
+
+# GitHub Pages build output
+/_site
