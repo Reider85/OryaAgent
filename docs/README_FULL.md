@@ -1,6 +1,6 @@
 # OryaAgent — Full Guide
 
-**Self-hosted senior Python coding agent with a web UI and long-term memory.** FastAPI + LangGraph + Chainlit, 30+ LLM providers, permission-gated tool execution, per-user budgets and production-grade observability — all in one Docker-Compose-friendly stack.
+**Self-hosted senior Python coding agent with a web UI and long-term memory.** FastAPI + LangGraph + Chainlit + Next.js, 37 LLM providers with 46 aliases, permission-gated tool execution, per-user budgets, hybrid L0/L1/L2 memory and production-grade observability — all in one Docker-Compose-friendly stack.
 
 > Looking for the short version? See the [root README](../README.md).
 
@@ -23,16 +23,20 @@
 - [Configuration](#configuration)
 - [Architecture](#architecture)
 - [The Agent Loop](#the-agent-loop)
+- [Dynamic Fast Context (DFC)](#dynamic-fast-context-dfc)
+- [Tri-Model Pipeline](#tri-model-pipeline)
 - [Built-in Tools](#built-in-tools)
 - [Long-term Memory](#long-term-memory)
 - [LLM Providers](#llm-providers)
+- [Hooks, Skills & Branching](#hooks-skills--branching)
 - [Security](#security)
 - [Observability](#observability)
 - [Cost Management](#cost-management)
 - [Performance](#performance)
 - [API Reference](#api-reference)
-- [Chainlit UI](#chainlit-ui)
+- [Web UI: Chainlit UI + Next.js](#web-ui-chainlit-ui--nextjs)
 - [CLI](#cli)
+- [MCP & ACP](#mcp--acp)
 - [Database & Migrations](#database--migrations)
 - [Deployment](#deployment)
 - [Testing](#testing)
@@ -47,36 +51,38 @@
 
 OryaAgent is a self-hosted, production-minded coding agent:
 
-- **A LangGraph state machine** drives every turn: `agent → human → tools → assess → (agent | recover)`, with streaming SSE output, an interrupt-driven permission gate on destructive operations and automatic failure recovery.
-- **Durable long-term memory** across six Markdown files (project context, learned facts, preferences, hard facts, decisions) with atomic appends, background compaction and a hybrid lexical + semantic search layer.
-- **One declarative LLM seam** covers 30+ providers and 45+ model aliases — Western, Chinese, aggregators and local servers — configured entirely in YAML.
-- **Production-grade safety**: bearer-JWT auth, rate limiting, row-level multi-tenancy, prompt-injection detection, session-log encryption at rest and an OS-level bash sandbox.
-- **Cost control**: per-user daily USD budgets with automatic model degrade, tiered complexity routing, tournament / best-of-N fan-outs and provider-native prompt caching.
-- **Full observability**: OpenTelemetry-style spans exported to Langfuse, Grafana dashboards, Prometheus metrics and a ClickHouse audit trail.
+- **A LangGraph state machine** drives every turn: `symbolic → agent → human → tools → assess → (agent | recover)` with a soft `finalize` path, streaming SSE output, an interrupt-driven permission gate and automatic failure recovery.
+- **Hybrid long-term memory** across L0 Markdown files, L1 SQLite FTS5 + optional SQLCipher, L2 OriaHS/Qdrant semantic recall, background compaction, LLM extraction and `/learn`.
+- **One declarative LLM seam** covers 37 providers and 46 model aliases — Western, Chinese, aggregators and local servers — configured entirely in YAML.
+- **Production-grade safety**: bearer-JWT auth, rate limiting, row-level multi-tenancy, prompt-injection detection, session-log encryption at rest, an OS-level bash sandbox and protected instruction files.
+- **Cost control**: per-user daily USD budgets with automatic model degrade, tiered complexity routing, tournament / best-of-N fan-outs, provider-native prompt caching and symbolic shortcuts.
+- **Full observability**: OpenTelemetry-style spans exported to Langfuse, five Grafana dashboards, Prometheus metrics, a ClickHouse audit trail and W3C trace propagation through MCP.
+- **Two clients**: a Chainlit chat UI and a Next.js web UI, both consuming the same FastAPI API; plus an ACP server for editor integration and an MCP client/server boundary.
 
-MVP and ALPHA phases are fully implemented; the PROD phase is in active development (see [Roadmap & Phases](#roadmap--phases)).
+MVP, ALPHA and BETA are implemented. PROD is nearly complete: only `P-17` (streaming partial results) and `P-34` (planning/todo + generic subagents) remain unimplemented (see [Roadmap & Phases](#roadmap--phases)).
 
 ## Feature Tour
 
 ### The agent
 
-- **Deterministic state machine** — `agent → human → tools → assess → (agent | recover)` node ordering, enforced by tests.
-- **Interrupt-driven permission gate** — destructive tool calls (`write` / `edit` / `bash` with `rm`/`mv`/`sudo`) pause the run and wait for `approve | deny | always` from the UI. Batches are all-or-nothing.
+- **Deterministic state machine** — `symbolic → agent → human → tools → assess → (agent | recover)` plus `finalize`; ordering is enforced by tests.
+- **Interrupt-driven permission gate** — destructive tool calls pause the run and wait for `approve | deny | always` from the UI. Batches are all-or-nothing.
 - **Failure recovery** — every tool error is triaged; the model is asked for alternative plans (bounded rounds) and recovery tokens are dropped from the streamed reply.
-- **Streaming-first** — turns stream as SSE: `token`, `tool_start`, `tool_end`, `interrupt`, `budget`, `done`, `error`.
-- **Token-efficient prompts** — cache-first layout: stable sections first, dynamic git/memory blocks last.
+- **Loop guards** — doom-loop detection, caller-supplied `until(state)` conditions and a soft finalize reserve prevent `GraphRecursionError` from reaching the UI.
+- **Streaming-first** — turns stream as SSE: `token`, `tool_start`, `tool_progress`, `tool_end`, `interrupt`, `budget`, `done`, `error`.
+- **Token-efficient prompts** — cache-first layout: stable sections first, dynamic git/memory blocks last; DFC HOT context is appended to the cacheable prefix.
 
 ### Tools
 
-Six filesystem/shell tools in a locked order — `read`, `write`, `edit`, `bash`, `grep`, `glob` — plus optional LSP tools (format, organize imports, call hierarchy), web tools (`web_search`, `web_fetch`), package-manager tooling and the OriaHS semantic search/index tools. Every path is validated before I/O; every output is wrapped as untrusted content and scanned for prompt injection. See [Built-in Tools](#built-in-tools).
+The tool modules cover 35 built-in tools in capability groups: the six core file/shell tools (`read`, `write`, `edit`, `bash`, `grep`, `glob`), file operations (`list`, `find`, `delete`, `mkdir`, `move`, `copy`, `chmod`), `git`, `pkg`, ten LSP tools, OriaHS indexing/search tools, `memory_search`, `ukb_lookup`, `retrieval_orchestrate`, `web_search` and `web_fetch`. External MCP tools are bridged as `mcp__<server>__<tool>`. Every path is validated before I/O; every output is wrapped as untrusted content and scanned for prompt injection. See [Built-in Tools](#built-in-tools).
 
 ### Memory
 
-Six Markdown files with per-file byte budgets, atomic appends (`O_APPEND` + `fsync` under a lock), archive-first background compaction, a `/learn` endpoint that turns free-form notes into structured records, and a hybrid FTS5 + semantic `memory_search` layer. See [Long-term Memory](#long-term-memory).
+L0 uses six Markdown files with per-file byte budgets and atomic appends (`O_APPEND` + `fsync` under a lock); L1 is a SQLite FTS5 store (optional SQLCipher) with a memory outbox; L2 is OriaHS/Qdrant semantic recall. Background compaction is archive-first, `/learn` turns notes into structured records, a batch extractor pulls facts from recent turns and `memory_search` merges lexical + semantic hits. See [Long-term Memory](#long-term-memory).
 
 ### Providers
 
-30+ providers across four tiers — Western (Anthropic, OpenAI, Gemini, Grok), Chinese (DeepSeek, Qwen, GLM/Z.AI, MiMo, Kimi, Baichuan…), aggregators (OpenRouter, Together, Groq, SiliconFlow…) and local (Ollama, LM Studio, vLLM, llama.cpp…). Adding an OpenAI-compatible provider is YAML-only. Import your existing config from opencode, continue, aider or cline with one command. See [LLM Providers](#llm-providers).
+37 providers across four tiers — Western (Anthropic, OpenAI, Google, xAI), Chinese (DeepSeek, Qwen, GLM/Z.AI, MiMo, Kimi, Baichuan…), aggregators (OpenRouter, Together, Groq, SiliconFlow…) and local (Ollama, LM Studio, vLLM, llama.cpp…). Adding an OpenAI-compatible provider is YAML-only. Import your existing config from opencode, continue, aider or cline with one command. See [LLM Providers](#llm-providers).
 
 ### Safety
 
@@ -84,15 +90,15 @@ Bearer-JWT auth, per-user rate limiting, row-level multi-tenancy, strict/permiss
 
 ### Observability
 
-One span seam feeds Langfuse (OTLP/HTTP JSON export), the OryaObservability SDK with PII masking, a sampling proxy with an always-keep audit trail, Prometheus metrics and four file-provisioned Grafana dashboards. See [Observability](#observability).
+One span seam feeds Langfuse (OTLP/HTTP JSON export), the OryaObservability SDK with PII masking, a sampling proxy with an always-keep audit trail, Prometheus metrics and five file-provisioned Grafana dashboards. See [Observability](#observability).
 
 ### Cost control
 
-Per-identity daily USD budgets (degrade at 70%, warn at 90%, refuse at 100%), tiered small/large/tournament model routing, cheap best-of-N fan-out under low budgets and provider-native prompt caching. See [Cost Management](#cost-management).
+Per-identity daily USD budgets (degrade at 70%, warn at 90%, refuse at 100%), tiered small/large/tournament model routing, cheap best-of-N fan-out under low budgets, tournament + judge-mcp, rerank policy, symbolic shortcuts, DFC and provider-native prompt caching. See [Cost Management](#cost-management) and [Performance](#performance).
 
 ### UI
 
-A Chainlit web UI on `:8001` — session management, provider/model settings, interrupt approval dialogs, folder picker and slash commands (`/review`, `/explain`, `/plan`, `/audit`, `/compare`, `/check`, `/history`, `/component`). See [Chainlit UI](#chainlit-ui).
+A Chainlit UI on `:8001` and a Next.js UI under `app/web/nextjs` (served through the API's `/web/*` routes or run as a standalone frontend) — session management, provider/model settings, interrupt approval dialogs, folder picker, memory/branch/skills/hooks screens and slash commands (`/review`, `/explain`, `/plan`, `/audit`, `/compare`, `/check`, `/history`, `/component` plus local `/learn`, `/memory`, `/skills`). See [Web UI: Chainlit UI + Next.js](#web-ui-chainlit-ui--nextjs).
 
 ---
 
@@ -102,6 +108,7 @@ A Chainlit web UI on `:8001` — session management, provider/model settings, in
 - **[uv](https://docs.astral.sh/uv/)** for dependency management.
 - **Docker & Docker Compose** (for PostgreSQL 16 and Redis 8).
 - **ripgrep** binary on `PATH` (a hard dependency of the `grep`/`glob` tools).
+- **Node.js 18+** only for the optional Next.js UI in `app/web/nextjs`. Python tooling is enough for the API, Chainlit UI and MCP/ACP servers.
 
 ## Quick Start
 
@@ -176,7 +183,7 @@ Profile-driven Docker Compose (recommended for a server):
 | Profile | Services |
 | --- | --- |
 | *(default)* | `postgres` (16) · `redis` (8, `allkeys-lru`) |
-| `app` | `api` · `chainlit` |
+| `app` | `api` · `chainlit` · `oriahs-mcp` · `judge-mcp` |
 | `observability` | `langfuse` · `langfuse-worker` · `clickhouse` · `minio` · `prometheus` · `grafana` · `sampler-proxy` · init jobs |
 | `backup` | `backup-worker` (daily wal-g base backups) |
 | `lsp-full` | optional language-server toolchain sidecar |
@@ -235,6 +242,7 @@ docker pull ghcr.io/reider85/orya-agent:v7.0.0
 | `make stack-lsp` | optional `lsp-full` language-server sidecar |
 | `make stack-backup` | wal-g PITR stack (postgres with WAL archiving) |
 | `make backup` | `orya backup create` (see [Backup & DR](#backup--dr)) |
+| `make backup-list` / `make backup-verify ID=…` / `make backup-restore ID=…` / `make backup-prune` / `make backup-archive` / `make backup-s3-prune` | Backup & DR subcommands |
 
 ### Stopping
 
@@ -273,9 +281,12 @@ docker compose down  # infra containers
 | oriahs-mcp log | `logs/mcp.log` (+ `logs/mcp.err.log`) |
 | Actual ports used | `logs/runtime.env` |
 | Liveness | `curl http://localhost:8000/health` |
+| Readiness | `GET /health/ready` |
 | Observability status | `GET /health/observability` |
 | Sampler proxy | `GET /health/sampler-proxy` |
+| Local runners / hybrid mode | `GET /health/local-runners`, `GET /health/hybrid-mode` |
 | Prometheus metrics | `GET /metrics` |
+| Tool cache stats | `GET /tools/cache-stats` |
 | Interactive API docs | `http://localhost:8000/docs` |
 
 ---
@@ -306,119 +317,147 @@ The most common knobs:
 ## Architecture
 
 ```
-                         ┌─────────────────────────────┐
-                         │         Chainlit UI          │
-                         │   app/ui/chainlit_app.py     │  (port 8001)
-                         │   pure httpx + SSE client    │
-                         └───────────────┬─────────────┘
-                                         │  HTTP/SSE
-                                         ▼
-   ┌──────────────────────────────────────────────────────────────┐
-   │                         FastAPI app                           │
-   │                       app/main.py                             │  (port 8000)
-   │   lifespan: cache · rate-limit · cost-store · Langfuse        │
-   │             exporter · observability SDK · projection ·       │
-   │             compaction workers                                 │
-   │                                                               │
-   │   routers: llm · sessions · learn · memory · metrics ·        │
-   │             workspace · health                                 │
-   │   middleware: auth · rate-limit · CORS · X-Request-ID         │
-   └───────────────┬──────────────────────────┬────────────────────┘
-                   │                          │
-                   ▼                          ▼
-   ┌───────────────────────────┐   ┌──────────────────────────────┐
-   │   LangGraph build_graph    │   │   LLM seam (app/core/llm)     │
-   │   app/core/graph.py        │   │   factory.get_llm()           │
-   │                            │   │   cost/tiered routers         │
-   │  agent → human → tools →   │   │                               │
-   │  assess → (agent|recover)  │   │   YAML: providers / models /  │
-   │                            │   │   capabilities / pricing      │
-   └─────┬───────────────┬──────┘   └───────────────┬──────────────┘
-         │               │                          │
-         ▼               ▼                          ▼
-  ┌─────────────┐  ┌──────────────┐    ┌────────────────────────┐
-  │   Tools     │  │ Permissions  │    │  Observability seam     │
-  │ read/write/ │  │  Permission  │    │  spans → emit_span      │
-  │ edit/bash/  │  │   Policy →   │    │  langfuse exporter      │
-  │ grep/glob   │  │  interrupt() │    │  PII masking            │
-  │ + LSP/web/  │  │  resume()    │    └────────────────────────┘
-  │   search    │  └──────────────┘
-  └──────┬──────┘
-         ▼
-   ┌─────────────────────────────────────────────────────────────┐
-   │  Long-term memory (app/core/memory)                          │
-   │  MDStore: 6 MD files + memory/archive/ · background          │
-   │  compactor · /learn · hybrid memory_search                   │
-   └─────────────────────────────────────────────────────────────┘
-
-   ┌─────────────────────────────────────────────────────────────┐
-   │  Persistence                                                  │
-   │  asyncpg pool (sessions) · psycopg pool (LangGraph            │
-   │  checkpoints) · Redis (cache + rate-limit + cost-store) ·     │
-   │  Alembic migrations                                           │
-   └─────────────────────────────────────────────────────────────┘
+                  ┌──────────────────────┐   ┌──────────────────────┐
+                  │    Chainlit UI       │   │   Next.js Web UI     │
+                  │ app/ui/chainlit_app  │   │ app/web/nextjs       │
+                  │ HTTP + SSE client    │   │ /web/* + WebSocket   │
+                  └──────────┬───────────┘   └──────────┬───────────┘
+                             │ HTTP/SSE                 │ HTTP/WS
+                             ▼                          ▼
+   ┌──────────────────────────────────────────────────────────────────────┐
+   │                           FastAPI app                                │
+   │                         app/main.py (8000)                           │
+   │  middleware: auth · rate-limit · CORS · X-Request-ID                 │
+   │  routers: llm · sessions · learn · memory · metrics · skills ·       │
+   │           workspace · health · batch · experiments · migrations ·    │
+   │           sqlite-store · web sessions · Next.js · UI routers         │
+   │  lifespan: cache · rate-limit · cost-store · Langfuse · SDK ·        │
+   │            MCP v2 · OriaHS · L1 outbox · compaction · projection ·  │
+   │            connection-pool · predictive-planner · local runners      │
+   └───────────────┬──────────────────────────────┬───────────────────────┘
+                   ▼                              ▼
+   ┌──────────────────────────────┐   ┌──────────────────────────────────┐
+   │ LangGraph build_graph         │   │ LLM seam (app/core/llm)           │
+   │ symbolic → agent → human →    │   │ factory.get_llm()                 │
+   │ tools → assess → agent|recover│   │ cost / tiered routers             │
+   │            └─ finalize        │   │ prompt cache · connection pool    │
+   │ DFC hot assembly · ACP/MCP    │   │ YAML: providers / models /        │
+   │                               │   │ capabilities / pricing            │
+   └───────┬───────────────┬───────┘   └──────────────┬───────────────────┘
+           ▼               ▼                          ▼
+   ┌──────────────┐  ┌──────────────┐   ┌──────────────────────────────┐
+   │ Tools (35 +  │  │ Permissions  │   │ Observability seam            │
+   │ MCP bridge)  │  │ Policy       │   │ spans → Langfuse / SDK /      │
+   │ file/git/pkg │  │ interrupt()  │   │ sampler-proxy → ClickHouse    │
+   │ LSP/OriaHS/  │  │ resume()     │   │ Prometheus / Grafana / PII    │
+   │ web/memory   │  └──────────────┘   └──────────────────────────────┘
+   └──────┬───────┘
+          ▼
+   ┌──────────────────────────────────────────────────────────────────────┐
+   │ Memory: L0 MDStore (6 files) → L1 SQLite FTS5/SQLCipher + outbox →   │
+   │ L2 OriaHS/Qdrant · Compactor · MemoryExtractor · /learn · DFC        │
+   └──────────────────────────────────────────────────────────────────────┘
+          ▼
+   ┌──────────────────────────────────────────────────────────────────────┐
+   │ Persistence: asyncpg (app tables) · psycopg (LangGraph checkpoints)  │
+   │ Redis (cache/rate-limit/cost/outbox) · SQLite L1 · Alembic            │
+   └──────────────────────────────────────────────────────────────────────┘
 ```
 
 **Dependency direction matters (enforced by tests):**
 
 - `app/core/llm/` — the **only** place `langchain_anthropic` / `langchain_openai` may be imported.
-- `app/core/graph.py` — `build_graph(tools, model, checkpointer, policy, *, system_prompt_fn, trim_fn)`; must not import `prompt.py` / `context.py` (they are injected callables — cacheable-prefix ordering depends on it).
-- `app/core/tools.py` — `get_tools()` returns exactly `[read, write, edit, bash, grep, glob]` in that order.
+- `app/core/graph.py` — `build_graph(tools, model, checkpointer, policy, *, system_prompt_fn, trim_fn, until=None)`; must not import `prompt.py` / `context.py` (they are injected callables — cacheable-prefix ordering depends on it).
+- `app/core/tools.py` — `get_tools(session_id=None)` is the single registry seam. `tests/integration/test_tools_integration.py` declares the intended 35-tool order; the current `get_tools()` list contains 27 tools (see [Built-in Tools](#built-in-tools) for the wiring note).
 - `app/core/permissions.py` — precedence `deny → session allowlist → allowlist → mode`; fail-closed.
-- `app/core/memory/` — `MDStore` is the only entry point for the six MD files.
+- `app/core/memory/` — `MDStore` is the only entry point for the six L0 MD files; L1/L2 layers sit behind the same seam.
 - `app/db/` — only `migrate.py` + `alembic/` may import SQLAlchemy/Alembic; app code stays asyncpg-only.
 
 ## The Agent Loop
 
-`app/core/graph.py :: build_graph(...)` assembles a LangGraph state machine with the core loop nodes:
+`app/core/graph.py :: build_graph(...)` assembles a LangGraph state machine with seven nodes:
 
 ```
-   ┌───────┐    ┌────────┐    ┌───────┐    ┌────────┐
-   │ agent │───▶│ human  │───▶│ tools │───▶│ assess │
-   └───────┘    └────────┘    └───────┘    └────┬───┘
-       ▲            ▲                         │
-       │            │                         ├── ok ─────▶ agent
-       │            │                         │
-       │            └──── recover ◀── error ──┘
-       │                   │
-       └───────────────────┘
+   START → symbolic → (agent | human | finalize)
+                     agent → human → tools → assess → (agent | recover)
+                     recover → human          finalize → END
 ```
 
+- **`symbolic`** — P-21 deterministic-intent shortcut (rename / format / organize-imports / extract-variable); can bypass the executor LLM and route straight to the relevant LSP tool.
 - **`agent`** — invokes the model (selected by the cost router between turns). Streams tokens back to the SSE channel.
 - **`human`** — consumes `PermissionPolicy.check()`; turns `ask` decisions into `interrupt()` pauses. The UI answers with `resume_command("approve" | "deny" | "always")` (the last whitelists the tool for the session).
-- **`tools`** — runs the batch. A cache hit returns `ToolMessage(metadata={"from_cache": True})`.
-- **`assess`** — triages tool results. Success → back to `agent`. Error → `recover`.
+- **`tools`** — runs the batch. A cache hit returns `ToolMessage(metadata={"from_cache": True})`; long tools emit `tool_progress` events.
+- **`assess`** — triages tool results. Success → back to `agent`; error → `recover`.
 - **`recover`** — asks the model for alternative plans (bounded by `ORYA_RECOVERY_MAX_ROUNDS` / `ORYA_RECOVERY_VARIANTS`). Recover-node tokens are **dropped from the streamed reply** so the user only sees the final answer.
-- **`finalize`** — soft stop. When a doom loop is detected, an injected `until(state)` condition fires, or LangGraph is close to `ORYA_RECURSION_LIMIT`, the turn ends with a text-only answer (`tool_choice="none"` + `MAX_STEPS_PROMPT`) instead of raising `GraphRecursionError`. The `done` payload carries `stop_reason` (`doom_loop` / `recursion_guard` / `condition`); this is an audit signal, not a UI error.
+- **`finalize`** — soft stop for doom loops, caller-supplied `until(state)` conditions and the recursion backstop: answers pending tool calls with refusal ToolMessages, binds the model with `tool_choice="none"` and returns a text-only answer plus `stop_reason` (`doom_loop` / `recursion_guard` / `condition`).
 
 **Batch semantics** — if any call in one AI message is refused (by a rule or by the user), the whole batch is refused. Providers require exactly one `ToolMessage` per tool-call id; partial execution would desync the conversation history.
 
-**Loop guards** — a repeated tool call with identical arguments is a doom loop (`ORYA_DOOM_LOOP_THRESHOLD`, default 3): the permission gate asks the user (or `ORYA_DOOM_LOOP_ACTION=finalize` stops immediately). `build_graph(..., until=...)` adds a caller-supplied stop condition for planners. The recursion limit is only an emergency backstop; `ORYA_AGENT_SOFT_STOP_ENABLED` turns it into a normal text answer.
+**Loop guards** — a repeated tool call with identical arguments is a doom loop (`ORYA_DOOM_LOOP_THRESHOLD`, default 3): the permission gate asks the user (or `ORYA_DOOM_LOOP_ACTION=finalize` stops immediately). `build_graph(..., until=...)` adds a caller-supplied stop condition for planners. The recursion limit (`ORYA_RECURSION_LIMIT`, default 100) is only an emergency backstop; `ORYA_AGENT_SOFT_STOP_ENABLED` turns it into a normal text answer.
+
+## Dynamic Fast Context (DFC)
+
+`app/core/dfc/` implements the BETA context manager behind `TriModelPipeline` and the DFC-aware system-prompt builder:
+
+| Layer | Role |
+| --- | --- |
+| **HEAT** | Predicted next context (`HeatCache`, TTL/LRU, warmed by the predictive planner) |
+| **HOT** | Active per-turn context (default cap 8,000 tokens), promoted from tool/retrieval output |
+| **WARM** | Recent cross-turn context (default cap 32,000 tokens), LRU-evicted into COLD |
+| **COLD** | `CompactSummary` records produced by the background compactor |
+| **ICE** | External context reachable through UKB (LSP + memory namespaces) |
+
+`DFC.assemble_hot(plan)` combines the cacheable prompt prefix with the current HOT entries and prefetch hints; `snapshot()` gives each tournament / best-of-N executor an isolated copy; `BackgroundCompactor` moves the oldest WARM entries to COLD without blocking the turn. HEAT/WARM can be persisted to Redis with a one-hour TTL. Metrics include `orya_dfc_hot_size_tokens`, `orya_dfc_warm_size_tokens`, `orya_dfc_cold_size`, compaction counters and heat-cache hits/misses.
+
+## Tri-Model Pipeline
+
+`app/core/workflow/tri_model.py` compiles a separate LangGraph subgraph for complex turns:
+
+```
+symbolic → plan → execute → test → (done | replan → execute)
+                   └─ optional concurrent partial-diff tester
+                   └─ tournament tier → P-23 fan-out / P-26 Best-of-N
+```
+
+- **Plan** chooses steps, acceptance criteria, prefetch hints and tier (`small | large | tournament`).
+- **Execute** streams the executor response and tool calls, using a DFC snapshot for context isolation.
+- **Test** verifies the result against the criteria; `P-24` can run a concurrent tester against partial diffs and abort the executor early when a high-confidence failure is detected.
+- **Replan** is bounded by `ORYA_TOURNAMENT_MAX_REPLANS`; tournament mode (`P-23`) fans out N executors + judge, while low-budget turns use the cheaper Best-of-N mode (`P-26`).
+- **Symbolic shortcut** (`P-21`) bypasses the executor LLM for the four deterministic intents defined in `SYMBOLIC_PATTERNS`.
 
 ## Built-in Tools
 
-All tools live in `app/tools/`, are async, take `Annotated[str, "..."]` params, raise `ToolException` on failure, and shell out to ripgrep through the shared `_rg.py` seam.
+All tools live in `app/tools/`, are async, take `Annotated[str, "..."]` params, raise `ToolException` on failure and use shared seams for path validation, subprocesses and ripgrep.
 
-| # | Tool | Mode | Cached | Notes |
-| --- | --- | --- | --- | --- |
-| 1 | `read` | read-only | yes | `validate_path()` before I/O |
-| 2 | `write` | destructive | never | `mkstemp` (same dir) → `fsync` → `os.replace`; invalidates the path cache |
-| 3 | `edit` | destructive | never | atomic find-and-replace / line edit |
-| 4 | `bash` | destructive | never | prefers Git Bash, skips the WSL shim, falls back to `cmd.exe` |
-| 5 | `grep` | read-only | yes | ripgrep-backed content search; single JSON doc result |
-| 6 | `glob` | read-only | yes | ripgrep-backed file globbing; single JSON doc result |
+**Active registry (`get_tools()` currently returns 27):**
 
-Additional opt-in tools: LSP-based format / organize-imports (permission-gated) and read-only call hierarchy; `web_search` / `web_fetch` (injection-scanned, SSRF-guarded, 15-min cached); the `pkg` tool for npm/pip/uv/cargo/go with a fixed command matrix and trusted-source allowlists; and the OriaHS semantic tools (`oriahs_search`, `oriahs_index`, `reindex_codebase`, `oriahs_wait_index`, `oriahs_delete`).
+| Group | Tools |
+| --- | --- |
+| Core file/shell | `read`, `write`, `edit`, `bash`, `grep`, `glob` |
+| OriaHS / codebase | `oriahs_health`, `oriahs_search`, `oriahs_index`, `oriahs_wait_index`, `oriahs_delete`, `reindex_codebase`, `code_chunker` |
+| LSP | `lsp_hover`, `lsp_definition`, `lsp_references`, `lsp_symbol_search`, `lsp_rename`, `lsp_diagnostics`, `lsp_code_action`, `lsp_format`, `lsp_organize_imports`, `lsp_call_hierarchy` |
+| Retrieval / web | `ukb_lookup`, `retrieval_orchestrate`, `web_search`, `web_fetch` |
+
+Additional tool modules exist and are covered by tests but are **not yet added to the current `get_tools()` list** (the integration test expects them in the 35-tool registry): `list`, `find`, `delete`, `mkdir`, `move`, `copy`, `chmod`, `git`, `pkg`, and `memory_search`. External MCP tools are appended by `app/mcp/bridge.py` as `mcp__<server>__<tool>` when `ORYA_MCP_CLIENT_V2` is enabled.
+
+| Tool class | Permission / caching notes |
+| --- | --- |
+| `read` / `grep` / `glob` / `list` / `find` | read-only tools may use the tool-result cache; `validate_path()` runs before I/O |
+| `write` / `edit` / file-ops / `bash` / `git` / `pkg` | destructive or mutating tools require the permission gate; writes are atomic and invalidate relevant caches |
+| OriaHS tools | semantic search/index/delete/wait/reindex and tree-sitter chunking; update cache + `doc_id` mappings |
+| LSP tools | 10 JSON-RPC-backed operations across 19 language configurations; missing server degrades to read+grep |
+| `web_search` / `web_fetch` | injection-scanned, SSRF-guarded, cached (15 minutes for fetch); host allowlist in `ORYA_WEB_FETCH_ALLOWLIST` |
+| `pkg` | npm/pip/uv/cargo/go command matrix with trusted-source allowlists and model-supplied URL rejection |
 
 **Untrusted-output handling** — every user-visible file/shell output goes through `wrap_untrusted()` / `detect_injection()` in `app/core/security.py`.
 
-**Adding a core tool = 5 steps** (enforced by `tests/integration/test_tools_integration.py`): create `app/tools/<name>.py` → re-export from `__init__.py` → add to `get_tools()` (preserve the locked order) → add to the integration test's `EXPECTED_NAMES` → unit tests (read-only tools also join the permission allowlist).
+**Adding or wiring a tool** — create/re-export `app/tools/<name>.py`, add it to `get_tools()` in the registry order, update `EXPECTED_NAMES`/`EXPECTED_REQUIRED_ARGS` in `tests/integration/test_tools_integration.py`, add unit tests and update the permission allowlist where relevant.
 
 ## Long-term Memory
 
-The L0 memory layer is a **Markdown-first**, durable, append-only store with background compaction.
+Memory is layered: **L0** Markdown is the durable, human-editable source; **L1** is a SQLite FTS5 store with an outbox; **L2** is optional semantic recall through OriaHS/Qdrant. LLM extraction and compaction feed the layers without blocking turns.
 
-### The six files
+### L0 — the six Markdown files
 
 | File | Budget (bytes) | Purpose |
 | --- | --- | --- |
@@ -427,23 +466,32 @@ The L0 memory layer is a **Markdown-first**, durable, append-only store with bac
 | `PREFERENCES.md` | 2 048 | User preferences |
 | `FACTS.md` | 2 048 | Hard facts about the codebase |
 | `DECISIONS.md` | 2 048 | Short ADR-style decisions |
-| `MEMORY_INDEX.md` | default | BETA placeholder index |
+| `MEMORY_INDEX.md` | 8 192 | L1/L2 index placeholder |
 
-### The seam
+### L1 / L2 and background work
 
 - **`MDStore`** — `append` / `read` / `read_all` / `mtime` / `stats` / `compact_if_needed` / `rewrite`. Atomic appends: one `os.write` into `O_APPEND` + `fsync` under a per-file lock; `fcntl.flock` where available. Rewrites are locked read-modify-write ending in `tmp` + `fsync` + `os.replace`. Never open the MD files directly — use `get_md_store()`.
+- **L1 SQLiteStore** (`B-21`) — `FTS5` lexical memory in `ORYA_MEMORY_L1_DB` (optional SQLCipher via `ORYA_SQLCIPHER_KEY`), with a memory outbox and drain worker (`ORYA_MEMORY_L2_INDEX_ENABLED`, `ORYA_MEMORY_L2_DRAIN_INTERVAL_SECONDS`).
+- **L2 semantic recall** (`P-18`) — OriaHS/Qdrant collection `ORYA_MEMORY_SEARCH_COLLECTION` (default `agent_memory`, 1024-dim cosine); embeddings come from `ORYA_MEMORY_EMBEDDING_URL` when set. `memory_search` merges L1 lexical and L2 semantic hits with `ORYA_MEMORY_SEARCH_LEXICAL_WEIGHT` / `ORYA_MEMORY_SEARCH_SEMANTIC_WEIGHT`.
 - **Background Compactor** — runs on the FastAPI lifespan (`ORYA_MEMORY_COMPACT_INTERVAL_SECONDS`, `0` disables). Strategy: partition raw blocks (headers and free text are always kept), **append candidates to `memory/archive/{stem}_{UTCdate}.md` first**, then rewrite the file under the lock. A failed pass never kills the loop.
-- **`/learn` endpoint** — turn a free-form note into structured `MemoryItem` records appended to the right file. Explicit user commands (`/learn`, `/memory/*`) never interrupt the permission flow.
-- **`memory_search`** — hybrid recall over L1 (SQLite FTS5 lexical) and L2 (OriaHS/Qdrant semantic), merged with configurable weights, plus automatic memory extraction from recent turns by a small model.
+- **Memory extractor** (`B-22`) — batch LLM worker (`ORYA_LLM_MEMORY_EXTRACTOR_MODEL`, `ORYA_MEMORY_EXTRACTOR_BATCH_SIZE`, `ORYA_MEMORY_EXTRACTOR_INTERVAL_MINUTES`, `ORYA_MEMORY_EXTRACTOR_CONFIDENCE_THRESHOLD`) extracts facts from recent turns and feeds L1/outbox.
+- **`/learn`** — turns a free-form note (or a successful tool-call sequence) into structured `MemoryItem` records appended to the right L0 file. Explicit user commands (`/learn`, `/memory/*`, `/skills`) never interrupt the permission flow.
+- **Offline evaluation** (`P-19`) — `eval/nightly_agent_learn_eval.py` computes `learn_reuse_rate` over the dataset in `eval/datasets/agent_learn_quality.jsonl` using `ORYA_LEARN_EVAL_SNAPSHOT` / `ORYA_LEARN_EVAL_WINDOW_DAYS`.
 
 ### Memory endpoints
 
 | Method | Path | Effect |
 | --- | --- | --- |
-| `GET` | `/memory` · `/sessions/{id}/memory` | All six files' contents |
-| `GET` | `/memory/stats` · `/sessions/{id}/memory/stats` | Per-file size, mtime, % of budget |
+| `GET` | `/sessions/{id}/memory` | Concatenated L0 content for the session UI |
+| `GET` | `/memory/stats` · `/sessions/{id}/memory/stats` | Per-file size, mtime, line/token counts, last compaction |
 | `POST` | `/memory/compact` · `/sessions/{id}/memory/compact` | Force a compaction pass |
-| `POST` | `/learn` · `/sessions/{id}/learn` | Append structured memories |
+| `GET` | `/memory/{session_id}/stats` | L1 memory statistics |
+| `POST` | `/memory/{session_id}/remember` | Add a structured memory with optional expiry |
+| `DELETE` | `/memory/{session_id}/forget/{memory_id}` | Forget one memory |
+| `POST` | `/memory/{session_id}/search` | FTS5 search over a session memory |
+| `GET` | `/memory/{session_id}/list` | Paginated session memories |
+| `POST` | `/memory/{session_id}/export` · `/import` | JSON export / import |
+| `POST` | `/learn` · `/sessions/{id}/learn` | Append structured learnings |
 
 ## LLM Providers
 
@@ -451,19 +499,21 @@ The L0 memory layer is a **Markdown-first**, durable, append-only store with bac
 
 | File | Purpose |
 | --- | --- |
-| `providers.yaml` | One entry per provider: adapter (`anthropic` / `openai` / `google_genai` / `openai_compat`), base URL, env var for the key, default model, tier |
-| `models.yaml` | 45+ stable aliases mapped to `(provider, model_id, context_window, supports_tools, supports_streaming, suggests)` |
+| `providers.yaml` | 37 provider entries: adapter (`anthropic` / `openai` / `google_genai` / `openai_compat`), base URL, env var for the key, default model, tier |
+| `models.yaml` | 46 stable aliases mapped to `(provider, model_id, context_window, supports_tools, supports_streaming, suggests)` |
 | `capabilities.yaml` | Per-model capability matrix; reasoning models without reliable tool-calling are detected and fail-fast with a `suggests:` replacement |
-| `pricing.yaml` | Per-token USD pricing; consumed by the cost tracker |
+| `pricing.yaml` | Per-token USD pricing; consumed by the cost tracker and cost spans |
 
-### Four provider tiers (30+ entries)
+Provider API keys are listed in [ENV.md](../ENV.md#provider-api-keys).
+
+### Four provider tiers (37 entries)
 
 | Tier | Providers |
 | --- | --- |
-| **Western** | Anthropic · OpenAI · Google Gemini · xAI Grok |
-| **Chinese** | DeepSeek · Qwen · GLM / Z.AI · Xiaomi MiMo · Moonshot / Kimi · Baichuan · Minimax · StepFun · Yi · iFlytek · SenseNova · ByteDance Doubao · Tencent Hunyuan · Baidu ERNIE |
-| **Aggregator** | OpenRouter · Together · Groq · Fireworks · SiliconFlow · NVIDIA NIM · Cerebras · SambaNova · OpenCode Zen · OpenCode Go |
-| **Local** | Ollama · LM Studio · vLLM · llama.cpp · TGI · LocalAI · Jan · GPT4All |
+| **Western (4)** | Anthropic · OpenAI · Google Gemini · xAI Grok |
+| **Chinese (15)** | DeepSeek · Qwen · GLM / Z.AI (Zhipu + Z.AI) · Xiaomi MiMo · Moonshot / Kimi · Baichuan · Minimax · StepFun · Yi · iFlytek · SenseNova · ByteDance Doubao · Tencent Hunyuan · Baidu ERNIE |
+| **Aggregator (10)** | OpenRouter · Together · Groq · Fireworks · SiliconFlow · NVIDIA NIM · Cerebras · SambaNova · OpenCode Zen · OpenCode Go |
+| **Local (8)** | Ollama · LM Studio · vLLM · llama.cpp · TGI · LocalAI · Jan · GPT4All |
 
 ### Importers
 
@@ -478,12 +528,23 @@ Each importer prints found providers, the chosen default and the missing env var
 
 ### LLM HTTP API
 
+All LLM endpoints are mounted under `/llm`:
+
 | Method | Path | Effect |
 | --- | --- | --- |
-| `GET` | `/providers` | All providers from `providers.yaml` |
-| `GET` | `/models` | All aliases from `models.yaml` |
-| `GET` | `/models/remote/{provider}` | Live `GET /v1/models` from the provider |
-| `GET` | `/health/{provider}` | Probe the provider health path |
+| `GET` | `/llm/providers` | All providers from `providers.yaml` |
+| `GET` | `/llm/models` | All aliases from `models.yaml` |
+| `GET` | `/llm/models/remote/{provider}` | Live `GET /v1/models` from the provider |
+| `GET` | `/llm/health/{provider}` | Probe the provider health path |
+
+## Hooks, Skills & Branching
+
+- **Hooks** (`app/hooks/`, `B-04/B-05`, `P-02/P-04`) — pre/post-tool hooks including auto-format and auto-lint per language (Java/checkstyle, Rust/clippy, Go/govet, JS/ESLint, Prettier/rustfmt/google-java-format), cache invalidation, debounced reindexing after `write`/`edit`, and index cleanup after `bash rm`. Execution audit lives in `app/core/hooks_audit.py` and `app/hooks/` with UI/API under `/hooks` and `/api/hooks` (see wiring note below).
+- **Skills** (`app/skills/`, `B-06/B-07`, `B-30`) — declarative tool bundles: `code-review`, `frontend-tsx`, `go-mod`, `java-maven`, `javascript-node`, `rust-cargo`. Browse/activate through the Chainlit `/skills` command, the `/skills/*` API and the Next.js skills pages.
+- **Branching** (`app/core/branch_manager.py`, `branch_merger.py`, `B-09/B-10/B-18`) — fork a session at any turn, list/inspect/delete branches, and merge tool-call/message sequences. Endpoints live under `/sessions/{id}/fork`, `/branches`, `/branches/{branch_id}` and `/merge`; the UI is under `/ui/branches`.
+- **Language capability layer** (`B-30`) — `app/core/language/capability_layer.py` maps Java, Rust, Go, JavaScript and frontend tasks to language-specific toolchains, LSP servers and hooks.
+
+> **Current wiring note:** the `app/api/capability.py` and `app/api/hooks.py` routers exist, but `app/main.py` does not mount them yet; the hooks UI and sqlite-store audit routes are mounted. The behavior above describes the implemented modules and tests; unmounted routes are called out explicitly rather than presented as live endpoints.
 
 ## Security
 
@@ -501,6 +562,8 @@ ToolCall → deny-list          → DENY   (always, wins over everything)
 - **Modes**: `strict` (default), `permissive`, `auto` (sandbox-only). Per-user overrides via `~/.orya/permissions.yml`.
 - **Fail-closed**: no checkpointer ⇒ `ask` = `deny`; unknown resume answer = `deny`; a mixed approve/refuse batch is wholly refused.
 - **Protected files** — changing `AGENTS.md` / `AGENT.md` / `CLAUDE.md` always requires explicit confirmation; "always" does not grant a persistent bypass.
+- **AGENTS.md loader** (`P-27`) — discovers workspace/global instructions, parses frontmatter, expands bounded `@file` references and trusted `` !`shell` `` substitutions, and injects the result into the system prompt via `ORYA_AGENTS_MD_*` settings.
+- **Tool-level guards** — `pkg` rejects model-supplied index/registry URLs and runs only allowlisted commands; `git` validates subcommands/flags; file operations check paths, protected files and chmod rules; `web_fetch` enforces the host allowlist/SSRF guard.
 
 ### Auth
 
@@ -548,6 +611,12 @@ curl -H "X-Tenant-ID: 11111111-1111-1111-1111-111111111111" \
 
 `ORYA_SANDBOX_ENABLED=true` isolates bash commands: bwrap on Linux, `sandbox-exec` on macOS, a Job Object on Windows (memory/process/CPU limits, kill-on-close). Egress is forced through a filtering proxy with a domain allowlist (empty = network denied). Credential paths still require approval in `auto` mode; the deny-list is always enforced.
 
+### MCP and ACP boundaries
+
+- **MCP client v2** (`P-28`/`P-29`) — connects to external MCP servers from `~/.orya/mcp.json` or `ORYA_MCP_SERVERS`; credentials are resolved from `${VAR}` placeholders, never inline. Supports OAuth 2.1 loopback PKCE, per-server circuit breakers, bounded retries/timeouts/payload sizes and W3C `traceparent` propagation.
+- **OriaHS MCP facade** — the sibling `oriahs-mcp` service exposes OriaHS over HTTP/JSON-RPC; trace headers are propagated across the boundary (`P-19`).
+- **ACP server** (`P-30`) — `orya acp` serves the Agent Client Protocol over stdio for editor hosts; protocol frames own stdout while logging/tracing stay on their dedicated sinks (`app/acp/`).
+
 ## Observability
 
 A layered span pipeline on the `emit_span` seam:
@@ -570,12 +639,14 @@ agent_obs bridge ─┘                                      │
 
 | Span | Key attributes |
 | --- | --- |
-| `llm.call` | `gen_ai.*`, `cost.input_tokens`, `cost.output_tokens`, `cost.usd` |
-| `agent.loop` | turn id, model alias, tier |
-| `tool.call` | tool name, args (PII-masked), `from_cache` |
-| `memory.write` | file, bytes (PII-masked) |
-| `permission.audit` | tool, decision (`allow`/`ask`/`deny`), reason |
-| `recovery.*` | round, variants tried |
+| `llm.call` | `gen_ai.*`, `cost.input_tokens`, `cost.output_tokens`, `cost.usd`, cache/pool attributes |
+| `agent.loop` / `agent.execute` / `agent.symbolic_shortcut` / `agent.tournament` / `agent.best_of_n` | turn id, model alias, tier, degraded flags |
+| `tool.call` / `tool.web_fetch` / `tool.web_search` / `tool.pkg` / `tool.sandbox` | tool name, args (PII-masked), `from_cache`, safety attributes |
+| `memory.write` / `memory.read` / `memory.search` / `memory.add` / `memory.delete` | file/session, bytes, hit counts (PII-masked) |
+| `agent.permission` / `permission.audit` | tool, decision (`allow`/`ask`/`deny`), reason |
+| `mcp.call` / `mcp.initialize` / `ukb.lookup` / `lsp.call` | server/tool, propagated trace headers, latency |
+| `batch.run` / `retrieval.*` / `predictive_planner.*` / `dfc.*` | feature-specific counters, strategy, compaction/heat metrics |
+| `acp.session` / `acp.prompt` / `acp.permission` | ACP protocol session and permission events |
 
 ### Tracing wrapper
 
@@ -598,8 +669,11 @@ A sidecar that fronts Langfuse and decides which traces to keep: `cost.over_budg
 | Method | Path | Returns |
 | --- | --- | --- |
 | `GET` | `/health` | `{"status":"ok", ...}` + component probes |
+| `GET` | `/health/ready` | Readiness probe for databases/caches/integrations |
 | `GET` | `/health/observability` | Langfuse exporter + SDK + sampler-proxy status |
 | `GET` | `/health/sampler-proxy` | `GET /sampler/status` proxied |
+| `GET` | `/health/local-runners` | Local-runner availability and health |
+| `GET` | `/health/hybrid-mode` | GitHub Actions / local runner routing state |
 
 ### Metrics
 
@@ -613,6 +687,7 @@ The `observability` profile starts Grafana on `:3001` (default login `admin`/`ad
 - `orya-latency` — average/max span duration, shadow-traffic duration
 - `orya-cost` — USD/s and cumulative spend per model, budget switches
 - `orya-errors` — error spans, export drops, injection warnings, backup failures
+- `orya_memory_health` — L0/L1/L2 memory sizes, extraction and `/learn` reuse metrics
 
 Production note: configure Redis `maxmemory-policy allkeys-lru` server-side so the shared cache evicts cleanly.
 
@@ -621,7 +696,7 @@ Production note: configure Redis `maxmemory-policy allkeys-lru` server-side so t
 Per-identity daily USD budgets with graceful degradation:
 
 ```
-   turn requested ──► resolve_turn_model(identity, alias)
+   turn requested ──► resolve_turn_model(identity, alias, tier=…)
                          │
                          ▼
            ┌─────────────────────────────┐
@@ -636,18 +711,25 @@ Per-identity daily USD budgets with graceful degradation:
 
 Kill-switch: `ORYA_COST_ROUTER_ENABLED`. Settings: `ORYA_COST_BUDGET_DEFAULT_USD`, `ORYA_COST_ROUTER_FALLBACK_MODEL`, `ORYA_COST_BACKEND`. A `budget` SSE frame tells the UI about every degrade.
 
-**Tiered routing** adds complexity-based selection on top: `small` → cheap alias, `large` (default) → full alias, `tournament` → parallel fan-out. The tier picks the model; the budget can only *lower* it to `small` at 90%.
+**Tiered routing** (`A-18`) adds complexity-based selection on top: `small` → cheap alias, `large` (default) → full alias, `tournament` → parallel fan-out. The tier picks the model; the budget can only *lower* it to `small` at 90% (or block at 100%). Tier aliases come from `ORYA_TIERED_ROUTER_*_MODEL` / `tiered_router.models` YAML.
 
-**Tournament / best-of-N** — when a turn is marked `tournament`, N executors run in parallel at different temperatures and a judge model picks the winner; when the remaining budget is small, the cheaper best-of-N fan-out (same model, deterministic criteria match) runs instead. Both degrade to a single executor when the estimated cost is over the cap.
+**Tournament / best-of-N** (`P-23`/`P-26`) — when a turn is marked `tournament`, N executors run in parallel at different temperatures and a judge model (optionally through `judge-mcp` at `ORYA_JUDGE_MCP_URL`) picks the winner; when the remaining budget is small, the cheaper best-of-N fan-out (same model, deterministic criteria match) runs instead. Both degrade to a single executor when the estimated cost is over the cap (`ORYA_TOURNAMENT_MAX_COST_USD` / `ORYA_BEST_OF_N_BUDGET_THRESHOLD_USD`).
+
+**Cost tracking** — `TracedChatModel` prices every call from `pricing.yaml` with `price_usd()` and records the identity-scoped daily total; the `/metrics` counter `orya_llm_cost_usd_total{model}` is identity-independent and emitted even when the cost router is off. `ORYA_COST_BACKEND=auto|memory|redis` selects the counter store; per-tenant policies can override daily budgets and allowed models.
 
 ## Performance
 
-- **Prompt caching** — the stable system-prompt prefix is cached provider-natively (Anthropic `cache_control`, OpenAI automatic, Gemini context-caching); hit rate is exposed as `orya_prompt_cache_hit_rate`.
+- **Prompt caching** — the stable system-prompt prefix is cached provider-natively (Anthropic `cache_control`, OpenAI automatic, Gemini context-caching); hit rate is exposed as `orya_prompt_cache_hit_rate`. `ORYA_LLM_PROMPT_CACHE_ENABLED` is the kill-switch.
 - **Context epochs** — the prefix cache is invalidated per epoch; changing the prompt version, tools or memory files bumps the epoch (`orya_context_epoch_total{reason}`).
 - **Connection pool** — per-provider keepalive clients (warm TCP+TLS), async health checks, `tcp.pool_hit` / `tcp.connect_duration_ms` span attributes, pool metrics.
 - **Speculative prefetch** — partial model tool-call chunks warm the read cache before the tool node asks (detached, bounded, silent on failure).
-- **Predictive planner** — a small background model predicts the next prompt and pre-warms LSP/memory hints into a Heat Cache above a confidence threshold, with DPO feedback loop.
-- **Concurrent tester** — AST-aware validation of partial candidate diffs while the executor streams; an early fail stops the executor within 100 ms.
+- **Predictive planner** — a small background model predicts the next prompt and pre-warms LSP/memory hints into the DFC Heat Cache above a confidence threshold, with a DPO feedback loop (`ORYA_PREDICTIVE_*`).
+- **Concurrent tester** — AST-aware validation of partial candidate diffs while the executor streams; an early fail stops the executor within 100 ms (`ORYA_CONCURRENT_TESTER_*`).
+- **Symbolic shortcut** (`P-21`) — deterministic rename/format/organize-imports/extract-variable intents bypass the executor LLM; an LLM-mini fallback classifier handles ambiguous cases.
+- **Rerank policy** (`P-25`) — skips rerank for short/identifier queries, uses a fallback chain when the cross-encoder is unavailable and caches decisions in an LRU; L0 memory updates invalidate it.
+- **DFC** — five-layer context (HEAT/HOT/WARM/COLD/ICE) with background WARM→COLD compaction and per-executor snapshots.
+- **Batch pipeline** (`P-20`) — `prompts.yml → results.jsonl` through `BatchRunner` + `BenchmarkComparator` (API + `orya batch` CLI). `ORYA_BATCH_ENABLED` gates the endpoints/CLI.
+- **GitHub Actions hybrid runner** — optional monitor and routing between GitHub-hosted and local runners, with monthly minute budgets and health checks (`ORYA_GITHUB_ACTIONS_*`, `ORYA_LOCAL_RUNNERS_ENABLED`).
 
 ## API Reference
 
@@ -657,15 +739,22 @@ All endpoints are mounted under `/`. Health is always public; everything else re
 
 | Method | Path | Effect |
 | --- | --- | --- |
-| `POST` | `/sessions` | Create a session (provider, model, system-prompt overrides, workspace) |
-| `GET` | `/sessions` | List sessions |
-| `GET` | `/sessions/{id}` | Session metadata + state |
-| `PATCH` | `/sessions/{id}` | Update session metadata |
-| `DELETE` | `/sessions/{id}` | Delete session |
-| `POST` | `/sessions/{id}/messages?stream=true` | Send a turn → SSE stream |
-| `POST` | `/sessions/{id}/resume?stream=true` | Answer an `interrupt` with `approve` / `deny` / `always` → SSE stream |
-| `POST` | `/sessions/{id}/batch/run/async` | Start an async batch benchmark (returns a `job_id`) |
-| `GET` | `/batch/status/{job_id}` · `/batch/results/{job_id}` | Poll / fetch batch results |
+| `POST` | `/sessions` | Create a session (provider/model overrides, experiment, workspace) |
+| `GET` | `/sessions` | List sessions (paginated) |
+| `GET` | `/sessions/{id}` | Session metadata + typed messages |
+| `PATCH` | `/sessions/{id}` | Update session metadata / open workspace |
+| `DELETE` | `/sessions/{id}` | Soft-delete the session |
+| `POST` | `/sessions/{id}/messages?stream=true` | Send a turn → JSON or SSE stream |
+| `POST` | `/sessions/{id}/resume?stream=true` | Answer an `interrupt` with `approve` / `deny` / `always` → JSON or SSE stream |
+| `POST` | `/sessions/{id}/fork` | Fork a branch from a turn |
+| `GET` | `/sessions/{id}/branches` · `/branches/{branch_id}` | List / inspect branches |
+| `DELETE` | `/sessions/{id}/branches/{branch_id}` | Delete a branch |
+| `POST` | `/sessions/{id}/merge` | Merge a branch into the session |
+| `POST` | `/sessions/{id}/predict` | Predictive-planner hint for the next prompt |
+| `POST` | `/sessions/{id}/experiment/feedback` | Record A/B satisfaction feedback |
+| `POST` | `/sessions/{id}/batch/run` · `/batch/run/async` | Run a sync or detached benchmark over a session |
+| `GET` | `/batch/status/{job_id}` · `/batch/results/{job_id}` | Poll / download batch results |
+| `POST` | `/batch/compare` | Diff two benchmark runs |
 
 ### SSE frame contract
 
@@ -674,42 +763,64 @@ event: token          data: {"text": "import "}
 
 event: tool_start     data: {"name": "bash", "args": {...}, "span_id": "..."}
 
+event: tool_progress  data: {"tool": "reindex_codebase", "progress": 0.5, "message": "..."}
+
 event: tool_end       data: {"name": "bash", "from_cache": false, "span_id": "..."}
 
 event: interrupt      data: {"calls": [...], "message": "Approve edit?"}
 
 event: budget         data: {"spend_usd": 0.42, "budget_usd": 1.0, "model": "glm-4.5-flash", "degraded": true}
 
-event: done           data: {"turn_id": "...", "tokens_in": 1234, "tokens_out": 567, "cost_usd": 0.012}
+event: done           data: {"turn_id": "...", "status": "ok", "tokens_in": 1234, "tokens_out": 567, "cost_usd": 0.012, "stop_reason": null}
 
 event: error          data: {"message": "...", "code": "..."}
 ```
+
+`done.status` is `ok` / `interrupted` / `error`; `done.stop_reason` is set by the soft `finalize` node (`doom_loop`, `recursion_guard`, `condition`). `P-17` partial-result labelling is not implemented yet.
 
 ### Other groups
 
 | Group | Endpoints |
 | --- | --- |
-| LLM | `GET /providers` · `/models` · `/models/remote/{provider}` · `/health/{provider}` |
-| Memory & Learn | `GET /memory` (+ `/stats`, scoped variants) · `POST /memory/compact` · `POST /learn` |
-| Observability | `GET /health` · `/health/observability` · `/health/sampler-proxy` · `/metrics` · `/tools/cache-stats` |
+| LLM | `GET /llm/providers` · `/llm/models` · `/llm/models/remote/{provider}` · `/llm/health/{provider}` |
+| Memory & Learn | `GET /sessions/{id}/memory` · `/memory/stats` · `POST /memory/compact` · `/learn` · session-scoped `/memory/{id}/*` CRUD/export/import |
+| Observability | `GET /health` · `/health/ready` · `/health/observability` · `/health/sampler-proxy` · `/health/local-runners` · `/health/hybrid-mode` · `/metrics` · `/tools/cache-stats` |
 | Workspace | `GET /workspace/browse` |
 | Slash commands | `GET /slash/commands` |
-| Experiments | `POST /experiments` · `GET /experiments/{id}` · `GET /experiments/{id}/metrics` · `POST /sessions/{id}/experiment/feedback` |
-| LLM migrations | `POST /llm-migrations` · `POST /llm-migrations/{id}/ramp` · `POST /llm-migrations/{id}/rollback` · `GET /llm-migrations/{id}` |
+| Skills | `GET /skills` · `/skills/search` · `/categories` · `/tags` · `/active` · `POST /skills/activate` · `GET /skills/{name}` |
+| Hooks & audit | `GET /ui/hooks/*` · `/api/hooks/executions` · `/api/hooks/statistics` (the standalone `/hooks` router is implemented but not mounted in `app/main.py`) |
+| Branch UI | `/ui/branches/*` |
+| Experiments | `GET/POST /experiments` · `GET /experiments/{id}` · `/experiments/{id}/metrics` · `POST /experiments/{id}/assign` · `POST /sessions/{id}/experiment/feedback` |
+| LLM migrations | `GET/POST /llm-migrations` · `GET /llm-migrations/{id}` · `/bucket` · `POST /ramp` · `/rollback` |
+| GitHub Actions | `/api/github/actions/usage` · `/budget` · `/runner-selection` · `/all-selections` · `/optimize` · `/status` |
+| Web sessions / UI | `/web/api/sessions/*` · `/web/*` Next.js pages + WebSocket `/web/ws/{session_id}` · `/ui/*` legacy UI APIs |
+| Batch | `/sessions/{id}/batch/run` · `/batch/status/{job_id}` · `/batch/results/{job_id}` · `/batch/compare` |
+| Capability / ACP | `app/api/capability.py` and `app/acp/` are implemented; capability HTTP routes are not mounted in `app/main.py` yet; ACP runs over stdio via `orya acp` |
 
-## Chainlit UI
+## Web UI: Chainlit UI + Next.js
+
+### Chainlit UI
 
 `app/ui/chainlit_app.py` is a **pure `httpx` client** of the FastAPI API — it never builds or drives a graph.
 
 - **Endpoint**: `ORYA_API_URL` (default `http://127.0.0.1:8000`); **port**: `CHAINLIT_PORT` (default `8001`).
 - **Settings UI**: pick provider/model/system-prompt overrides (`ORYA_UI_SETTINGS_PATH`).
-- **Folder picker**: open a workspace from the chat via `GET /workspace/browse`.
-- **Interrupt UI**: approve / deny / always buttons on permission dialogs.
-- **A/B admin page**: `/admin/experiments`.
+- **Folder picker**: open a workspace from the chat via `GET /workspace/browse`; the picker folds into a confirmation card after selection.
+- **Interrupt UI**: approve / deny / always buttons on permission dialogs; multiple interrupts in one batch loop until the run is no longer interrupted.
+- **Session UI**: sidebar, new/switch session, history, degraded in-memory fallback when Postgres is unavailable.
+- **Local commands**: `/learn`, `/memory [stats|compact]` and `/skills [activate|deactivate|info]`.
+
+### Next.js Web UI
+
+- **Source**: `app/web/nextjs` (Next.js 14 + React 18 + TypeScript + Tailwind; Node.js >= 18).
+- **Served routes**: FastAPI mounts the Next.js helper router under `/web/*` (`/web/`, `/web/sessions`, `/web/settings`, `/web/api/*`, WebSocket `/web/ws/{session_id}`); the static Next.js app can also run standalone with `npm run dev` inside `app/web/nextjs`.
+- **Screens/components**: chat interface, session sidebar with search/filter, settings panel, tool-call visualization (collapsible JSON tree), memory list/edit/delete + import/export, branch manager, skills browser, hooks audit view, `admin/experiments` A/B page.
+- **Streaming**: WebSocket manager + SSE-compatible REST routes for token and tool events (`B-11`…`B-20`).
+- **Separate port variable**: `ORYA_NEXTJS_PORT` (default 3000) is reserved for the Next.js frontend.
 
 ### Slash commands
 
-Both UIs resolve commands through the server — `GET /slash/commands` feeds the autocomplete; clients send only the command text. All eight are ordinary chat turns, so tool calls still pass the normal permission policy:
+Both UIs resolve preset commands through the server — `GET /slash/commands` feeds autocomplete; clients send only the command text. All eight presets are ordinary chat turns, so tool calls still pass the normal permission policy:
 
 | Command | Effect |
 | --- | --- |
@@ -722,29 +833,49 @@ Both UIs resolve commands through the server — `GET /slash/commands` feeds the
 | `/history [n]` | Commit summary via `git log` |
 | `/component [name]` | Scaffold via the existing `write` tool (permission-gated) |
 
+Local commands handled by the clients before a chat turn: `/learn`, `/memory`, `/skills`.
+
 ## CLI
 
 `orya` is the console entry point (`orya --help`):
 
 | Command | Effect |
 | --- | --- |
+| `orya --sandbox …` | Global flag: sets `ORYA_SANDBOX_ENABLED=1` for the process |
 | `orya import --from opencode\|continue\|aider\|cline` | Ingest provider config from another agent into local YAML |
 | `orya db migrate` | Apply pending Alembic migrations |
 | `orya db downgrade <rev>` | Roll back to a revision (e.g. `base`) |
 | `orya db current` | Print the current database revision |
 | `orya auth token --user <sub> [--ttl <s>]` | Mint a Bearer JWT |
 | `orya config show` | Redacted effective settings with per-field source |
-| `orya config check` | Validate prod guardrails (exit 1 on violations) |
+| `orya config check [--fix]` | Validate prod guardrails (exit 1 on violations) |
 | `orya batch run --input prompts.yml --output results.jsonl` | Async batch benchmark over HTTP |
 | `orya batch compare --current results.jsonl --baseline main/results.jsonl` | Diff two benchmark runs |
-| `orya backup create\|list\|verify\|restore\|prune\|archive` | Backup & DR operations (see below) |
+| `orya backup create\|list\|verify\|restore\|prune\|archive\|s3-prune` | Backup & DR operations (see below); `restore` refuses live overwrite without `--force` |
+| `orya acp` | Run the Agent Client Protocol server over stdio (`P-30`) |
+
+## MCP & ACP
+
+### MCP client v2
+
+- **External servers** — `ORYA_MCP_CONFIG_PATH` (default `~/.orya/mcp.json`, Claude Desktop `mcpServers` format) or `ORYA_MCP_SERVERS` JSON override; set `ORYA_MCP_CLIENT_V2=false` to disable.
+- **Tool bridge** — discovered tools are exposed to the graph as `mcp__<server>__<tool>` through `app/mcp/bridge.py`.
+- **Hardening (`P-29`)** — OAuth 2.1 loopback PKCE (`ORYA_MCP_OAUTH_*`), `${VAR}` credential indirection, per-tool timeout (`ORYA_MCP_TOOL_TIMEOUT_S`), bounded retry attempts (`ORYA_MCP_CALL_MAX_ATTEMPTS`), circuit breaker (`ORYA_MCP_CIRCUIT_*`), payload and tool-count caps (`ORYA_MCP_MAX_PAYLOAD_BYTES`, `ORYA_MCP_MAX_TOOLS`).
+- **Trace propagation** — W3C `traceparent` and MCP trace headers are injected at the boundary (`ORYA_MCP_TRACE_PROPAGATION_ENABLED`); `eval/nightly_mcp_trace_eval.py` checks trace completeness against `eval/datasets/mcp_trace_completeness.jsonl`.
+- **OriaHS facade** — `app/mcp/oriahs_mcp.py` exposes the sibling OriaHS REST service over MCP; `app/mcp/judge_mcp.py` exposes the tournament judge; `app/mcp/lsp_mcp.py` and `app/mcp/ukb_mcp.py` expose LSP/UKB facades.
+
+### ACP server
+
+`orya acp` implements the Agent Client Protocol over stdio (`app/acp/`): session lifecycle, prompts, permission callbacks, host capability negotiation and metrics/spans (`acp.session`, `acp.prompt`, `acp.permission`). Logging and trace output are diverted so protocol frames keep stdout exclusively.
 
 ## Database & Migrations
 
-- **Runtime**: asyncpg pool — sessions, session log, memory audit log.
-- **Checkpoints**: a separate psycopg pool (`AsyncPostgresSaver`) — loop-bound singleton.
-- **Schema**: `app/db/schema.sql` is canonical; Alembic orchestrates migrations (`alembic/versions/NNNN_name.py` wrap `app/db/migrations/NNNN_name.sql`).
+- **Runtime**: asyncpg pool — sessions, session log, memory audit log, experiments, LLM migrations, branches, RLS-scoped tables.
+- **Checkpoints**: a separate psycopg pool (`AsyncPostgresSaver`) — loop-bound singleton; checkpoint tables are created by `setup()`, not in `schema.sql`/Alembic.
+- **L1 memory**: SQLite FTS5 store at `ORYA_MEMORY_L1_DB` (optional SQLCipher key `ORYA_SQLCIPHER_KEY`) plus outbox table for L2 indexing.
+- **Schema**: `app/db/schema.sql` is canonical; Alembic orchestrates migrations (`alembic/versions/NNNN_name.py` wrap `app/db/migrations/NNNN_name.sql`). Current revisions: `0001_init`, `0002_session_log_encryption`, `0003_branch_schema`, `0004_multi_tenant_rls`, `0005_ab_framework`, `0006_llm_migration_framework`.
 - **All entry points** funnel through `app/db/migrate.py` (`make db-migrate`, `orya db migrate`, the compose `api` container).
+- **SQLAlchemy/Alembic** are imported only by `migrate.py`/`alembic/`; app code stays asyncpg-only.
 
 > **A schema change requires THREE edits**: `schema.sql` + a new migration SQL + an Alembic wrapper. `tests/unit/test_db_schema.py` (SQL drift) and `tests/unit/test_alembic.py` (1:1 wrapper) fail otherwise.
 
@@ -752,15 +883,16 @@ Both UIs resolve commands through the server — `GET /slash/commands` feeds the
 
 ### Docker Compose
 
-Five profiles (see [Starting the full Docker stack](#starting-the-full-docker-stack)). Bare `docker compose up -d` stays postgres+redis only — locked by `tests/unit/test_docker_compose.py`. Set `COMPOSE_PROFILES` in `.env` to add the app and/or observability services.
+Five profiles (see [Starting the full Docker stack](#starting-the-full-docker-stack)). Bare `docker compose up -d` stays postgres+redis only — locked by `tests/unit/test_docker_compose.py`. Set `COMPOSE_PROFILES` in `.env` to add the app and/or observability services. The `app` profile includes `api`, `chainlit`, `oriahs-mcp` and `judge-mcp`; `observability` adds Langfuse v3, ClickHouse, MinIO, Prometheus, Grafana and `sampler-proxy`; `backup` runs wal-g PITR; `lsp-full` is an opt-in language-server sidecar.
 
-### Dockerfile
+### Dockerfiles
 
-One image, two commands: `api` → `uvicorn app.main:app` (default) and `chainlit` → `chainlit run app/ui/chainlit_app.py`. Multi-stage build on `ghcr.io/astral-sh/uv:python3.12-bookworm-slim`; installs ripgrep and libpq5; `orya db migrate` runs before uvicorn.
+- `deploy/Dockerfile` — one image, two commands: `api` → `uvicorn app.main:app` (default) and `chainlit` → `chainlit run app/ui/chainlit_app.py`. Multi-stage build on `ghcr.io/astral-sh/uv:python3.12-bookworm-slim`; installs ripgrep and libpq5; `orya db migrate` runs before uvicorn.
+- `deploy/Dockerfile.postgres` — PostgreSQL 16 + wal-g; `deploy/Dockerfile.oriahs-mcp`, `deploy/Dockerfile.judge-mcp`, `deploy/Dockerfile.lsp-full` — MCP/judge and language-server sidecars.
 
 ### Backup & DR
 
-`orya backup create|list|verify|restore|prune|archive` writes a checksummed archive (PostgreSQL custom dump + L0/L1 memory + session JSONL) into `ORYA_BACKUP_DIR`; `restore` requires `--force` to overwrite live data. WAL archiving / PITR uses wal-g (`backup` compose profile); Redis uses AOF + RDB on a persistent volume. Off-site archives go to S3/MinIO (`ORYA_BACKUP_S3_ENABLED`). Recovery procedures and RTO/RPO targets: [`docs/DR.md`](DR.md).
+`orya backup create|list|verify|restore|prune|archive|s3-prune` writes a checksummed archive (PostgreSQL custom dump + L0/L1 memory + session JSONL) into `ORYA_BACKUP_DIR`; `restore` requires `--force` to overwrite live data. WAL archiving / PITR uses wal-g (`backup` compose profile); Redis uses AOF + RDB on a persistent volume. Off-site archives go to S3/MinIO (`ORYA_BACKUP_S3_ENABLED`). Recovery procedures and RTO/RPO targets: [`DR.md`](DR.md).
 
 ### Production checklist
 
@@ -773,23 +905,28 @@ One image, two commands: `api` → `uvicorn app.main:app` (default) and `chainli
 - [ ] `LANGFUSE_HOST` + both keys set (or the sampler proxy in front)
 - [ ] `ORYA_LLM_TRACE_ENABLED=true`
 - [ ] Postgres / Redis persistence volumes
-- [ ] Backups for `~/.orya` — `orya backup create` (see `docs/DR.md`)
+- [ ] Backups for `~/.orya` — `orya backup create` (see `DR.md`)
 - [ ] `ORYA_BACKUP_S3_ENABLED=true` + `AWS_*` credentials for off-site archive
+- [ ] For multi-tenant deployments: `ORYA_RLS_ENABLED=true`, tenant policies and `X-Tenant-ID` at the proxy
+- [ ] For external MCP servers: `ORYA_MCP_CONFIG_PATH`/`ORYA_MCP_SERVERS`, `${VAR}` credentials and OAuth settings reviewed
 
 ## Testing
 
 | Suite | Path | When |
 | --- | --- | --- |
-| **unit** | `tests/unit/` (~40 modules) | Always — no infra |
-| **integration** | `tests/integration/` | Postgres / live providers / `rg` (conditional self-skip) |
-| **e2e** | `tests/e2e/` | Always — fake-model HTTP/UI round trips |
-| **smoke** | `tests/smoke/` | Always — canonical tasks with a scripted fake model |
+| **unit** | `tests/unit/` (141 test modules) | Always — no infra |
+| **integration** | `tests/integration/` (29 modules) | Postgres / live providers / `rg` (conditional self-skip) |
+| **e2e** | `tests/e2e/` (9 modules) | Always — fake-model HTTP/UI round trips incl. ACP and production DoD |
+| **smoke** | `tests/smoke/` (2 modules) | Always — canonical tasks with a scripted fake model |
 
 ```bash
-uv run pytest                    # ~60 s; expect conditional skips
+uv run pytest                    # full suite; expect conditional skips without infra
 uv run pytest -x                 # fast-fail locally
-make lint && make test           # the CI gate order: format → lint → test
+make lint && make test           # lint gate is ruff check + ruff format --check
+make check                       # lint + format + mypy app
 ```
+
+CI (`.github/workflows/ci.yml`) runs lint + mypy (non-blocking), Python 3.11/3.12 unit/e2e/smoke with coverage, Postgres/Redis integration tests, and a `pip-audit` security gate. `tests/unit/test_readme.py`, `test_pages_site.py` and `test_docker_compose.py` keep documentation, Pages config and Compose structure in sync.
 
 ## Project Structure
 
@@ -797,26 +934,43 @@ make lint && make test           # the CI gate order: format → lint → test
 OryaAgent/
 ├── app/
 │   ├── main.py                  # FastAPI app + `orya` CLI entry point
-│   ├── api/                     # routers + middleware
+│   ├── api/                     # routers + middleware (sessions, memory, batch, experiments, health…)
+│   ├── acp/                     # Agent Client Protocol server (stdio)
+│   ├── batch/                   # BatchRunner, comparator, jobs, loader
+│   ├── cli/                     # `orya acp` etc.
 │   ├── core/
 │   │   ├── agent.py / graph.py  # agent runtime, LangGraph state machine
-│   │   ├── prompt.py / context.py
-│   │   ├── permissions.py / security.py
-│   │   ├── auth/                # bearer-JWT + rate limiting
-│   │   ├── llm/                 # single seam: factory, routers, YAML, adapters
-│   │   ├── memory/              # MDStore, compactor, models, audit
-│   │   ├── observability/       # spans, langfuse exporter, SDK bridge, PII
-│   │   └── lsp/                 # language-server toolchain
-│   ├── tools/                   # read, write, edit, bash, grep, glob, web, pkg…
-│   ├── ui/                      # chainlit_app, sessions, settings, interrupt
-│   └── db/                      # schema.sql, migrate.py, checkpoints
-├── alembic/                     # versioned migration wrappers
+│   │   ├── prompt.py / context.py / system_prompt_builder.py
+│   │   ├── permissions.py / security.py / workspace.py
+│   │   ├── auth/                # bearer-JWT, rate limiting
+│   │   ├── agents_md/           # AGENTS.md discovery, parsing, references, confinement
+│   │   ├── capability/          # per-language capability programs
+│   │   ├── dfc/                 # HEAT/HOT/WARM/COLD/ICE context + compactor
+│   │   ├── language/            # multi-language capability layer (B-30)
+│   │   ├── lsp/                 # LSP bus, 19 language configs, watcher, registry
+│   │   ├── memory/              # MDStore, SQLiteStore, outbox, extractor, learn_eval, compactor
+│   │   ├── observability/       # spans, Langfuse exporter, SDK bridge, PII
+│   │   ├── retrieval/           # RetrievalOrchestrator, heuristics, rerank policy
+│   │   ├── tools/               # CapabilityRegistry + triggers
+│   │   ├── ukb/                 # Unified Knowledge Bus router/config
+│   │   ├── workflow/            # tri-model, tournament, best-of-N, predictive planner, symbolic classifier
+│   │   ├── llm/                 # single seam: factory, routers, prompt cache, pool, YAML
+│   │   └── db/                  # schema.sql, migrate.py, checkpoints
+│   ├── hooks/                   # pre/post-tool hooks + auto-format/lint per language
+│   ├── mcp/                     # OriaHS/judge/LSP/UKB MCP servers + MCP v2 client/bridge
+│   ├── skills/                  # declarative skill bundles + code-review skill
+│   ├── tools/                   # 35 tool modules (file, git, pkg, web, LSP, OriaHS, memory, retrieval…)
+│   ├── ui/                      # Chainlit app + legacy UI routers
+│   ├── web/                     # Next.js app/static helper, WebSocket manager, memory UI
+│   └── db/                      # schema.sql, migrations, checkpoints
+├── alembic/                     # 6 versioned migration wrappers
 ├── deploy/                      # Dockerfiles, prometheus, clickhouse configs
-├── grafana/provisioning/        # datasource + 4 dashboard JSONs
-├── scripts/                     # start.sh / start.ps1 / stop.sh / stop.ps1
+├── grafana/provisioning/        # datasource + 5 dashboard JSONs
+├── scripts/                     # start/stop + audit gate
 ├── tests/                       # unit / integration / e2e / smoke
-├── analytics/                   # design docs, roadmaps, ADRs
-├── docs/                        # this guide, DR.md, topic notes
+├── analytics/                   # design docs, roadmaps, ADRs, this guide
+├── docs/                        # full-guide mirror, DR.md, topic notes
+├── eval/                        # nightly offline eval scripts + datasets
 ├── ENV.md                       # environment-variable reference
 ├── docker-compose.yml           # profiles: default, app, observability, backup, lsp-full
 ├── Makefile
@@ -829,8 +983,10 @@ OryaAgent/
 | --- | --- | --- |
 | **MVP** | ✅ done | `M-00` (bootstrap) → `M-28` (failure recovery) + `MVP-POLISH` |
 | **ALPHA** | ✅ done | `A-00` auth · `A-01` rate-limit · `A-02` LLM trace · `A-03` perm audit · `A-04` health · `A-05` session-log encryption · `A-06` JSONL span cross-link · `A-07` cache LRU+Redis · `A-08` smoke v2 · `A-09` README v2 · `A-10` compose v2 · `A-11` Alembic · `A-12` Settings v2 + `orya config` · `A-13` CostAwareRouter · `A-14` cost spans · `A-15` Langfuse OTLP · `A-16` OryaObs SDK + PII · `A-17` sampler-proxy · `A-18` TieredModelRouter · `A-19` prompt cache · `A-20` connection pool |
-| **PROD (v6 baseline)** | 🔄 in progress | `P-00` OriaHS bootstrap · `P-01` search · `P-02` index · `P-03` chunker · `P-04` wait/delete · `P-05` reindex · `P-06` multi-tenant RLS · `P-07` A/B framework · `P-08` sandbox · `P-09` context epoch · `P-10`…`P-17` pending · `P-18` memory_search · `P-19` W3C/MCP tracing + `/learn` offline-eval · `P-27` AGENTS.md loader |
-| **BETA (v7)** | 📋 designed | see `analytics/ARCHITECT7.md`, `analytics/ROADMAP7.md`, `analytics/BACKLOG7.md` |
+| **BETA (v7)** | ✅ done | `B-00` removed · `B-01` OriaHS MCP · `B-02` search · `B-03` index · `B-04/B-05` hooks + auto-format · `B-06/B-07` skills + code-review · `B-08` merged into `M-20` · `B-09/B-10` fork/merge · `B-11`…`B-20` Next.js UI + memory/branch/skills/hooks screens · `B-21` SQLite L1 + outbox · `B-22` memory extractor · `B-23` memory CRUD/export/import · `B-24` DFC · `B-25` Tri-Model · `B-26` LSP-native · `B-27` UKB · `B-28` RetrievalOrchestrator · `B-29` CapabilityRegistry · `B-30` multi-language capabilities |
+| **PROD (v7)** | 🔄 in progress | `P-00`…`P-16` OriaHS/RLS/A-B/sandbox/epoch/migration/shadow/chaos/DR/Grafana/prefetch done · `P-17` **streaming partial results — not implemented** · `P-18` memory_search · `P-19` W3C/MCP tracing + `/learn` offline-eval · `P-20`…`P-26` batch/symbolic/predictive/tournament/concurrent-tester/rerank/best-of-N done · `P-27` AGENTS.md · `P-28/P-29` MCP client + hardening · `P-30` ACP · `P-31/P-32` LSP transport + expansion · `P-33` web tools · `P-34` **planning/todo + generic subagents — not implemented** · `P-35`…`P-38` file-ops/git/pkg/slash commands done |
+
+Known source-wiring gaps are called out in [Built-in Tools](#built-in-tools) and [Hooks, Skills & Branching](#hooks-skills--branching): the tool modules and router files exist, but a few registry/mount entries are still missing from `get_tools()`/`app/main.py`.
 
 Design docs live in `analytics/` (architecture, roadmaps, backlogs per phase) plus ADRs in `analytics/adr/` and `analytics/orya-architect2/adr/`.
 

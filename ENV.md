@@ -46,36 +46,57 @@ Every environment variable OryaAgent understands, grouped by **what it is for** 
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `ORYA_LLM_PROVIDER` | `anthropic` | Default provider key from `app/core/llm/providers.yaml` (30+ providers across Western, Chinese, aggregator and local tiers). |
-| `ORYA_LLM_MODEL` | `claude-sonnet-3.5` | Default model alias from `app/core/llm/models.yaml` (45+ stable aliases). |
+| `ORYA_LLM_PROVIDER` | `anthropic` | Default provider key from `app/core/llm/providers.yaml` (37 providers across Western, Chinese, aggregator and local tiers). |
+| `ORYA_LLM_MODEL` | `claude-sonnet-3.5` | Default model alias from `app/core/llm/models.yaml` (46 stable aliases). |
 | `ORYA_LLM_API_KEY` | — | API key for the default provider. Individual providers also read their own `*_API_KEY` (see below). |
 | `ORYA_LLM_BASE_URL` | — | Override the provider base URL (useful for proxies and self-hosted gateways). |
 | `ORYA_LLM_TEMPERATURE` | `0.0` | Sampling temperature. |
 | `ORYA_LLM_MAX_TOKENS` | `8192` | Max tokens per model reply. |
 | `ORYA_LLM_TIMEOUT_S` | `120` | Per-request timeout in seconds. |
-| `ORYA_LLM_RETRY_ATTEMPTS` | `3` | Attempts for retryable provider errors. |
-| `ORYA_LLM_RETRY_BACKOFF_SECONDS` | `1.0` | Base backoff between retries. |
+| `ORYA_LLM_RETRY_ATTEMPTS` (`LLM_RETRY_ATTEMPTS`) | `3` | Attempts for retryable provider errors. |
+| `ORYA_LLM_RETRY_BACKOFF_SECONDS` (`LLM_RETRY_BACKOFF_SECONDS`) | `1.0` | Base backoff between retries. |
 | `ORYA_LLM_TRACE_ENABLED` | `true` | Emit one `llm.call` span per model invocation. `false` returns the raw provider adapter. |
 | `ORYA_LLM_TRACE_EXPORTER` | `off` | `off` or `stdout` (debug JSON per span). |
 
 ## Provider API keys
 
-Read by the provider YAML seam (`env_var` in `providers.yaml`) — set only the keys for the providers you use:
+Read by the provider YAML seam (`env_var` in `app/core/llm/providers.yaml`) — set only the keys for the providers you use. Local providers (`ollama`, `lmstudio`, `vllm`, `llamacpp`, `tgi`, `localai`, `jan`, `gpt4all`) use a placeholder key and need no real credential.
 
 | Variable | Provider |
 | --- | --- |
 | `ORYA_LLM_API_KEY` | Default-provider key |
+| `ANTHROPIC_API_KEY` | Anthropic |
+| `OPENAI_API_KEY` | OpenAI |
+| `GOOGLE_API_KEY` | Google Gemini |
+| `XAI_API_KEY` | xAI Grok |
 | `DEEPSEEK_API_KEY` | DeepSeek |
 | `DASHSCOPE_API_KEY` | Qwen / Alibaba DashScope |
-| `GLM_API_KEY` / `ZHIPUAI_API_KEY` | GLM / Z.AI |
+| `ZHIPUAI_API_KEY` | GLM / Zhipu AI |
+| `ZAI_API_KEY` | Z.AI |
 | `MIMO_API_KEY` | Xiaomi MiMo |
 | `MOONSHOT_API_KEY` | Moonshot / Kimi |
 | `BAICHUAN_API_KEY` | Baichuan |
+| `MINIMAX_API_KEY` | Minimax |
+| `STEPFUN_API_KEY` | StepFun |
 | `YI_API_KEY` | Yi / 01.AI |
+| `IFLYTEK_API_KEY` | iFlytek Spark |
+| `SENSENOVA_API_KEY` | SenseNova |
+| `ARK_API_KEY` | ByteDance Doubao / Ark |
+| `HUNYUAN_API_KEY` | Tencent Hunyuan |
+| `ERNIE_API_KEY` | Baidu ERNIE |
 | `OPENROUTER_API_KEY` | OpenRouter |
-| `ORYA_TAVILY_API_KEY` | Tavily (web search) |
-| `ORYA_BRAVE_API_KEY` | Brave Search |
-| `ORYA_SERPER_API_KEY` | Serper |
+| `TOGETHER_API_KEY` | Together |
+| `GROQ_API_KEY` | Groq |
+| `FIREWORKS_API_KEY` | Fireworks |
+| `SILICONFLOW_API_KEY` | SiliconFlow |
+| `NVIDIA_API_KEY` | NVIDIA NIM |
+| `CEREBRAS_API_KEY` | Cerebras |
+| `SAMBANOVA_API_KEY` | SambaNova |
+| `OPENCODE_ZEN_API_KEY` | OpenCode Zen |
+| `OPENCODE_GO_API_KEY` | OpenCode Go |
+| `ORYA_TAVILY_API_KEY` (`TAVILY_API_KEY`) | Tavily (web search) |
+| `ORYA_BRAVE_API_KEY` (`BRAVE_API_KEY`) | Brave Search |
+| `ORYA_SERPER_API_KEY` (`SERPER_API_KEY`) | Serper |
 
 ## Local LLM providers
 
@@ -118,6 +139,7 @@ Production note: configure Redis server-side `maxmemory-policy allkeys-lru` so t
 | `ORYA_MEMORY_DIR` | `~/.orya/memory` | Directory holding the six Markdown L0 files and `memory/archive/`. |
 | `ORYA_MEMORY_COMPACT_INTERVAL_SECONDS` (`MEMORY_COMPACT_INTERVAL_SECONDS`) | `86400` | Interval of the background compaction pass; `0` disables the worker. |
 | `ORYA_MEMORY_L1_DB` | `./memory_l1.db` | L1 SQLite FTS5 file used by `memory_search` (compose pins `/data/memory/memory_l1.db`). |
+| `ORYA_SQLCIPHER_KEY` | — | Optional SQLCipher key for the L1 SQLite store; unset leaves the file unencrypted. |
 | `ORYA_MEMORY_SEARCH_ENABLED` | `true` | Kill-switch for the hybrid (L1 lexical + L2 semantic) `memory_search` leg; `false` degrades to L1-only. |
 | `ORYA_MEMORY_SEARCH_COLLECTION` | `agent_memory` | OriaHS/Qdrant collection for L2 semantic memory (1024-dim Cosine). |
 | `ORYA_MEMORY_SEARCH_PROJECT` | — | Project tag override; defaults to the current workspace name. |
@@ -230,7 +252,7 @@ Production note: configure Redis server-side `maxmemory-policy allkeys-lru` so t
 | `ORYA_LLM_PROMPT_CACHE_MAX_SIZE` (`LLM_PROMPT_CACHE_MAX_SIZE`) | `1000` | Max cached prefixes. |
 | `ORYA_CONTEXT_EPOCH_ENABLED` (`CONTEXT_EPOCH_ENABLED`) | `true` | Epoch-scoped invalidation of the stable prompt prefix; `false` = original prompt path. |
 | `ORYA_CONTEXT_EPOCH_PROMPT_VERSION` (`CONTEXT_EPOCH_PROMPT_VERSION`) | `v1` | Bump to force a new cache epoch. |
-| `ORYA_CONNECTION_POOL_ENABLED` (`CONNECTION_POOL_ENABLED`) | `true` | Per-provider keepalive clients for the LLM seam (warm TCP+TLS). |
+| `ORYA_CONNECTION_POOL_ENABLED` (`CONNECTION_POOL_ENABLED` / `ORYA_LLM_POOL_ENABLED`) | `true` | Per-provider keepalive clients for the LLM seam (warm TCP+TLS). |
 | `ORYA_LLM_POOL_SIZE` (`LLM_POOL_SIZE`) | `4` | Hot connections per provider (max 16). |
 | `ORYA_LLM_POOL_HEALTH_INTERVAL` (`LLM_POOL_HEALTH_INTERVAL`) | `30` | Health-check period in seconds (`0` disables the worker). |
 | `ORYA_PREFETCH_ENABLED` (`PREFETCH_ENABLED`) | `false` | Warm the read cache from partial model tool-call chunks. |
@@ -270,6 +292,7 @@ Production note: configure Redis server-side `maxmemory-policy allkeys-lru` so t
 | `ORYA_BATCH_TIMEOUT_S` (`BATCH_TIMEOUT_S`) | `3600` | Max duration of one batch run. |
 | `ORYA_BATCH_OUTPUT_DIR` (`BATCH_OUTPUT_DIR`) | `~/.orya/batch` | Directory for `results.jsonl` / async job artifacts. |
 | `ORYA_API_TOKEN` | — | Optional Bearer token used by `orya batch` against a protected API. |
+| `ORYA_AUTH_TOKEN` | — | Fallback Bearer token for `orya batch` when `ORYA_API_TOKEN` is unset. |
 
 ## LSP toolchain and symbolic shortcuts
 
@@ -322,7 +345,9 @@ Production note: configure Redis server-side `maxmemory-policy allkeys-lru` so t
 | Variable | Default | Description |
 | --- | --- | --- |
 | `ORYA_ORIAHS_URL` (`ORIAHS_BASE_URL` / `ORIAHS_URL`) | `http://localhost:8000` | OriaHS REST backend base URL. |
+| `ORIAHS_FALLBACK_MESSAGE` | `service unavailable, use grep` | Message returned when OriaHS is unavailable and the tool degrades to grep. |
 | `ORYA_ORIAHS_TIMEOUT_S` (`ORIAHS_TIMEOUT` / `ORIAHS_TIMEOUT_S`) | `30` | Backend request timeout. |
+| `ORIAHS_MAX_RETRIES` | `3` | Retry budget used by the `oriahs-mcp` facade container. |
 | `ORYA_ORIAHS_TOKEN` (`ORIAHS_TOKEN`) | — | Optional Bearer token for OriaHS. |
 | `ORYA_ORIAHS_TENANT_ID` (`ORIAHS_TENANT_ID`) | `11111111-1111-1111-1111-111111111111` | Tenant UUID sent with `/search` and `/index`. |
 | `ORYA_ORIAHS_ENABLED` (`ORIAHS_ENABLED`) | `true` | Readiness-probe kill-switch. |
@@ -394,10 +419,13 @@ Production note: configure Redis server-side `maxmemory-policy allkeys-lru` so t
 | `ORYA_SAMPLER_PROXY_URL` | `http://sampler-proxy:4321` | Sampler-proxy address probed by `/health/sampler-proxy`. |
 | `ORYA_AGENT_OBS_ENABLED` (`AGENT_OBS_ENABLED`) | `true` | OryaObservability SDK bridge span emission. |
 | `ORYA_AGENT_OBS_GUARDRAIL_ENABLED` (`AGENT_OBS_GUARDRAIL_ENABLED`) | `true` | PII masking of span content (fail-closed without the SDK). |
+| `AGENT_OBS_SAMPLER_AUDIT_ENABLED` | `1` | Sampler-proxy audit sink switch (A-17); set `0` to disable the ClickHouse audit trail. |
 | `ORYA_LLM_TRACE_ENABLED` | `true` | See [Core LLM settings](#core-llm-settings) — one `llm.call` span per invocation. |
 | `ORYA_PERMISSION_AUDIT_ENABLED` | `true` | See [Permissions](#permissions-recovery-and-the-sandbox) — `agent.permission` spans. |
 | `PROMETHEUS_URL` | `http://prometheus:9090` | Sampler-proxy Prometheus scrape target. |
 | `CLICKHOUSE_OBS_DB` | `observability` | ClickHouse database for audit events. |
+| `CLICKHOUSE_USER` / `CLICKHOUSE_PASSWORD` | `clickhouse` | ClickHouse credentials for Langfuse/audit services (override in prod). |
+| `CLICKHOUSE_HOST` / `CLICKHOUSE_PORT` / `CLICKHOUSE_DB` | `clickhouse` / `9000` / `observability` | Internal sampler-proxy ClickHouse coordinates (compose defaults). |
 
 ## Grafana
 
@@ -444,14 +472,50 @@ Production note: configure Redis server-side `maxmemory-policy allkeys-lru` so t
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `COMPOSE_PROFILES` | — | `app` = api+chainlit; `app,observability` = + Langfuse v3 + sampler-proxy; unset = infra only (postgres + redis); `backup` = wal-g PITR stack; `lsp-full` = optional language-server sidecar. |
+| `COMPOSE_PROFILES` | — | `app` = api+chainlit+oriahs-mcp+judge-mcp; `app,observability` = + Langfuse v3 + ClickHouse + MinIO + Prometheus + Grafana + sampler-proxy; unset = infra only (postgres + redis); `backup` = wal-g PITR stack; `lsp-full` = optional language-server sidecar. |
 | `ORYA_WORKSPACE` | `.` | Host dir bind-mounted to `/workspace` in the api container. |
 | `ORYA_IMAGE` | `ghcr.io/reider85/orya-agent:latest` | Docker image to use (local builds override). |
+| `ORYA_POSTGRES_IMAGE` | `orya-agent-postgres:local` | Postgres 16 + wal-g image used by `postgres` and `backup-worker`. |
 | `API_PORT` | `8000` | Host port of the compose api service. |
+| `CHAINLIT_PORT` | `8001` | Host port of the compose chainlit service. |
 | `LANGFUSE_PORT` | `3000` | Host port of the compose Langfuse web UI. |
 | `SAMPLER_PROXY_PORT` | `4321` | Host port of the sampler-proxy (OTLP/HTTP). |
 | `SAMPLER_METRICS_PORT` | `9095` | Host port of the sampler-proxy `/metrics`. |
 | `PROMETHEUS_PORT` | `9090` | Host port for the Prometheus service. |
+| `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | `orya_sessions` / `orya` / `orya_password` | PostgreSQL credentials created by the compose postgres service (fixed values in `docker-compose.yml`). |
+| `PGHOST` / `PGPORT` / `PGUSER` / `PGPASSWORD` | `postgres` / `5432` / `orya` / `orya_password` | Connection settings for the `backup-worker` container. |
+
+### Supporting service variables
+
+These configure the Compose support services (Langfuse v3, MinIO, ClickHouse, wal-g, sampler-proxy). They are optional outside the `observability`/`backup` profiles; the defaults are development values and must be overridden for production.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `LANGFUSE_PUBLIC_URL` | `http://localhost:3000` | Public Langfuse URL used for NextAuth redirects (`NEXTAUTH_URL`). |
+| `NEXTAUTH_SECRET` | `orya-dev-nextauth-secret-change-me` | Langfuse session signing secret. |
+| `LANGFUSE_SALT` | `orya-dev-salt-0123456789abcdef01234567` | Langfuse password/hash salt. |
+| `LANGFUSE_ENCRYPTION_KEY` | `0123…cdef` (64 hex chars) | Langfuse v3 encryption key. |
+| `LANGFUSE_INIT_ORG_ID` / `LANGFUSE_INIT_ORG_NAME` | `org-orya-agent` / `Orya Agent` | First-boot Langfuse organization provisioning. |
+| `LANGFUSE_INIT_PROJECT_ID` / `LANGFUSE_INIT_PROJECT_NAME` | `prj-orya-agent` / `orya-agent` | First-boot Langfuse project provisioning. |
+| `LANGFUSE_INIT_PROJECT_PUBLIC_KEY` / `LANGFUSE_INIT_PROJECT_SECRET_KEY` | `${LANGFUSE_PUBLIC_KEY}` / `${LANGFUSE_SECRET_KEY}` | Langfuse project keys created at first boot (mirror the client keys). |
+| `LANGFUSE_INIT_USER_EMAIL` / `LANGFUSE_INIT_USER_NAME` / `LANGFUSE_INIT_USER_PASSWORD` | `admin@example.com` / `Admin` / `change-me-admin-password` | First-boot Langfuse admin user. |
+| `LANGFUSE_REDIS_AUTH` | — | Redis password for Langfuse (shared Redis in this stack has no password by default). |
+| `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` | `minio` / `miniosecret` | MinIO credentials used by Langfuse S3 storage and wal-g backups. |
+| `S3_ENDPOINT_URL` / `S3_REGION` | `http://minio:9000` / `auto` | S3-compatible endpoint/region for wal-g/backup-worker (`AWS_ENDPOINT_URL` / `AWS_DEFAULT_REGION`). |
+| `WALG_S3_PREFIX` / `WALG_S3_ENDPOINT` | `orya/wal` / `http://minio:9000` | wal-g S3 prefix and endpoint for WAL archive and base backups. |
+| `SAMPLER_DOWNSTREAM_URL` | `http://langfuse:3000` | Downstream Langfuse URL for the sampler-proxy. |
+| `AGENT_OBS_SAMPLER_MODE` | `proxy` | Sampler-proxy mode (fixed in Compose). |
+| `AGENT_OBS_LOG_LEVEL` | `${LOG_LEVEL:-INFO}` | Sampler-proxy log level. |
+| `AGENT_OBS_SAMPLER_AUDIT_ENABLED` | `1` | Sampler-proxy ClickHouse audit switch. |
+| `SAMPLER_PROXY_PORT_HTTP` / `SAMPLER_PROXY_PORT_GRPC` / `SAMPLER_PROXY_METRICS_PORT` | `4321` / `4320` / `9095` | Internal listener ports of the sampler-proxy container. |
+| `SAMPLER_RATE_FILE` | `/shared/sampler_rate.json` | Shared sampler rate-state file. |
+| `PYTHONPATH` | `/app` | Python import path set inside the sampler-proxy container. |
+| `PROMETHEUS_URL` | `http://prometheus:9090` | Prometheus URL read by the sampler-proxy. |
+| `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` | `admin` / `admin` | Grafana admin credentials (`GF_SECURITY_ADMIN_*`). |
+| `GRAFANA_ROOT_URL` | `http://localhost:3001` | Grafana public URL (`GF_SERVER_ROOT_URL`). |
+| `GF_SECURITY_ADMIN_USER` / `GF_SECURITY_ADMIN_PASSWORD` / `GF_SERVER_ROOT_URL` | compose references | Grafana-native names populated from the `GRAFANA_*` variables. |
+| `GF_USERS_ALLOW_SIGN_UP` | `false` | Disable Grafana self-registration in the compose service. |
+| `NVD_API_KEY` | — | Optional NVD API key for the CI `pip-audit` job. |
 
 ## GitHub Actions hybrid runner
 
