@@ -9,6 +9,9 @@ import logging
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 import redis.asyncio as redis
@@ -105,6 +108,7 @@ class DFC:
         max_hot_size: int = 8000,
         max_warm_size: int = 32000,
         heat_cache_size: int = 4000,
+        todos: dict[str, list[dict[str, Any]]] | None = None,
     ):
         self.ukb_router = ukb_router
         self.lsp_bus = lsp_bus
@@ -121,6 +125,12 @@ class DFC:
         self.hot: OrderedDict[str, str] = OrderedDict()
         self.warm: OrderedDict[str, str] = OrderedDict()
         self.cold: list[CompactSummary] = []
+        # P-34: per-session todo plans (deep-copied by snapshot() for
+        # subagent isolation; mirrored into HOT/Redis for persistence).
+        self.todos: dict[str, list[dict[str, Any]]] = {
+            str(sid): [dict(item) for item in items]
+            for sid, items in (todos or {}).items()
+        }
         self._lock = threading.Lock()
 
         # Background compactor
@@ -145,6 +155,15 @@ class DFC:
                 warm_json = json.loads(warm_data)
                 self.warm = OrderedDict(warm_json)
 
+            # P-34: per-session todo plans
+            todo_data = await self.redis_client.get(f"orya:dfc:todos:{id(self)}")
+            if todo_data:
+                with self._lock:
+                    self.todos = {
+                        str(sid): [dict(item) for item in items]
+                        for sid, items in json.loads(todo_data).items()
+                    }
+
             logger.info("DFC initialized from Redis")
 
         except Exception as e:
@@ -168,6 +187,15 @@ class DFC:
                 f"orya:dfc:warm:{id(self)}",
                 json.dumps(list(self.warm.items())),
                 ex=3600,  # 1 hour TTL
+            )
+
+            # P-34: per-session todo plans
+            with self._lock:
+                todos_snapshot = {sid: list(items) for sid, items in self.todos.items()}
+            await self.redis_client.set(
+                f"orya:dfc:todos:{id(self)}",
+                json.dumps(todos_snapshot, ensure_ascii=False),
+                ex=3600,
             )
 
         except Exception as e:
@@ -230,6 +258,20 @@ class DFC:
         self.promote_to_hot(key, value)
         return True
 
+    def get_todos(self, session_id: str) -> list[dict[str, Any]]:
+        """P-34: deep copy of one session's todo entries (empty when absent)."""
+        with self._lock:
+            return [dict(item) for item in self.todos.get(str(session_id), [])]
+
+    def set_todos(self, session_id: str, items: list[dict[str, Any]]) -> None:
+        """P-34: replace one session's todo entries; also mirror into HOT."""
+        key = str(session_id)
+        copied = [dict(item) for item in items]
+        with self._lock:
+            self.todos[key] = copied
+            self.hot[f"todo:{key}"] = json.dumps(copied, ensure_ascii=False)
+            self.hot.move_to_end(f"todo:{key}")
+
     def snapshot(self) -> DFC:
         """Create immutable snapshot of DFC state."""
         snapshot = DFC(
@@ -247,6 +289,9 @@ class DFC:
             snapshot.hot = OrderedDict(self.hot)
             snapshot.warm = OrderedDict(self.warm)
             snapshot.cold = list(self.cold)
+            snapshot.todos = {
+                sid: [dict(item) for item in items] for sid, items in self.todos.items()
+            }
 
         return snapshot
 
@@ -352,12 +397,44 @@ class BackgroundCompactor:
 # Global DFC instance
 _dfc_instance: DFC | None = None
 
+# P-34: active DFC view for the current task. Subagents bind an immutable
+# ``dfc.snapshot()`` here so their writes never reach the parent DFC.
+_active_dfc: ContextVar[DFC | None] = ContextVar("orya_active_dfc", default=None)
+
+
+@contextmanager
+def dfc_scope(dfc: DFC | None) -> Iterator[None]:
+    """Bind ``dfc`` as the active DFC view for this task (restores on exit)."""
+    token = _active_dfc.set(dfc)
+    try:
+        yield
+    finally:
+        _active_dfc.reset(token)
+
+
+def active_dfc() -> DFC | None:
+    """Return the task-local DFC view, or ``None`` when none is bound."""
+    return _active_dfc.get()
+
 
 def get_dfc() -> DFC:
     """Get global DFC instance."""
     if _dfc_instance is None:
         raise RuntimeError("DFC not initialized")
     return _dfc_instance
+
+
+def ensure_dfc() -> DFC:
+    """Return the task-local DFC view or lazily initialize the global one.
+
+    P-34 tools run both in the FastAPI lifespan (DFC initialized) and in
+    unit tests / direct graph invocations (no lifespan); lazy init keeps both
+    paths working without raising ``RuntimeError``.
+    """
+    scoped = _active_dfc.get()
+    if scoped is not None:
+        return scoped
+    return initialize_dfc()
 
 
 def initialize_dfc(

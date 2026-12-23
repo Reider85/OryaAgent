@@ -79,7 +79,7 @@ import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from typing import Any, Optional, Protocol
+from typing import Any, NotRequired, Optional, Protocol
 
 from langchain_core.messages import (
     AIMessage,
@@ -103,7 +103,7 @@ from app.core.observability.spans import (
     current_turn_trace_id,
     emit_span,
 )
-from app.core.security import sanitize_untrusted
+from app.core.security import sanitize_untrusted, session_id_from_config
 from app.prompts.max_steps import (
     DOOM_LOOP_PROMPT,
     MAX_STEPS_PROMPT,
@@ -159,6 +159,8 @@ class RecoveryState(MessagesState):
     stop_reason: str
     #: BETA-LIMITS: managed LangGraph countdown to ``recursion_limit``.
     remaining_steps: RemainingSteps
+    #: P-34: session todo plan (checkpointed; mirrored in the DFC HOT layer).
+    todo: NotRequired[list[dict[str, Any]]]
 
 
 #: Name of the M-28 alternatives node — also used by the runtime to keep
@@ -1039,9 +1041,20 @@ def build_graph(
         # ("Expected dict, got [...]"): the node must return a partial-state
         # update. Tool results arrive as list[ToolMessage] from the hooks
         # wrapper (or as a dict-shaped ToolNode result) — normalize both.
-        if isinstance(stamped, dict):
-            return stamped
-        return {"messages": stamped}
+        update: dict[str, Any] = (
+            dict(stamped) if isinstance(stamped, dict) else {"messages": stamped}
+        )
+        # P-34: checkpoint the DFC todo plan on todo tool calls so it is
+        # serialized in the session and survives compaction / restarts.
+        effective_session_id = session_id or session_id_from_config(config)
+        if effective_session_id and any(
+            str(call.get("name")) in {"todo_write", "todo_read"} for call in tool_calls
+        ):
+            from app.core.dfc import active_dfc, ensure_dfc
+
+            dfc = active_dfc() or ensure_dfc()
+            update["todo"] = dfc.get_todos(effective_session_id)
+        return update
 
     def _human_text(message: Any) -> str:
         """Flatten a HumanMessage payload into plain text (P-21)."""
@@ -1137,6 +1150,14 @@ def build_graph(
         nudge) ride along only for this call and are never stored, so the
         conversation history stays clean.
         """
+        # P-34: when resuming a checkpointed session with a plan but a cold
+        # DFC, hydrate the session's DFC view before building the prompt.
+        if session_id and state.get("todo"):
+            from app.core.dfc import ensure_dfc
+
+            dfc = ensure_dfc()
+            if not dfc.get_todos(session_id):
+                dfc.set_todos(session_id, list(state["todo"]))
         messages: list[BaseMessage] = list(state.get("messages") or [])
         if trim_fn is not None:
             messages = list(trim_fn(messages))

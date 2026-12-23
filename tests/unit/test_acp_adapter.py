@@ -27,6 +27,9 @@ def test_tool_kind_mapping() -> None:
     assert tool_kind("git") == "execute"
     assert tool_kind("grep") == "search"
     assert tool_kind("web_fetch") == "fetch"
+    assert tool_kind("todo_write") == "think"
+    assert tool_kind("todo_read") == "read"
+    assert tool_kind("task") == "think"
     assert tool_kind("mystery") == "other"
 
 
@@ -66,6 +69,29 @@ def test_plan_entries() -> None:
     ]
     assert all(entry["status"] == "completed" for entry in final_plan("ok"))
     assert all(entry["status"] == "completed" for entry in final_plan("error"))
+
+
+def test_translate_plan_event(tmp_path: Path) -> None:
+    adapter = ACPSessionAdapter("s-plan", tmp_path, graph=object())
+    updates = adapter._translate(
+        "plan",
+        {
+            "entries": [
+                {"content": "step 1", "status": "in_progress", "priority": "high"},
+                {"content": "step 2", "status": "pending", "priority": "low"},
+            ],
+            "source": "todo_write",
+        },
+    )
+    assert updates == [
+        {
+            "sessionUpdate": "plan",
+            "entries": [
+                {"content": "step 1", "status": "in_progress", "priority": "high"},
+                {"content": "step 2", "status": "pending", "priority": "low"},
+            ],
+        }
+    ]
 
 
 def test_translate_token_and_tool_events(tmp_path: Path) -> None:

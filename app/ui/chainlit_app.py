@@ -8,8 +8,8 @@ ARCHITECT5 §6.7) — it never assembles or drives a graph itself:
 ``on_chat_start`` creates the session through ``POST /sessions`` and
 keeps the ``thread_id`` in ``cl.user_session``; ``on_message`` posts the
 turn and renders the SSE frames (``token`` / ``tool_start`` /
-``tool_progress`` (P-05) / ``tool_end`` / ``interrupt`` / ``budget`` /
-``done``) into ``cl.Message`` tokens and ``cl.Step`` tool cards.
+``tool_progress`` (P-05) / ``tool_end`` / ``plan`` (P-34) / ``interrupt`` /
+``budget`` / ``done``) into ``cl.Message`` tokens and ``cl.Step`` tool cards.
 Moving the graph into the server
 removes the streaming duplication between Chainlit and the future
 Next.js client — the reason M-24 exists.
@@ -283,6 +283,27 @@ async def _close_steps(steps: dict[str, cl.Step]) -> None:
         await step.update()
 
 
+async def _plan_step(step: Any, data: dict[str, Any]) -> Any:
+    """Render P-34 ``plan`` frames as one mutable plan step card."""
+    entries = data.get("entries") or []
+    lines = [
+        f"- [{'x' if entry.get('status') == 'completed' else ' '}] "
+        f"{entry.get('content', '')} "
+        f"({entry.get('status', 'pending')}, {entry.get('priority', 'medium')})"
+        for entry in entries
+        if isinstance(entry, dict)
+    ]
+    output = "\n".join(lines) if lines else "(empty plan)"
+    if step is None:
+        step = cl.Step(name="plan", type="custom")
+        step.output = output
+        await step.send()
+        return step
+    step.output = output
+    await step.update()
+    return step
+
+
 async def _budget_step(data: dict[str, Any]) -> None:
     """Show the A-13 cost-budget notice for a ``budget`` frame."""
     ratio = data.get("ratio")
@@ -313,6 +334,7 @@ async def _render_events(
     pending: PendingInterrupt | None = None
     error = ""
     streamed = False
+    plan_step: Any = None
 
     async for kind, data in iter_sse(lines):
         if kind == "token":
@@ -330,6 +352,8 @@ async def _render_events(
             await _progress_step(steps, data)
         elif kind == "interrupt" and isinstance(data, dict):
             pending = _pending_from(data)
+        elif kind == "plan" and isinstance(data, dict):
+            plan_step = await _plan_step(plan_step, data)
         elif kind == "budget" and isinstance(data, dict):
             await _budget_step(data)
         elif kind == "error":

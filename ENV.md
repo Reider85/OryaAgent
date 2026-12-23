@@ -28,6 +28,7 @@ Every environment variable OryaAgent understands, grouped by **what it is for** 
 - [Batch pipeline](#batch-pipeline)
 - [LSP toolchain and symbolic shortcuts](#lsp-toolchain-and-symbolic-shortcuts)
 - [Web tools](#web-tools)
+- [Planning and subagents](#planning-and-subagents)
 - [Package manager tool](#package-manager-tool)
 - [AGENTS.md instructions](#agentsmd-instructions)
 - [OriaHS backend integration](#oriahs-backend-integration)
@@ -317,6 +318,16 @@ Production note: configure Redis server-side `maxmemory-policy allkeys-lru` so t
 | `ORYA_BRAVE_API_KEY` (`BRAVE_API_KEY`) | — | Brave Search API key. |
 | `ORYA_SERPER_API_KEY` (`SERPER_API_KEY`) | — | Serper API key. |
 | `ORYA_WEB_FETCH_ALLOWLIST` | — | CSV/JSON of hosts fetchable without approval (empty = unrestricted); other hosts go through the human node. |
+
+## Planning and subagents
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `ORYA_SUBAGENTS_ENABLED` | `true` | Kill-switch for `task` delegation to generic subagents. |
+| `ORYA_SUBAGENT_MAX_COST_USD` | `0.05` | Per-subagent USD cap; over-budget degrades to a short report with a span attribute, never raises into the UI. |
+| `ORYA_SUBAGENT_MAX_PARALLEL` | `4` | Max concurrent subagents (`asyncio.Semaphore`); extra calls wait. |
+| `ORYA_SUBAGENT_ALLOWED_TOOLS` | — | CSV/JSON of extra tools permitted inside subagents (still permission-gated; default subset is read-only). |
+| `ORYA_TODO_MAX_ITEMS` | `50` | Cap on `todo_write` entries retained per session. |
 
 ## Package manager tool
 

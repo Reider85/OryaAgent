@@ -213,6 +213,21 @@ export const WebSocketProvider: React.FC<WebSocketProviderProps> = ({
             status: String(data.status ?? 'ok'),
           };
           break;
+        case 'plan': {
+          const entries = Array.isArray(data.entries) ? data.entries : [];
+          const lines = entries
+            .filter((entry: any) => entry && typeof entry === 'object')
+            .map((entry: any) =>
+              `- [${entry.status === 'completed' ? 'x' : ' '}] ${entry.content ?? ''} (${entry.status ?? 'pending'}, ${entry.priority ?? 'medium'})`
+            );
+          message = {
+            ...base,
+            type: MessageType.STATUS,
+            content: lines.length ? `plan:\n${lines.join('\n')}` : 'plan: (empty)',
+            status: 'progress',
+          };
+          break;
+        }
         case 'budget':
           message = {
             ...base,

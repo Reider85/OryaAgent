@@ -53,6 +53,8 @@ from app.tools.oriahs_wait_index import oriahs_wait_index
 from app.tools.read import read
 from app.tools.reindex_codebase import reindex_codebase
 from app.tools.retrieval_orchestrate import retrieval_orchestrate
+from app.tools.task import task
+from app.tools.todo import todo_read, todo_write
 from app.tools.ukb import ukb_lookup
 from app.tools.web_fetch import web_fetch
 from app.tools.web_search import web_search
@@ -95,6 +97,9 @@ def get_tools(session_id: str | None = None) -> list[BaseTool]:
         reindex_codebase,
         web_search,
         web_fetch,
+        todo_write,
+        todo_read,
+        task,
     ]
 
     # Apply CapabilityRegistry filtering if session_id is provided

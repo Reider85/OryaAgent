@@ -36,6 +36,7 @@ from app.core.agent import (
 from app.core.graph import default_run_config
 from app.core.observability.spans import timed_span
 from app.core.permissions import build_policy
+from app.core.plan_events import acp_plan_entries
 from app.core.workspace import open_workspace, workspace_scope
 from app.mcp.bridge import build_mcp_tools
 from app.mcp.mcp_client_v2 import MCPClientFactory
@@ -62,6 +63,7 @@ TOOL_KINDS: dict[str, str] = {
     "web_fetch": "fetch",
     "task": "think",
     "todo_write": "think",
+    "todo_read": "read",
 }
 
 #: Permission option ids mapped onto the graph's resume vocabulary.
@@ -239,6 +241,15 @@ class ACPSessionAdapter:
         except Exception:  # noqa: BLE001 - DFC is optional outside BETA
             return None
 
+    def _current_plan_entries(self) -> list[dict[str, str]]:
+        """P-34: real session plan entries from DFC, empty when no plan yet."""
+        try:
+            from app.core.dfc import ensure_dfc
+
+            return acp_plan_entries(ensure_dfc().get_todos(self.session_id))
+        except Exception:  # noqa: BLE001 - plan display is best-effort
+            return []
+
     def set_client_call(self, client_call: ClientCall | None) -> None:
         """Bind the server's outbound JSON-RPC request seam."""
         self._client_call = client_call
@@ -383,6 +394,9 @@ class ACPSessionAdapter:
 
     def _translate(self, kind: str, data: dict[str, Any]) -> list[dict[str, Any]]:
         """Map one normalized turn event to ACP ``session/update`` payloads."""
+        if kind == "plan":
+            entries = acp_plan_entries(data.get("entries") or [])
+            return [{"sessionUpdate": "plan", "entries": entries}] if entries else []
         if kind == "token":
             text = str(data.get("content") or "")
             if not text:
@@ -500,7 +514,10 @@ class ACPSessionAdapter:
                     "acp.prompt_chars": len(text),
                 },
             ) as attributes:
-                yield {"sessionUpdate": "plan", "entries": initial_plan()}
+                yield {
+                    "sessionUpdate": "plan",
+                    "entries": self._current_plan_entries() or initial_plan(),
+                }
                 stream = stream_turn(graph, text, config)
                 rounds = 0
                 while True:
@@ -519,7 +536,8 @@ class ACPSessionAdapter:
                         status = str(done.get("status") or "ok")
                         yield {
                             "sessionUpdate": "plan",
-                            "entries": final_plan(status),
+                            "entries": self._current_plan_entries()
+                            or final_plan(status),
                         }
                         stop = "end_turn" if status == "ok" else "refusal"
                         attributes["acp.stop_reason"] = stop
@@ -528,7 +546,8 @@ class ACPSessionAdapter:
                     if rounds >= MAX_PERMISSION_ROUNDS:
                         yield {
                             "sessionUpdate": "plan",
-                            "entries": final_plan("failed"),
+                            "entries": self._current_plan_entries()
+                            or final_plan("failed"),
                         }
                         attributes["acp.stop_reason"] = "max_turn_requests"
                         yield {

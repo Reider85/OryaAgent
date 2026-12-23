@@ -84,7 +84,7 @@ def test_registry_has_pkg_after_git():
         "git",
         "pkg",
     ]
-    assert PROMPT_SCHEMA_VERSION == "v6"
+    assert PROMPT_SCHEMA_VERSION == "v7"
     assert "Use the `pkg` tool instead of `bash npm/pip/uv/cargo/go`" in (
         _BEHAVIOR_RULES_BLOCK
     )

@@ -294,6 +294,24 @@ DEFAULT_ALLOW_RULES = (
         action="allow",
         description="read-only public web fetch (P-33)",
     ),
+    Rule(
+        tool="todo_write",
+        pattern=r".*",
+        action="allow",
+        description="session-local plan update (P-34)",
+    ),
+    Rule(
+        tool="todo_read",
+        pattern=r".*",
+        action="allow",
+        description="read-only plan lookup (P-34)",
+    ),
+    Rule(
+        tool="task",
+        pattern=r".*",
+        action="allow",
+        description="bounded read-only subagent delegation (P-34)",
+    ),
 )
 
 

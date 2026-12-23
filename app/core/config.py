@@ -1918,6 +1918,41 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("ORYA_WEB_FETCH_ALLOWLIST"),
         description="P-33: CSV/JSON of hosts fetchable without approval (empty = all).",
     )
+
+    # P-34: planning/todo + generic subagents. Env-only knobs.
+    subagents_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("ORYA_SUBAGENTS_ENABLED"),
+        description="P-34: kill-switch for generic subagent delegation.",
+    )
+    subagent_max_cost_usd: float = Field(
+        default=0.05,
+        gt=0,
+        validation_alias=AliasChoices("ORYA_SUBAGENT_MAX_COST_USD"),
+        description="P-34: per-subagent USD cost cap (over cap -> degrade, no raise).",
+    )
+    subagent_max_parallel: int = Field(
+        default=4,
+        ge=1,
+        le=8,
+        validation_alias=AliasChoices("ORYA_SUBAGENT_MAX_PARALLEL"),
+        description="P-34: max concurrent subagents (asyncio.Semaphore; default 4).",
+    )
+    subagent_allowed_tools: str = Field(
+        default="",
+        validation_alias=AliasChoices("ORYA_SUBAGENT_ALLOWED_TOOLS"),
+        description=(
+            "P-34: CSV/JSON of extra tools allowed inside subagents "
+            "(still permission-gated; empty = read-only subset)."
+        ),
+    )
+    todo_max_items: int = Field(
+        default=50,
+        ge=1,
+        le=200,
+        validation_alias=AliasChoices("ORYA_TODO_MAX_ITEMS"),
+        description="P-34: maximum number of todo entries kept per session.",
+    )
     pkg_pip_index_urls: str = Field(
         default="",
         validation_alias=AliasChoices("ORYA_PKG_PIP_INDEX_URLS"),
@@ -2071,6 +2106,11 @@ class Settings(BaseSettings):
             host.lower().removeprefix("*.").rstrip(".")
             for host in parse_env_list(self.web_fetch_allowlist)
         ]
+
+    @property
+    def subagent_allowed_tools_list(self) -> list[str]:
+        """P-34: extra tools allowed inside subagents (empty = read-only subset)."""
+        return parse_env_list(self.subagent_allowed_tools)
 
     @property
     def pkg_pip_index_urls_list(self) -> list[str]:

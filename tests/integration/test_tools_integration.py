@@ -46,7 +46,8 @@ lsp_module = importlib.import_module("app.tools.lsp")
 # ``code_chunker``, P-04 appends the wait/delete pair and P-05 the
 # git-aware reindexer and P-18 memory_search. P-32 appends the ten LSP
 # tools (7 baseline + format/organize_imports/call_hierarchy); P-33 appends
-# web_search / web_fetch. P-35 inserts the seven file-operation tools
+# web_search / web_fetch; P-34 appends todo_write / todo_read / task.
+# P-35 inserts the seven file-operation tools
 # directly after glob (list, find, delete, mkdir, move, copy, chmod);
 # P-36 appends the unified git tool and P-37 the pkg tool right after chmod.
 EXPECTED_NAMES = [
@@ -85,6 +86,9 @@ EXPECTED_NAMES = [
     "lsp_call_hierarchy",
     "web_search",
     "web_fetch",
+    "todo_write",
+    "todo_read",
+    "task",
 ]
 
 EXPECTED_MCP_NAMES = ["mcp__stub__read_file"]
@@ -126,6 +130,9 @@ EXPECTED_REQUIRED_ARGS = {
     "lsp_call_hierarchy": {"file_path", "line", "column"},
     "web_search": {"query"},
     "web_fetch": {"url"},
+    "todo_write": {"todo_list"},
+    "todo_read": set(),
+    "task": {"description"},
 }
 
 

@@ -162,7 +162,18 @@ class CapabilityRegistry:
             True if tool is basic.
         """
         tool_name = getattr(tool, "name", "")
-        basic_tools = {"read", "write", "edit", "bash", "grep", "glob", "ukb.lookup"}
+        basic_tools = {
+            "read",
+            "write",
+            "edit",
+            "bash",
+            "grep",
+            "glob",
+            "ukb.lookup",
+            "todo_write",
+            "todo_read",
+            "task",
+        }
         return tool_name in basic_tools
 
 

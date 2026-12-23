@@ -78,14 +78,15 @@ if sys.platform == "win32":
 
 #: Normalized stream event emitted by :func:`stream_graph_events`.
 StreamEvent = tuple[
-    Literal["token", "tool_start", "tool_end", "tool_progress"], dict[str, Any]
+    Literal["token", "tool_start", "tool_end", "tool_progress", "plan"], dict[str, Any]
 ]
 
 #: One full turn as a stream (M-24): the normalized events followed by a
 #: terminal ``done`` event carrying the aggregated :class:`TurnResult`
 #: payload (``status`` / ``reply`` / ``tool_steps`` / ``pending``).
 TurnStreamEvent = tuple[
-    Literal["token", "tool_start", "tool_end", "tool_progress", "done"], dict[str, Any]
+    Literal["token", "tool_start", "tool_end", "tool_progress", "plan", "done"],
+    dict[str, Any],
 ]
 
 #: Cap for tool input/output text rendered inside a step card.
@@ -147,7 +148,8 @@ async def _stream_normalized(
     produces ``on_tool_end`` for it) — that is normalized to a ``tool_end``
     too, so the step card closes with the error text instead of hanging.
     Since P-05 long tools emit LangChain ``on_custom_event`` events which are
-    normalized to ``tool_progress`` frames. Internal chain events are ignored.
+    normalized to ``tool_progress`` frames; P-34 emits ``plan`` custom events
+    for todo/subagent status updates. Internal chain events are ignored.
     An interrupted run simply ends
     the iteration; the caller probes the checkpoint state afterwards
     (``state.next != ()``).
@@ -210,6 +212,15 @@ async def _stream_normalized(
                         "message": str(data.get("message") or ""),
                         "progress": data.get("progress", 0.0),
                         "partial": bool(data.get("partial", True)),
+                    },
+                )
+        elif kind == "on_custom_event" and event.get("name") == "plan":
+            if isinstance(data, dict) and isinstance(data.get("entries"), list):
+                yield (
+                    "plan",
+                    {
+                        "entries": data["entries"],
+                        "source": str(data.get("source") or "todo_write"),
                     },
                 )
 
@@ -502,7 +513,7 @@ async def _aggregate_turn(
             }
             tool_steps.append(step)
             steps_by_run[data["run_id"]] = step
-        elif kind == "tool_progress":
+        elif kind in {"tool_progress", "plan"}:
             pass
         else:  # tool_end
             step = steps_by_run.get(str(data.get("run_id")))

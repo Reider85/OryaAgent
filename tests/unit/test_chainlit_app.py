@@ -310,6 +310,53 @@ async def test_render_events_streams_tokens_and_manages_steps(
     assert error == ""
 
 
+async def test_render_events_renders_plan_frames(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    outputs: list[str] = []
+    holder: dict[str, Any] = {}
+
+    async def fake_plan(step: Any, data: dict[str, Any]) -> Any:
+        if step is None:
+            step = _FakeStep(name="plan")
+            holder["step"] = step
+        step.output = "\n".join(str(e.get("content")) for e in data["entries"])
+        outputs.append(str(step.output))
+        return step
+
+    monkeypatch.setattr(ui, "_plan_step", fake_plan)
+    text = _sse(
+        (
+            "plan",
+            {
+                "entries": [
+                    {"content": "step one", "status": "in_progress", "priority": "high"}
+                ],
+                "label": "final",
+            },
+        ),
+        (
+            "plan",
+            {
+                "entries": [
+                    {"content": "step one", "status": "completed", "priority": "high"},
+                    {"content": "step two", "status": "pending", "priority": "medium"},
+                ],
+                "label": "final",
+            },
+        ),
+        ("done", {"status": "ok", "reply": "ok"}),
+    )
+    done, _, error = await ui._render_events(_FakeReply(), {}, _lines(text))
+    assert done["status"] == "ok"
+    assert error == ""
+    assert outputs == [
+        "step one",
+        "step one\nstep two",
+    ]
+    assert holder["step"].updated == 0  # fake_plan tracks outputs, not .update()
+
+
 async def test_tool_progress_renders_incremental_step_bar(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

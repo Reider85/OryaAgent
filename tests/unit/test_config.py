@@ -135,6 +135,27 @@ def test_defaults():
     assert s.rerank_cache_ttl_seconds == 300.0
     assert s.chainlit_port == 8001
     assert s.nextjs_port == 3000
+    # P-34: planning + generic subagents
+    assert s.subagents_enabled is True
+    assert s.subagent_max_cost_usd == 0.05
+    assert s.subagent_max_parallel == 4
+    assert s.subagent_allowed_tools_list == []
+    assert s.todo_max_items == 50
+
+
+def test_p34_subagent_env_overrides(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("ORYA_SUBAGENTS_ENABLED", "false")
+    monkeypatch.setenv("ORYA_SUBAGENT_MAX_COST_USD", "0.25")
+    monkeypatch.setenv("ORYA_SUBAGENT_MAX_PARALLEL", "2")
+    monkeypatch.setenv("ORYA_SUBAGENT_ALLOWED_TOOLS", "git,read")
+    monkeypatch.setenv("ORYA_TODO_MAX_ITEMS", "12")
+    clear_settings_cache()
+    s = get_settings()
+    assert s.subagents_enabled is False
+    assert s.subagent_max_cost_usd == 0.25
+    assert s.subagent_max_parallel == 2
+    assert s.subagent_allowed_tools_list == ["git", "read"]
+    assert s.todo_max_items == 12
 
 
 def test_rerank_p25_env_overrides(monkeypatch: pytest.MonkeyPatch):

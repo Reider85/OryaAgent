@@ -31,7 +31,7 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +49,8 @@ logger = logging.getLogger(__name__)
 MEMORY_BLOCK_MAX_CHARS = 8192
 
 #: P-09: bump when the stable section layout changes — it starts a new epoch.
-PROMPT_SCHEMA_VERSION = "v6"
+#: P-34: v7 adds the multi-step planning rule to the stable prefix.
+PROMPT_SCHEMA_VERSION = "v7"
 
 _IDENTITY_BLOCK = """\
 You are OryaAgent, a senior code-agent that helps with software engineering
@@ -83,7 +84,11 @@ _BEHAVIOR_RULES_BLOCK = """\
 11. Use the `pkg` tool instead of `bash npm/pip/uv/cargo/go` for package
     operations. Never supply `--index-url` or `--registry` yourself:
     registries are configured by the operator, and install/audit require
-    approval."""
+    approval.
+12. For multi-step tasks (> 3 steps), call `todo_write` first with the
+    ordered plan and keep item statuses current as you progress. Use
+    `todo_read` to recover the plan after context compaction. Delegate
+    independent read-only research with `task` when useful."""
 
 _UNTRUSTED_POLICY_BLOCK = """\
 # Untrusted Content Policy
@@ -285,6 +290,26 @@ def behavior_rules_block() -> str:
     return _BEHAVIOR_RULES_BLOCK
 
 
+def todo_block(state: Any) -> str:
+    """P-34: current plan from checkpoint state — dynamic suffix, never cached.
+
+    ``state["todo"]`` is written by the graph's ``tools_node`` and persisted in
+    the session checkpoint, so the plan survives context compaction.
+    """
+    entries = state.get("todo") if isinstance(state, Mapping) else None
+    if not entries:
+        return "# Current Plan\n(no active plan)"
+    lines = ["# Current Plan"]
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        lines.append(
+            f"- [{item.get('id', '?')}] ({item.get('status', 'pending')}, "
+            f"{item.get('priority', 'medium')}) {item.get('content', '')}"
+        )
+    return "\n".join(lines) if len(lines) > 1 else "# Current Plan\n(no active plan)"
+
+
 def untrusted_content_policy_block() -> str:
     """Prompt-injection defense (M-22, prompt side; TRIZ #9/#11)."""
     return _UNTRUSTED_POLICY_BLOCK
@@ -340,9 +365,11 @@ def build_system_prompt(
     from app.core.epoch import peek_turn_epoch
 
     turn_epoch = peek_turn_epoch()
-    if turn_epoch is not None:
-        content = turn_epoch.stable_prefix + "\n\n" + dynamic_context_block()
-    else:
-        content = build_stable_prefix(tools) + "\n\n" + dynamic_context_block()
+    stable = (
+        turn_epoch.stable_prefix
+        if turn_epoch is not None
+        else build_stable_prefix(tools)
+    )
+    content = stable + "\n\n" + dynamic_context_block() + "\n\n" + todo_block(state)
     logger.debug("System prompt built: %d chars", len(content))
     return [SystemMessage(content=content)]

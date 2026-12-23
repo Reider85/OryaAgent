@@ -59,7 +59,7 @@ OryaAgent is a self-hosted, production-minded coding agent:
 - **Full observability**: OpenTelemetry-style spans exported to Langfuse, five Grafana dashboards, Prometheus metrics, a ClickHouse audit trail and W3C trace propagation through MCP.
 - **Two clients**: a Chainlit chat UI and a Next.js web UI, both consuming the same FastAPI API; plus an ACP server for editor integration and an MCP client/server boundary.
 
-MVP, ALPHA and BETA are implemented. PROD is nearly complete: only `P-34` (planning/todo + generic subagents) remains unimplemented (see [Roadmap & Phases](#roadmap--phases)).
+MVP, ALPHA, BETA and PROD are implemented (see [Roadmap & Phases](#roadmap--phases)).
 
 ## Feature Tour
 
@@ -437,8 +437,9 @@ All tools live in `app/tools/`, are async, take `Annotated[str, "..."]` params, 
 | OriaHS / codebase | `oriahs_health`, `oriahs_search`, `oriahs_index`, `oriahs_wait_index`, `oriahs_delete`, `reindex_codebase`, `code_chunker` |
 | LSP | `lsp_hover`, `lsp_definition`, `lsp_references`, `lsp_symbol_search`, `lsp_rename`, `lsp_diagnostics`, `lsp_code_action`, `lsp_format`, `lsp_organize_imports`, `lsp_call_hierarchy` |
 | Retrieval / web | `ukb_lookup`, `retrieval_orchestrate`, `web_search`, `web_fetch` |
+| Planning / subagents | `todo_write`, `todo_read`, `task` |
 
-Additional tool modules exist and are covered by tests but are **not yet added to the current `get_tools()` list** (the integration test expects them in the 35-tool registry): `list`, `find`, `delete`, `mkdir`, `move`, `copy`, `chmod`, `git`, `pkg`, and `memory_search`. External MCP tools are appended by `app/mcp/bridge.py` as `mcp__<server>__<tool>` when `ORYA_MCP_CLIENT_V2` is enabled.
+The full registry is enforced by the integration test (38 built-in tools, including the P-35…P-37 file/git/package tools, P-33 web tools and P-34 planning/subagent tools). External MCP tools are appended by `app/mcp/bridge.py` as `mcp__<server>__<tool>` when `ORYA_MCP_CLIENT_V2` is enabled.
 
 | Tool class | Permission / caching notes |
 | --- | --- |
@@ -448,6 +449,7 @@ Additional tool modules exist and are covered by tests but are **not yet added t
 | LSP tools | 10 JSON-RPC-backed operations across 19 language configurations; missing server degrades to read+grep |
 | `web_search` / `web_fetch` | injection-scanned, SSRF-guarded, cached (15 minutes for fetch); host allowlist in `ORYA_WEB_FETCH_ALLOWLIST` |
 | `pkg` | npm/pip/uv/cargo/go command matrix with trusted-source allowlists and model-supplied URL rejection |
+| `todo_write` / `todo_read` / `task` | plan lives in DFC/LangGraph checkpoint and is streamed as `plan` frames; `task` delegates to a read-only subagent on an immutable `dfc.snapshot()` (depth ≤ 2, ≤ 4 parallel, `$0.05` default per-subagent cap with graceful budget degrade) |
 
 **Untrusted-output handling** — every user-visible file/shell output goes through `wrap_untrusted()` / `detect_injection()` in `app/core/security.py`.
 
@@ -984,7 +986,7 @@ OryaAgent/
 | **MVP** | ✅ done | `M-00` (bootstrap) → `M-28` (failure recovery) + `MVP-POLISH` |
 | **ALPHA** | ✅ done | `A-00` auth · `A-01` rate-limit · `A-02` LLM trace · `A-03` perm audit · `A-04` health · `A-05` session-log encryption · `A-06` JSONL span cross-link · `A-07` cache LRU+Redis · `A-08` smoke v2 · `A-09` README v2 · `A-10` compose v2 · `A-11` Alembic · `A-12` Settings v2 + `orya config` · `A-13` CostAwareRouter · `A-14` cost spans · `A-15` Langfuse OTLP · `A-16` OryaObs SDK + PII · `A-17` sampler-proxy · `A-18` TieredModelRouter · `A-19` prompt cache · `A-20` connection pool |
 | **BETA (v7)** | ✅ done | `B-00` removed · `B-01` OriaHS MCP · `B-02` search · `B-03` index · `B-04/B-05` hooks + auto-format · `B-06/B-07` skills + code-review · `B-08` merged into `M-20` · `B-09/B-10` fork/merge · `B-11`…`B-20` Next.js UI + memory/branch/skills/hooks screens · `B-21` SQLite L1 + outbox · `B-22` memory extractor · `B-23` memory CRUD/export/import · `B-24` DFC · `B-25` Tri-Model · `B-26` LSP-native · `B-27` UKB · `B-28` RetrievalOrchestrator · `B-29` CapabilityRegistry · `B-30` multi-language capabilities |
-| **PROD (v7)** | 🔄 in progress | `P-00`…`P-16` OriaHS/RLS/A-B/sandbox/epoch/migration/shadow/chaos/DR/Grafana/prefetch done · `P-17` streaming partial results · `P-18` memory_search · `P-19` W3C/MCP tracing + `/learn` offline-eval · `P-20`…`P-26` batch/symbolic/predictive/tournament/concurrent-tester/rerank/best-of-N done · `P-27` AGENTS.md · `P-28/P-29` MCP client + hardening · `P-30` ACP · `P-31/P-32` LSP transport + expansion · `P-33` web tools · `P-34` **planning/todo + generic subagents — not implemented** · `P-35`…`P-38` file-ops/git/pkg/slash commands done |
+| **PROD (v7)** | ✅ done | `P-00`…`P-16` OriaHS/RLS/A-B/sandbox/epoch/migration/shadow/chaos/DR/Grafana/prefetch done · `P-17` streaming partial results · `P-18` memory_search · `P-19` W3C/MCP tracing + `/learn` offline-eval · `P-20`…`P-26` batch/symbolic/predictive/tournament/concurrent-tester/rerank/best-of-N done · `P-27` AGENTS.md · `P-28/P-29` MCP client + hardening · `P-30` ACP · `P-31/P-32` LSP transport + expansion · `P-33` web tools · `P-34` planning/todo + generic subagents · `P-35`…`P-38` file-ops/git/pkg/slash commands done |
 
 Known source-wiring gaps are called out in [Built-in Tools](#built-in-tools) and [Hooks, Skills & Branching](#hooks-skills--branching): the tool modules and router files exist, but a few registry/mount entries are still missing from `get_tools()`/`app/main.py`.
 

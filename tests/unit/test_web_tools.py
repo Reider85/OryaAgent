@@ -374,7 +374,13 @@ async def test_web_search_permission_allows(monkeypatch: pytest.MonkeyPatch):
 
 async def test_web_tools_registered_at_end():
     names = [tool.name for tool in get_tools()]
-    assert names[-2:] == ["web_search", "web_fetch"]
+    assert names[-5:] == [
+        "web_search",
+        "web_fetch",
+        "todo_write",
+        "todo_read",
+        "task",
+    ]
     assert names[:6] == ["read", "write", "edit", "bash", "grep", "glob"]
 
 

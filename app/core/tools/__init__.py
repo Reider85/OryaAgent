@@ -38,6 +38,9 @@ from app.tools import (
     pkg,
     read,
     reindex_codebase,
+    task,
+    todo_read,
+    todo_write,
     web_fetch,
     web_search,
     write,
@@ -99,6 +102,9 @@ def get_tools(session_id: str | None = None) -> list:
     ``list, find, delete, mkdir, move, copy, chmod``. P-36 appends ``git``
     and P-37 ``pkg`` right after them (before the P-00+ tool block). The
     six MVP tools keep their relative order at the head of the registry.
+
+    P-34 appends ``todo_write``, ``todo_read`` and ``task`` after the web
+    tools (planning + generic subagent delegation).
     """
     from app.mcp.bridge import get_mcp_tools
 
@@ -138,5 +144,8 @@ def get_tools(session_id: str | None = None) -> list:
         lsp_call_hierarchy,
         web_search,
         web_fetch,
+        todo_write,
+        todo_read,
+        task,
         *get_mcp_tools(),
     ]

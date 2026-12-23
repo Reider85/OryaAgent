@@ -94,6 +94,10 @@ def create_triggers() -> dict[str, Callable[[TurnContext], bool]]:
         "grep": lambda ctx: True,
         "glob": lambda ctx: True,
         "pkg": lambda ctx: True,
+        # P-34 planning + delegation - always visible
+        "todo_write": lambda ctx: True,
+        "todo_read": lambda ctx: True,
+        "task": lambda ctx: True,
         # Retrieval orchestration - visible when appropriate
         "retrieval_orchestrate": lambda ctx: (
             ctx.referential_marker or ctx.asking_about_past
@@ -156,6 +160,9 @@ def get_tool_capabilities() -> dict[str, list[str]]:
         "memory.search": ["memory", "past"],
         "ukb.lookup": ["retrieval", "unified"],
         "retrieval_orchestrate": ["retrieval", "orchestrated"],
+        "todo_write": ["planning", "basic"],
+        "todo_read": ["planning", "basic"],
+        "task": ["subagent", "basic"],
     }
 
 
