@@ -425,11 +425,12 @@ class ACPSessionAdapter:
         if kind == "tool_progress":
             tool = str(data.get("tool") or "tool")
             tool_id = self._tool_call_ids.get(tool) or tool
+            is_final = data.get("label") == "final" or data.get("partial") is False
             return [
                 {
                     "sessionUpdate": "tool_call_update",
                     "toolCallId": tool_id,
-                    "status": "in_progress",
+                    "status": "completed" if is_final else "in_progress",
                     "rawOutput": str(data.get("message") or ""),
                 }
             ]

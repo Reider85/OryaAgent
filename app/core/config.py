@@ -397,6 +397,20 @@ class Settings(BaseSettings):
         description="P-16: max concurrent prefetch reads; extra calls are skipped",
     )
 
+    # --- Streaming partial results (P-17) ---------------------------------
+    streaming_partial_min_duration_seconds: float = Field(
+        default=0.0,
+        ge=0.0,
+        validation_alias=AliasChoices(
+            "ORYA_STREAMING_PARTIAL_MIN_DURATION_SECONDS",
+            "STREAMING_PARTIAL_MIN_DURATION_SECONDS",
+        ),
+        description=(
+            "P-17: suppress partial tool_progress frames for tools finishing "
+            "faster than this many seconds (0 = rely on tool-side emission)"
+        ),
+    )
+
     # --- L0 memory (M-25, M-27) -------------------------------------------
     memory_dir: Path = Field(
         default=Path.home() / ".orya" / "memory",

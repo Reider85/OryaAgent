@@ -257,6 +257,7 @@ Production note: configure Redis server-side `maxmemory-policy allkeys-lru` so t
 | `ORYA_LLM_POOL_HEALTH_INTERVAL` (`LLM_POOL_HEALTH_INTERVAL`) | `30` | Health-check period in seconds (`0` disables the worker). |
 | `ORYA_PREFETCH_ENABLED` (`PREFETCH_ENABLED`) | `false` | Warm the read cache from partial model tool-call chunks. |
 | `ORYA_PREFETCH_MAX_CONCURRENT` (`PREFETCH_MAX_CONCURRENT`) | `5` | Max concurrent prefetch reads; extras are skipped, never awaited. |
+| `ORYA_STREAMING_PARTIAL_MIN_DURATION_SECONDS` (`STREAMING_PARTIAL_MIN_DURATION_SECONDS`) | `0` | P-17: suppress partial `tool_progress` for tools finishing faster than this many seconds (`0` = rely on tool-side emission). |
 | `ORYA_PREDICTIVE_PLANNER_ENABLED` (`PREDICTIVE_PLANNER_ENABLED`) | `false` | Background next-prompt prediction + Heat Cache warmup. |
 | `ORYA_PREDICTIVE_PLANNER_MODEL` (`PREDICTIVE_PLANNER_MODEL`) | `qwen-3b` | `models.yaml` alias for the background small model. |
 | `ORYA_PREDICTIVE_PLANNER_TICK_S` (`PREDICTIVE_PLANNER_TICK_S`) | `1` | Seconds between prediction ticks (`0` disables). |

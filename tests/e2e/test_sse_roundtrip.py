@@ -258,8 +258,30 @@ def test_sse_turn_streams_reindex_progress(
     progress = [data for kind, data in frames if kind == "tool_progress"]
     assert progress[0]["tool"] == "reindex_codebase"
     assert progress[0]["message"] == "Found 1 files to index"
+    assert progress[0]["label"] == "partial"
     assert progress[-1]["partial"] is False
+    assert progress[-1]["label"] == "final"
+    assert frames[-1][1]["label"] == "final"
     assert frames[-1][1]["tool_steps"][0]["tool"] == "reindex_codebase"
+
+
+def test_sse_turn_final_only_mode(client, scripted_api) -> None:
+    """P-17: ``?partial_results=false`` streams only final-labelled frames."""
+    scripted_api(
+        [_echo],
+        _ScriptedModel(tool_name="_echo", tool_args={"text": "orya"}),
+    )
+    response = client.post(
+        "/sessions/sse-final-only/messages",
+        params={"stream": "true", "partial_results": "false"},
+        json={"content": "echo it"},
+    )
+    assert response.status_code == 200
+    frames = _sse_frames(response.text)
+    assert [kind for kind, _ in frames] == ["tool_end", "done"]
+    assert all(data["label"] == "final" for _, data in frames)
+    assert frames[-1][1]["status"] == "ok"
+    assert frames[-1][1]["tool_steps"][0]["tool"] == "_echo"
 
 
 def test_sse_turn_interrupts_then_resumes(client, scripted_api) -> None:
@@ -285,8 +307,10 @@ def test_sse_turn_interrupts_then_resumes(client, scripted_api) -> None:
         "tool": "bash",
         "args": {"command": "echo approved"},
         "reason": interrupt["reason"],
+        "label": "final",
     }
     assert "strict mode" in interrupt["reason"]
+    assert all(data["label"] in ("partial", "final") for _, data in frames)
 
     done = frames[-1][1]
     assert done["status"] == "interrupted"

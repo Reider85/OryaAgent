@@ -688,7 +688,7 @@ def test_post_message_stream_returns_event_frames(
         "token",
         "done",
     ]
-    assert frames[0][1] == {"content": "Let me check. "}
+    assert frames[0][1] == {"content": "Let me check. ", "label": "partial"}
     assert frames[2][1]["tool"] == "read"
     assert frames[2][1]["from_cache"] is False
 
@@ -751,7 +751,113 @@ def test_post_message_stream_forwards_reindex_progress(
     assert progress["tool"] == "reindex_codebase"
     assert progress["progress"] == 0.5
     assert progress["partial"] is True
+    assert progress["label"] == "partial"
+    assert frames[-1][1]["label"] == "final"
     assert frames[-1][1]["tool_steps"][0]["tool"] == "reindex_codebase"
+
+
+def test_post_message_stream_labels_partial_and_final(
+    client: TestClient, fake_pool: FakePool, fake_graph
+) -> None:
+    """P-17: every SSE payload carries an explicit partial/final label."""
+    fake_graph.events = [
+        _ev(
+            "on_chat_model_stream", data={"chunk": AIMessageChunk(content="Indexing ")}
+        ),
+        _ev("on_tool_start", tool="reindex_codebase", data={"input": {}}),
+        _ev(
+            "on_custom_event",
+            tool="tool_progress",
+            data={
+                "kind": "tool_progress",
+                "tool": "reindex_codebase",
+                "message": "Indexed 1/2 files",
+                "progress": 0.5,
+                "partial": True,
+            },
+        ),
+        _ev(
+            "on_custom_event",
+            tool="tool_progress",
+            data={
+                "kind": "tool_progress",
+                "tool": "reindex_codebase",
+                "message": "Done",
+                "progress": 1.0,
+                "partial": False,
+            },
+        ),
+        _ev(
+            "on_tool_end", tool="reindex_codebase", data={"output": "Reindex complete"}
+        ),
+    ]
+
+    response = client.post(
+        "/sessions/s-1/messages",
+        params={"stream": "true", "partial_results": "true"},
+        json={"content": "reindex"},
+    )
+
+    assert response.status_code == 200
+    frames = _sse_frames(response.text)
+    assert [data["label"] for _, data in frames] == [
+        "partial",
+        "partial",
+        "partial",
+        "final",
+        "final",
+        "final",
+    ]
+    assert frames[-1][1]["partial_results"] is True
+
+
+def test_post_message_stream_final_only_mode(
+    client: TestClient, fake_pool: FakePool, fake_graph
+) -> None:
+    """P-17: ``partial_results=false`` drops intermediate frames, keeps the reply."""
+    fake_graph.events = [
+        _ev("on_chat_model_stream", data={"chunk": AIMessageChunk(content="Working ")}),
+        _ev("on_tool_start", tool="reindex_codebase", data={"input": {}}),
+        _ev(
+            "on_custom_event",
+            tool="tool_progress",
+            data={
+                "kind": "tool_progress",
+                "tool": "reindex_codebase",
+                "message": "Indexed 1/2 files",
+                "progress": 0.5,
+                "partial": True,
+            },
+        ),
+        _ev(
+            "on_custom_event",
+            tool="tool_progress",
+            data={
+                "kind": "tool_progress",
+                "tool": "reindex_codebase",
+                "message": "Done",
+                "progress": 1.0,
+                "partial": False,
+            },
+        ),
+        _ev(
+            "on_tool_end", tool="reindex_codebase", data={"output": "Reindex complete"}
+        ),
+    ]
+
+    response = client.post(
+        "/sessions/s-1/messages",
+        params={"stream": "true", "partial_results": "false"},
+        json={"content": "reindex"},
+    )
+
+    assert response.status_code == 200
+    frames = _sse_frames(response.text)
+    assert [kind for kind, _ in frames] == ["tool_progress", "tool_end", "done"]
+    assert all(data["label"] == "final" for _, data in frames)
+    assert frames[0][1]["partial"] is False
+    assert frames[-1][1]["reply"] == "Working "
+    assert frames[-1][1]["partial_results"] is False
 
 
 def test_post_message_stream_emits_interrupt_and_done(
@@ -780,7 +886,9 @@ def test_post_message_stream_emits_interrupt_and_done(
         "tool": "bash",
         "args": {"command": "rm x"},
         "reason": "strict mode",
+        "label": "final",
     }
+    assert all(frame[1].get("label") in ("partial", "final") for frame in frames)
     done = frames[-1][1]
     assert done["status"] == "interrupted"
     assert done["reply"] == "Running "

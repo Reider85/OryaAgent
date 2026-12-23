@@ -265,7 +265,11 @@ async def _progress_step(steps: dict[str, cl.Step], data: dict[str, Any]) -> Non
     filled = max(0, min(10, round(ratio * 10)))
     bar = f"[{'#' * filled}{'.' * (10 - filled)}] {ratio:.0%}"
     message = str(data.get("message") or "")
-    marker = "final" if data.get("partial") is False else "partial"
+    label = data.get("label")
+    if label in ("partial", "final"):
+        marker = str(label)
+    else:
+        marker = "final" if data.get("partial") is False else "partial"
     step.output = f"{bar} {message} ({marker})"
     await step.update()
 

@@ -59,7 +59,7 @@ OryaAgent is a self-hosted, production-minded coding agent:
 - **Full observability**: OpenTelemetry-style spans exported to Langfuse, five Grafana dashboards, Prometheus metrics, a ClickHouse audit trail and W3C trace propagation through MCP.
 - **Two clients**: a Chainlit chat UI and a Next.js web UI, both consuming the same FastAPI API; plus an ACP server for editor integration and an MCP client/server boundary.
 
-MVP, ALPHA and BETA are implemented. PROD is nearly complete: only `P-17` (streaming partial results) and `P-34` (planning/todo + generic subagents) remain unimplemented (see [Roadmap & Phases](#roadmap--phases)).
+MVP, ALPHA and BETA are implemented. PROD is nearly complete: only `P-34` (planning/todo + generic subagents) remains unimplemented (see [Roadmap & Phases](#roadmap--phases)).
 
 ## Feature Tour
 
@@ -759,24 +759,24 @@ All endpoints are mounted under `/`. Health is always public; everything else re
 ### SSE frame contract
 
 ```
-event: token          data: {"text": "import "}
+event: token          data: {"content": "import ", "label": "partial"}
 
-event: tool_start     data: {"name": "bash", "args": {...}, "span_id": "..."}
+event: tool_start     data: {"run_id": "...", "tool": "bash", "args": {...}, "label": "partial"}
 
-event: tool_progress  data: {"tool": "reindex_codebase", "progress": 0.5, "message": "..."}
+event: tool_progress  data: {"tool": "reindex_codebase", "progress": 0.5, "message": "...", "partial": true, "label": "partial"}
 
-event: tool_end       data: {"name": "bash", "from_cache": false, "span_id": "..."}
+event: tool_end       data: {"run_id": "...", "tool": "bash", "output": "...", "from_cache": false, "label": "final"}
 
-event: interrupt      data: {"calls": [...], "message": "Approve edit?"}
+event: interrupt      data: {"tool": "bash", "args": {...}, "reason": "...", "label": "final"}
 
-event: budget         data: {"spend_usd": 0.42, "budget_usd": 1.0, "model": "glm-4.5-flash", "degraded": true}
+event: budget         data: {"spend_usd": 0.42, "budget_usd": 1.0, "model": "glm-4.5-flash", "degraded": true, "label": "final"}
 
-event: done           data: {"turn_id": "...", "status": "ok", "tokens_in": 1234, "tokens_out": 567, "cost_usd": 0.012, "stop_reason": null}
+event: done           data: {"turn_id": "...", "status": "ok", "tokens_in": 1234, "tokens_out": 567, "cost_usd": 0.012, "stop_reason": null, "partial_results": true, "label": "final"}
 
-event: error          data: {"message": "...", "code": "..."}
+event: error          data: {"detail": "...", "label": "final"}
 ```
 
-`done.status` is `ok` / `interrupted` / `error`; `done.stop_reason` is set by the soft `finalize` node (`doom_loop`, `recursion_guard`, `condition`). `P-17` partial-result labelling is not implemented yet.
+`done.status` is `ok` / `interrupted` / `error`; `done.stop_reason` is set by the soft `finalize` node (`doom_loop`, `recursion_guard`, `condition`). **P-17**: every SSE payload carries an explicit `"label": "partial" | "final"` — `token`, `tool_start` and in-progress `tool_progress` frames are `partial`; `tool_progress` with `"partial": false`, `tool_end`, `budget`, `interrupt`, `done` and `error` are `final`. Pass `?partial_results=false` on `/sessions/{id}/messages` or `/sessions/{id}/resume` to suppress all `partial` frames (final-only stream; `done.reply` still carries the full answer). `ORYA_STREAMING_PARTIAL_MIN_DURATION_SECONDS` optionally suppresses partial progress from tools finishing faster than the threshold.
 
 ### Other groups
 
@@ -984,7 +984,7 @@ OryaAgent/
 | **MVP** | ✅ done | `M-00` (bootstrap) → `M-28` (failure recovery) + `MVP-POLISH` |
 | **ALPHA** | ✅ done | `A-00` auth · `A-01` rate-limit · `A-02` LLM trace · `A-03` perm audit · `A-04` health · `A-05` session-log encryption · `A-06` JSONL span cross-link · `A-07` cache LRU+Redis · `A-08` smoke v2 · `A-09` README v2 · `A-10` compose v2 · `A-11` Alembic · `A-12` Settings v2 + `orya config` · `A-13` CostAwareRouter · `A-14` cost spans · `A-15` Langfuse OTLP · `A-16` OryaObs SDK + PII · `A-17` sampler-proxy · `A-18` TieredModelRouter · `A-19` prompt cache · `A-20` connection pool |
 | **BETA (v7)** | ✅ done | `B-00` removed · `B-01` OriaHS MCP · `B-02` search · `B-03` index · `B-04/B-05` hooks + auto-format · `B-06/B-07` skills + code-review · `B-08` merged into `M-20` · `B-09/B-10` fork/merge · `B-11`…`B-20` Next.js UI + memory/branch/skills/hooks screens · `B-21` SQLite L1 + outbox · `B-22` memory extractor · `B-23` memory CRUD/export/import · `B-24` DFC · `B-25` Tri-Model · `B-26` LSP-native · `B-27` UKB · `B-28` RetrievalOrchestrator · `B-29` CapabilityRegistry · `B-30` multi-language capabilities |
-| **PROD (v7)** | 🔄 in progress | `P-00`…`P-16` OriaHS/RLS/A-B/sandbox/epoch/migration/shadow/chaos/DR/Grafana/prefetch done · `P-17` **streaming partial results — not implemented** · `P-18` memory_search · `P-19` W3C/MCP tracing + `/learn` offline-eval · `P-20`…`P-26` batch/symbolic/predictive/tournament/concurrent-tester/rerank/best-of-N done · `P-27` AGENTS.md · `P-28/P-29` MCP client + hardening · `P-30` ACP · `P-31/P-32` LSP transport + expansion · `P-33` web tools · `P-34` **planning/todo + generic subagents — not implemented** · `P-35`…`P-38` file-ops/git/pkg/slash commands done |
+| **PROD (v7)** | 🔄 in progress | `P-00`…`P-16` OriaHS/RLS/A-B/sandbox/epoch/migration/shadow/chaos/DR/Grafana/prefetch done · `P-17` streaming partial results · `P-18` memory_search · `P-19` W3C/MCP tracing + `/learn` offline-eval · `P-20`…`P-26` batch/symbolic/predictive/tournament/concurrent-tester/rerank/best-of-N done · `P-27` AGENTS.md · `P-28/P-29` MCP client + hardening · `P-30` ACP · `P-31/P-32` LSP transport + expansion · `P-33` web tools · `P-34` **planning/todo + generic subagents — not implemented** · `P-35`…`P-38` file-ops/git/pkg/slash commands done |
 
 Known source-wiring gaps are called out in [Built-in Tools](#built-in-tools) and [Hooks, Skills & Branching](#hooks-skills--branching): the tool modules and router files exist, but a few registry/mount entries are still missing from `get_tools()`/`app/main.py`.
 

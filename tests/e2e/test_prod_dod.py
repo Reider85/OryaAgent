@@ -1,8 +1,9 @@
-"""E2E (P-14): extended PROD DoD — сквозной прогон P-00..P-13 + forward-ready checks.
+"""E2E (P-14): extended PROD DoD — сквозной прогон P-00..P-17 + forward-ready checks.
 
 Extended-проверки из BACKLOG5 (P-16 speculative, P-17 streaming partial) и
-power-features v7 (P-20..P-26) присутствуют, но пропускаются до появления
-соответствующих модулей. Ни PostgreSQL, ни Redis, ни LLM-ключи не нужны.
+power-features v7 (P-20..P-26): P-17 активна, остальные присутствуют, но
+пропускаются до появления соответствующих модулей. Ни PostgreSQL, ни Redis,
+ни LLM-ключи не нужны.
 """
 
 from __future__ import annotations
@@ -628,20 +629,19 @@ def test_dod_speculative_prefetch(client: TestClient) -> None:
     assert "orya_prefetch_miss_total" in body
 
 
-# --- DoD 13: P-17 — streaming partial results (forward-ready) -----------------
+# --- DoD 13: P-17 — streaming partial results --------------------------------
 
 
-@pytest.mark.skipif(
-    not (
-        _module_available("app.core.streaming_partial")
-        or _module_available("app.api.sessions", "StreamingMode")
-    ),
-    reason="P-17 streaming partial results is not implemented yet",
-)
 def test_dod_streaming_partial_results(client: TestClient) -> None:
     """P-17: the SSE transport exposes an explicit partial/final label."""
+    from app.api.sessions import StreamingMode  # noqa: F401
+    from app.core.streaming_partial import PartialLabel
+
     schema = client.get("/openapi.json").json()
     assert "partial_results" in json.dumps(schema)
+    assert {mode.value for mode in StreamingMode} == {"partial", "final"}
+    assert PartialLabel.PARTIAL.value == "partial"
+    assert PartialLabel.FINAL.value == "final"
 
 
 # --- DoD 14: P-18/P-19 and v7 power-features (forward-ready) ------------------

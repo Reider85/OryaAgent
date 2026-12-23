@@ -97,6 +97,18 @@ def test_translate_token_and_tool_events(tmp_path: Path) -> None:
     )
     assert failed[0]["status"] == "failed"
 
+    # P-17: explicit partial/final labels map onto ACP progress/completed.
+    partial = adapter._translate(
+        "tool_progress",
+        {"tool": "reindex_codebase", "message": "1/2", "label": "partial"},
+    )
+    assert partial[0]["status"] == "in_progress"
+    final_progress = adapter._translate(
+        "tool_progress",
+        {"tool": "reindex_codebase", "message": "done", "label": "final"},
+    )
+    assert final_progress[0]["status"] == "completed"
+
 
 async def test_ask_permission_fail_closed_without_host(tmp_path: Path) -> None:
     reset_acp_stats()

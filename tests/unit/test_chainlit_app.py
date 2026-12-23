@@ -338,6 +338,7 @@ async def test_tool_progress_renders_incremental_step_bar(
                 "message": "Indexed 5/10 files",
                 "progress": 0.5,
                 "partial": True,
+                "label": "partial",
             },
         ),
         (
@@ -347,6 +348,7 @@ async def test_tool_progress_renders_incremental_step_bar(
                 "message": "Done. Indexed 10/10 files",
                 "progress": 1.0,
                 "partial": False,
+                "label": "final",
             },
         ),
         ("done", {"status": "ok", "reply": "ok"}),
@@ -361,6 +363,28 @@ async def test_tool_progress_renders_incremental_step_bar(
         "[#####.....] 50% Indexed 5/10 files (partial)",
         "[##########] 100% Done. Indexed 10/10 files (final)",
     ]
+
+
+async def test_progress_step_uses_p17_label_without_partial_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P-17: the explicit ``label`` alone drives the partial/final marker."""
+    step = _FakeStep(name="reindex_codebase")
+
+    async def fake_start(data: dict[str, Any]) -> _FakeStep:
+        return step
+
+    monkeypatch.setattr(ui, "_start_step", fake_start)
+    await ui._progress_step(
+        {"r1": step},
+        {
+            "tool": "reindex_codebase",
+            "message": "Done",
+            "progress": 1.0,
+            "label": "final",
+        },
+    )
+    assert step.output == "[##########] 100% Done (final)"
 
 
 async def test_render_events_falls_back_to_done_reply() -> None:

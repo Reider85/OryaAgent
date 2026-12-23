@@ -52,6 +52,10 @@ Database failures surface as 503 in JSON mode (soft-fail only in the UI
 layer); the SSE mode mirrors the UI's best-effort logging and reports
 ``degraded: true`` in ``done`` instead. An unreachable Postgres
 checkpointer degrades to in-memory state everywhere.
+
+Streaming partial results (P-17): every SSE payload carries an explicit
+``label`` of ``partial`` or ``final``; ``?partial_results=false`` switches
+the stream to final-only mode (``app.core.streaming_partial``).
 """
 
 from __future__ import annotations
@@ -115,6 +119,11 @@ from app.core.permissions import PermissionPolicy, build_policy
 from app.core.prompt import build_system_prompt
 from app.core.shadow_traffic import record_primary_event, schedule_shadow
 from app.core.slash import SlashCommand, get_slash_registry
+from app.core.streaming_partial import (
+    PartialResultTracker,
+    StreamingMode,
+    label_frame,
+)
 from app.core.tenants import with_current_tenant
 from app.core.tools import get_tools
 from app.core.workspace import open_workspace, set_workspace, workspace_scope
@@ -425,23 +434,39 @@ async def _sse_turn(
     degraded: bool,
     budget: ModelSelection | None = None,
     on_done: Callable[[str], Awaitable[None]] | None = None,
+    *,
+    partial_results: bool = True,
 ) -> AsyncIterator[str]:
-    """Forward a turn stream as SSE frames and log the assistant reply.
+    """Forward a turn stream as labelled SSE frames and log the reply.
 
-    Events flow through unchanged; the terminal ``done`` carries the
-    aggregated outcome (plus ``degraded``), and a pause additionally
-    emits the ``interrupt`` frame the UI asks the user about (M-16).
-    When the A-13 budget degraded the model, a ``budget`` frame goes
-    out first and the ``done`` payload carries the same report.
-    Failures after the response started surface as ``error`` + a final
-    ``done`` with ``status="error"`` so the client always sees an end.
+    P-17: every SSE payload carries an explicit ``label`` (``partial`` or
+    ``final``). With ``partial_results=False`` (``StreamingMode.FINAL``) all
+    intermediate frames (tokens, tool starts, partial progress) are dropped
+    so only final frames reach the client; ``done`` still carries the full
+    aggregated reply. The terminal ``done`` carries the aggregated outcome
+    (plus ``degraded``), and a pause additionally emits the ``interrupt``
+    frame the UI asks the user about (M-16). When the A-13 budget degraded
+    the model, a ``budget`` frame goes out first and the ``done`` payload
+    carries the same report. Failures after the response started surface as
+    ``error`` + a final ``done`` with ``status="error"`` so the client always
+    sees an end.
     """
     reply = ""
     status = "ok"
     finished = False
+    mode = StreamingMode.PARTIAL if partial_results else StreamingMode.FINAL
+    tracker = PartialResultTracker(
+        get_settings().streaming_partial_min_duration_seconds
+    )
     budget_report = _budget_payload(budget)
     if budget_report is not None:
-        yield _sse("budget", budget_report)
+        labelled = label_frame("budget", budget_report, mode=mode, tracker=tracker)
+        if labelled is not None:
+            yield _sse("budget", labelled)
+
+    def _frame(kind: str, data: Any) -> str | None:
+        labelled = label_frame(kind, data, mode=mode, tracker=tracker)
+        return None if labelled is None else _sse(kind, labelled)
 
     def _done_payload(data: dict[str, Any], status_: str) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -452,6 +477,7 @@ async def _sse_turn(
             "pending_interrupt": _pending_dict(data.get("pending")),
             "degraded": degraded,
             "stop_reason": str(data.get("stop_reason") or ""),
+            "partial_results": partial_results,
         }
         if budget_report is not None:
             payload["budget"] = budget_report
@@ -460,7 +486,9 @@ async def _sse_turn(
     try:
         async for kind, data in events:
             if kind != "done":
-                yield _sse(kind, data)
+                frame = _frame(kind, data)
+                if frame is not None:
+                    yield frame
                 continue
             finished = True
             status = str(data.get("status", "ok"))
@@ -468,8 +496,12 @@ async def _sse_turn(
             if status == "interrupted":
                 pending = _pending_dict(data.get("pending"))
                 if pending is not None:
-                    yield _sse("interrupt", pending)
-            yield _sse("done", _done_payload(data, status))
+                    frame = _frame("interrupt", pending)
+                    if frame is not None:
+                        yield frame
+            frame = _frame("done", _done_payload(data, status))
+            if frame is not None:
+                yield frame
     except Exception as exc:
         logger.exception("SSE run failed (session_id=%s)", session_id)
 
@@ -485,12 +517,18 @@ async def _sse_turn(
 
         if on_done is not None:
             await on_done("error")
-        yield _sse("error", {"detail": detail})
-        yield _sse("done", _done_payload({}, "error"))
+        frame = _frame("error", {"detail": detail})
+        if frame is not None:
+            yield frame
+        frame = _frame("done", _done_payload({}, "error"))
+        if frame is not None:
+            yield frame
         return
 
     if not finished:
-        yield _sse("error", {"detail": "turn stream ended without a done event"})
+        frame = _frame("error", {"detail": "turn stream ended without a done event"})
+        if frame is not None:
+            yield frame
         if on_done is not None:
             await on_done("error")
         return
@@ -898,6 +936,13 @@ async def post_message(
     session_id: str,
     body: MessageCreate,
     stream: bool = Query(False),
+    partial_results: bool = Query(
+        True,
+        description=(
+            "P-17: stream partial frames with explicit partial/final labels; "
+            "false emits final frames only"
+        ),
+    ),
 ) -> Any:
     """Run one full agent turn (M-20 JSON, M-24 SSE with ``?stream=true``).
 
@@ -912,6 +957,8 @@ async def post_message(
     A-13: while the cost router is enabled the budget check runs first
     (429 when spent), the graph is built with the selected alias, and a
     ``budget`` frame / payload field reports an active degrade.
+    P-17: every SSE payload carries a ``label`` of ``partial`` or ``final``;
+    ``partial_results=false`` switches the SSE stream to final-only mode.
     """
     degraded = False
     session_row: dict | None = None
@@ -1021,7 +1068,12 @@ async def post_message(
 
         return StreamingResponse(
             _sse_turn(
-                session_id, events, degraded, budget=selection, on_done=record_stream
+                session_id,
+                events,
+                degraded,
+                budget=selection,
+                on_done=record_stream,
+                partial_results=partial_results,
             ),
             media_type="text/event-stream",
             headers=_SSE_HEADERS,
@@ -1067,6 +1119,13 @@ async def post_resume(
     session_id: str,
     body: ResumeRequest,
     stream: bool = Query(False),
+    partial_results: bool = Query(
+        True,
+        description=(
+            "P-17: stream partial frames with explicit partial/final labels; "
+            "false emits final frames only"
+        ),
+    ),
 ) -> Any:
     """Answer a pending permission interrupt (M-20, BACKLOG5 /resume).
 
@@ -1074,7 +1133,9 @@ async def post_resume(
     approve the tool call, ``deny`` → refuse it, ``always`` → approve and
     record the tool in the session allowlist. 409 when nothing is pending.
     ``?stream=true`` (M-24) forwards the continuation (tool execution +
-    the agent's answer) as SSE instead of aggregating it.
+    the agent's answer) as SSE instead of aggregating it. P-17: every
+    frame carries a ``partial``/``final`` label; ``partial_results=false``
+    emits final frames only.
     """
     session_row = _require_session(await _db(get_session(session_id)), session_id)
     workspace, ws_degraded = await _resolve_workspace(
@@ -1154,7 +1215,12 @@ async def post_resume(
 
         return StreamingResponse(
             _sse_turn(
-                session_id, events, degraded, budget=selection, on_done=record_stream
+                session_id,
+                events,
+                degraded,
+                budget=selection,
+                on_done=record_stream,
+                partial_results=partial_results,
             ),
             media_type="text/event-stream",
             headers=_SSE_HEADERS,
