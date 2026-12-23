@@ -1,21 +1,17 @@
-"""Tool-registry (M-12, started by M-07).
+"""Tool-registry mirror (M-12, P-35/P-36/P-37).
 
-``get_tools(session_id)`` is the single source of the agent's tool
-list (architectural invariant #3, PROMPT_MVP 4): the graph, the
-system-prompt builder and the UI all consume it; nothing hardcodes a
-tool list.
+``get_tools(session_id)`` mirrors the live package registry in
+``app/core/tools/__init__.py`` — Python resolves ``from app.core.tools import
+get_tools`` to the package (a package takes precedence over a same-named
+module next to it), so this module is the legacy twin of the single registry
+seam. Both lists are kept byte-for-byte compatible and pinned by a sync test
+in ``tests/unit/test_tools_file_ops.py``; never edit one without the other.
 
-MVP progress:
+Order (P-35 inserts the seven file-operation tools right after ``glob``;
+P-36/P-37 append ``git``/``pkg`` right after them)::
 
-* M-07 registers ``read`` - the first of the coding tools;
-* M-08 registers ``write`` - the atomic file writer;
-* M-09 registers ``edit`` - the targeted string replacement;
-* M-10 registers ``bash`` - the shell command tool;
-* M-11 registers ``grep``/``glob`` - the ripgrep-backed search tools;
-* M-12 completes the ticket: the full six-tool list is covered by
-  integration tests (``tests/integration/test_tools_integration.py``);
-  v7 BETA wraps the list through ``CapabilityRegistry.filter`` without
-  changing this signature.
+    [read, write, edit, bash, grep, glob, list, find, delete, mkdir, move,
+     copy, chmod, git, pkg, ...]
 
 Usage::
 
@@ -28,11 +24,36 @@ from __future__ import annotations
 
 from langchain_core.tools import BaseTool
 
-from app.tools.bash import bash
-from app.tools.code_chunker import code_chunker
-from app.tools.edit import edit
-from app.tools.glob import glob
-from app.tools.grep import grep
+from app.tools import (
+    bash,
+    chmod,
+    code_chunker,
+    copy,
+    delete,
+    edit,
+    find,
+    git,
+    glob,
+    grep,
+    list,
+    memory_search,
+    mkdir,
+    move,
+    oriahs_delete,
+    oriahs_health,
+    oriahs_index,
+    oriahs_search,
+    oriahs_wait_index,
+    pkg,
+    read,
+    reindex_codebase,
+    task,
+    todo_read,
+    todo_write,
+    web_fetch,
+    web_search,
+    write,
+)
 from app.tools.lsp import (
     lsp_call_hierarchy,
     lsp_code_action,
@@ -45,39 +66,43 @@ from app.tools.lsp import (
     lsp_rename,
     lsp_symbol_search,
 )
-from app.tools.oriahs import oriahs_health
-from app.tools.oriahs_delete import oriahs_delete
-from app.tools.oriahs_index import oriahs_index
-from app.tools.oriahs_search import oriahs_search
-from app.tools.oriahs_wait_index import oriahs_wait_index
-from app.tools.read import read
-from app.tools.reindex_codebase import reindex_codebase
-from app.tools.retrieval_orchestrate import retrieval_orchestrate
-from app.tools.task import task
-from app.tools.todo import todo_read, todo_write
-from app.tools.ukb import ukb_lookup
-from app.tools.web_fetch import web_fetch
-from app.tools.web_search import web_search
-from app.tools.write import write
 
 
 def get_tools(session_id: str | None = None) -> list[BaseTool]:
-    """Return the tools available to the agent.
+    """Return the tools available to the agent, mirroring ``app.core.tools``.
 
-    Updated for BETA to include semantic search, indexing, LSP tools, and retrieval orchestration.
-    ``session_id`` is reserved for per-session tool filtering (M-13+ /
-    v7 BETA ``CapabilityRegistry``); the MVP list is global.
+    The canonical six-tool MVP prefix stays at the head of the registry;
+    P-35 inserts ``list, find, delete, mkdir, move, copy, chmod`` after
+    ``glob`` and P-36/P-37 add ``git``/``pkg`` right after ``chmod``.
+    ``session_id`` enables per-session ``CapabilityRegistry`` filtering while
+    leaving the package registry's global list untouched.
     """
-    # Get all available tools
-    all_tools = [
+    from app.mcp.bridge import get_mcp_tools
+
+    all_tools: list[BaseTool] = [
         read,
         write,
         edit,
         bash,
         grep,
         glob,
+        list,
+        find,
+        delete,
+        mkdir,
+        move,
+        copy,
+        chmod,
+        git,
+        pkg,
+        oriahs_health,
         oriahs_search,
         oriahs_index,
+        code_chunker,
+        oriahs_wait_index,
+        oriahs_delete,
+        reindex_codebase,
+        memory_search,
         lsp_hover,
         lsp_definition,
         lsp_references,
@@ -88,34 +113,20 @@ def get_tools(session_id: str | None = None) -> list[BaseTool]:
         lsp_format,
         lsp_organize_imports,
         lsp_call_hierarchy,
-        ukb_lookup,
-        retrieval_orchestrate,
-        oriahs_health,
-        code_chunker,
-        oriahs_wait_index,
-        oriahs_delete,
-        reindex_codebase,
         web_search,
         web_fetch,
         todo_write,
         todo_read,
         task,
+        *get_mcp_tools(),
     ]
 
-    # Apply CapabilityRegistry filtering if session_id is provided
     if session_id:
         from app.core.tools.capability_registry import get_capability_registry
         from app.core.tools.context import TurnContext
 
         registry = get_capability_registry()
-
-        # Create context from session state
-        # Note: This is a simplified context creation
-        # In a real implementation, you'd extract context from the actual session state
         context = TurnContext()
-
-        # Apply filtering
-        filtered_tools = registry.filter_tools(all_tools, context)
-        return filtered_tools
+        return registry.filter_tools(all_tools, context)
 
     return all_tools

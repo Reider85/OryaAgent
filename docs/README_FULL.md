@@ -74,7 +74,7 @@ MVP, ALPHA, BETA and PROD are implemented (see [Roadmap & Phases](#roadmap--phas
 
 ### Tools
 
-The tool modules cover 35 built-in tools in capability groups: the six core file/shell tools (`read`, `write`, `edit`, `bash`, `grep`, `glob`), file operations (`list`, `find`, `delete`, `mkdir`, `move`, `copy`, `chmod`), `git`, `pkg`, ten LSP tools, OriaHS indexing/search tools, `memory_search`, `ukb_lookup`, `retrieval_orchestrate`, `web_search` and `web_fetch`. External MCP tools are bridged as `mcp__<server>__<tool>`. Every path is validated before I/O; every output is wrapped as untrusted content and scanned for prompt injection. See [Built-in Tools](#built-in-tools).
+The active registry exposes 38 built-in tools in capability groups: the six core file/shell tools (`read`, `write`, `edit`, `bash`, `grep`, `glob`), file operations (`list`, `find`, `delete`, `mkdir`, `move`, `copy`, `chmod`), `git`, `pkg`, ten LSP tools, OriaHS indexing/search tools, `memory_search`, `web_search`, `web_fetch`, `todo_write`, `todo_read` and `task`. External MCP tools are bridged as `mcp__<server>__<tool>`. Every path is validated before I/O; every output is wrapped as untrusted content and scanned for prompt injection. See [Built-in Tools](#built-in-tools).
 
 ### Memory
 
@@ -368,7 +368,7 @@ The most common knobs:
 
 - `app/core/llm/` — the **only** place `langchain_anthropic` / `langchain_openai` may be imported.
 - `app/core/graph.py` — `build_graph(tools, model, checkpointer, policy, *, system_prompt_fn, trim_fn, until=None)`; must not import `prompt.py` / `context.py` (they are injected callables — cacheable-prefix ordering depends on it).
-- `app/core/tools.py` — `get_tools(session_id=None)` is the single registry seam. `tests/integration/test_tools_integration.py` declares the intended 35-tool order; the current `get_tools()` list contains 27 tools (see [Built-in Tools](#built-in-tools) for the wiring note).
+- `app/core/tools/__init__.py` — `get_tools(session_id=None)` is the live registry seam, mirrored by `app/core/tools.py` (sync-tested). `tests/integration/test_tools_integration.py` pins all 38 built-in tools in order (see [Built-in Tools](#built-in-tools)).
 - `app/core/permissions.py` — precedence `deny → session allowlist → allowlist → mode`; fail-closed.
 - `app/core/memory/` — `MDStore` is the only entry point for the six L0 MD files; L1/L2 layers sit behind the same seam.
 - `app/db/` — only `migrate.py` + `alembic/` may import SQLAlchemy/Alembic; app code stays asyncpg-only.
@@ -429,14 +429,16 @@ symbolic → plan → execute → test → (done | replan → execute)
 
 All tools live in `app/tools/`, are async, take `Annotated[str, "..."]` params, raise `ToolException` on failure and use shared seams for path validation, subprocesses and ripgrep.
 
-**Active registry (`get_tools()` currently returns 27):**
+**Active registry (`get_tools()` currently returns 38):**
 
 | Group | Tools |
 | --- | --- |
 | Core file/shell | `read`, `write`, `edit`, `bash`, `grep`, `glob` |
-| OriaHS / codebase | `oriahs_health`, `oriahs_search`, `oriahs_index`, `oriahs_wait_index`, `oriahs_delete`, `reindex_codebase`, `code_chunker` |
+| File operations (P-35) | `list`, `find`, `delete`, `mkdir`, `move`, `copy`, `chmod` |
+| Command wrappers (P-36/P-37) | `git`, `pkg` |
+| OriaHS / codebase | `oriahs_health`, `oriahs_search`, `oriahs_index`, `oriahs_wait_index`, `oriahs_delete`, `reindex_codebase`, `code_chunker`, `memory_search` |
 | LSP | `lsp_hover`, `lsp_definition`, `lsp_references`, `lsp_symbol_search`, `lsp_rename`, `lsp_diagnostics`, `lsp_code_action`, `lsp_format`, `lsp_organize_imports`, `lsp_call_hierarchy` |
-| Retrieval / web | `ukb_lookup`, `retrieval_orchestrate`, `web_search`, `web_fetch` |
+| Retrieval / web | `web_search`, `web_fetch` |
 | Planning / subagents | `todo_write`, `todo_read`, `task` |
 
 The full registry is enforced by the integration test (38 built-in tools, including the P-35…P-37 file/git/package tools, P-33 web tools and P-34 planning/subagent tools). External MCP tools are appended by `app/mcp/bridge.py` as `mcp__<server>__<tool>` when `ORYA_MCP_CLIENT_V2` is enabled.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -66,6 +67,49 @@ def test_registry_order_after_glob():
         "copy",
         "chmod",
     ]
+
+
+def _load_legacy_registry():
+    """Load ``app/core/tools.py`` explicitly (normal import resolves to the package)."""
+    path = Path(__file__).resolve().parents[2] / "app" / "core" / "tools.py"
+    spec = importlib.util.spec_from_file_location("_orya_legacy_tools", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_legacy_registry_mirrors_live_package():
+    """P-35: both ``get_tools()`` definitions stay in sync, including MCP tools."""
+    from langchain_core.tools import StructuredTool
+
+    from app.mcp.bridge import reset_mcp_tools, set_mcp_tools
+
+    legacy = _load_legacy_registry()
+
+    async def _read_file(**_: object) -> str:
+        return "ok"
+
+    external = StructuredTool.from_function(
+        coroutine=_read_file,
+        name="mcp__stub__read_file",
+        description="[MCP:stub] Read a file",
+        args_schema={
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+        },
+        infer_schema=False,
+    )
+    set_mcp_tools([external])
+    try:
+        assert [tool.name for tool in legacy.get_tools()] == [
+            tool.name for tool in get_tools()
+        ]
+    finally:
+        reset_mcp_tools()
+
+    assert [tool.name for tool in legacy.get_tools()] == EXPECTED_NAMES
 
 
 async def test_list_reads_entries_with_depth_and_uses_cache(tmp_path: Path):

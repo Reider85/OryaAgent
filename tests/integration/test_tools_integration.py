@@ -1,6 +1,7 @@
 """Integration tests for M-12 — tool-registry integration.
 
-Cross-module contract: ``get_tools()`` (app/core/tools.py) x the
+Cross-module contract: ``get_tools()`` (app/core/tools/__init__.py,
+mirrored in app/core/tools.py) x the
 agent-loop (``build_graph``, M-04) x the LLM seam (``get_llm``, M-01).
 No infrastructure required:
 
