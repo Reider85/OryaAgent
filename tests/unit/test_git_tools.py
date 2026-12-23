@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import json
 import os
 import shutil
@@ -18,6 +19,10 @@ from app.core.permissions import PermissionConfig, PermissionPolicy, Rule
 from app.core.prompt import _BEHAVIOR_RULES_BLOCK, PROMPT_SCHEMA_VERSION
 from app.core.security import UNTRUSTED_CONTENT_END, UNTRUSTED_CONTENT_START
 from app.core.tools import get_tools
+from app.core.tools.capability_registry import reset_capability_registry
+from app.core.tools.context import TurnContext
+from app.core.tools.integration import get_filtered_tools_for_session
+from app.core.tools.triggers import get_trigger_for_tool
 from app.tools import git as git_tool
 
 git_module = importlib.import_module("app.tools.git")
@@ -89,6 +94,35 @@ def test_registry_has_git_after_chmod():
     assert PROMPT_SCHEMA_VERSION == "v7"
     assert "git` tool instead of `bash git`" in _BEHAVIOR_RULES_BLOCK
     assert "P-36: short imperative summary" in _BEHAVIOR_RULES_BLOCK
+
+
+def test_git_survives_session_id_registry_and_capability_filtering():
+    """P-36: git stays visible for get_tools(session_id) and session filtering."""
+    assert "git" in [t.name for t in get_tools("session-1")]
+
+    spec = importlib.util.spec_from_file_location(
+        "legacy_tools_registry",
+        Path(__file__).resolve().parents[2] / "app/core/tools.py",
+    )
+    assert spec is not None and spec.loader is not None
+    legacy = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(legacy)
+    assert "git" in [t.name for t in legacy.get_tools("session-1")]
+
+    trigger = get_trigger_for_tool("git")
+    assert trigger is not None
+    assert trigger(TurnContext()) is True
+
+    for state in (
+        {},
+        {"language": "python", "file_path": "a.py"},
+        {"last_message": "помнишь что делали"},
+        {"cross_project_search": True, "language": "python"},
+    ):
+        reset_capability_registry()
+        names = [t.name for t in get_filtered_tools_for_session("session-1", state)]
+        assert "git" in names, state
+        assert len(names) <= 15
 
 
 async def test_status_runs_read_only_via_async_executor(

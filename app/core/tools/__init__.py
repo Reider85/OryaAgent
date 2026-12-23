@@ -91,7 +91,10 @@ def get_tools(session_id: str | None = None) -> list:
     ``session_id`` is reserved for per-session filtering (M-13+/BETA
     ``CapabilityRegistry``) and intentionally unused here: the agent loop
     calls ``get_tools(thread_id)`` (``app/core/agent.py``), so the parameter
-    must exist even while the list stays global.
+    must exist even while the list stays global. Dynamic filtering is an
+    explicit separate seam (``CapabilityRegistry.filter_tools`` /
+    ``get_filtered_tools_for_session``), never an implicit side effect of
+    ``get_tools``.
 
     P-28 appends the externally discovered ``mcp__<server>__<tool>`` tools
     at the END of the list; the canonical prefix never moves. The list is

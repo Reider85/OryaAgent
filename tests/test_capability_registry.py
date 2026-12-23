@@ -158,6 +158,20 @@ class TestCapabilityRegistry:
         )
         assert basic_count >= 5  # At least basic tools should be present
 
+    def test_filter_tools_real_registry_cap_order_and_git(self):
+        """P-36: real registry respects max 15, canonical order and keeps git/pkg."""
+        from app.core.tools import get_tools
+
+        reset_capability_registry()
+        all_tools = get_tools()
+        filtered = get_capability_registry().filter_tools(all_tools, TurnContext())
+
+        names = [t.name for t in filtered]
+        assert len(names) <= 15
+        assert "git" in names
+        assert "pkg" in names
+        assert names == [t.name for t in all_tools if t.name in set(names)]
+
     def test_is_relevant(self):
         """Test tool relevance checking."""
         context = TurnContext(language="python")

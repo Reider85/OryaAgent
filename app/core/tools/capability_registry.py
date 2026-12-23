@@ -14,6 +14,9 @@ from app.core.tools.triggers import create_triggers
 
 logger = logging.getLogger(__name__)
 
+#: Hard cap on tools exposed to the LLM per turn (B-29).
+MAX_ACTIVE_TOOLS = 15
+
 
 class CapabilityRegistry:
     """Dynamic tool filtering registry based on turn context.
@@ -79,18 +82,26 @@ class CapabilityRegistry:
             value=len(all_tools) - len(filtered_tools),
         )
 
-        # Enforce maximum active tools limit
-        if len(filtered_tools) > 15:
+        # Enforce maximum active tools limit without breaking canonical order.
+        if len(filtered_tools) > MAX_ACTIVE_TOOLS:
             logger.warning(
-                "Filtered tools count (%d) exceeds maximum (15), truncating",
+                "Filtered tools count (%d) exceeds maximum (%d), truncating",
                 len(filtered_tools),
+                MAX_ACTIVE_TOOLS,
             )
-            # Keep the most relevant tools (basic + context-specific)
             basic_tools = [t for t in filtered_tools if self._is_basic_tool(t)]
             context_tools = [t for t in filtered_tools if not self._is_basic_tool(t)]
 
-            # Prioritize basic tools (always visible) and limit context tools
-            filtered_tools = basic_tools + context_tools[:10]
+            # Basic tools are always visible; fill the remaining budget with
+            # context-specific tools, then restore the original registry order.
+            kept: set[str] = {
+                getattr(t, "name", "") for t in basic_tools[:MAX_ACTIVE_TOOLS]
+            }
+            remaining = MAX_ACTIVE_TOOLS - len(kept)
+            kept.update(getattr(t, "name", "") for t in context_tools[:remaining])
+            filtered_tools = [
+                t for t in filtered_tools if getattr(t, "name", "") in kept
+            ]
             self._active_count = len(filtered_tools)
 
         return filtered_tools
@@ -169,6 +180,8 @@ class CapabilityRegistry:
             "bash",
             "grep",
             "glob",
+            "git",
+            "pkg",
             "ukb.lookup",
             "todo_write",
             "todo_read",

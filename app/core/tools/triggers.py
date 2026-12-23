@@ -93,6 +93,7 @@ def create_triggers() -> dict[str, Callable[[TurnContext], bool]]:
         "bash": lambda ctx: True,
         "grep": lambda ctx: True,
         "glob": lambda ctx: True,
+        "git": lambda ctx: True,
         "pkg": lambda ctx: True,
         # P-34 planning + delegation - always visible
         "todo_write": lambda ctx: True,

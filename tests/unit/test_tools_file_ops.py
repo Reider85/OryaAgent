@@ -79,8 +79,9 @@ def _load_legacy_registry():
     return module
 
 
-def test_legacy_registry_mirrors_live_package():
-    """P-35: both ``get_tools()`` definitions stay in sync, including MCP tools."""
+@pytest.mark.parametrize("session_id", [None, "session-1"])
+def test_legacy_registry_mirrors_live_package(session_id: str | None):
+    """P-35/P-36: both ``get_tools()`` definitions stay in sync, even with session_id."""
     from langchain_core.tools import StructuredTool
 
     from app.mcp.bridge import reset_mcp_tools, set_mcp_tools
@@ -103,13 +104,13 @@ def test_legacy_registry_mirrors_live_package():
     )
     set_mcp_tools([external])
     try:
-        assert [tool.name for tool in legacy.get_tools()] == [
-            tool.name for tool in get_tools()
+        assert [tool.name for tool in legacy.get_tools(session_id)] == [
+            tool.name for tool in get_tools(session_id)
         ]
     finally:
         reset_mcp_tools()
 
-    assert [tool.name for tool in legacy.get_tools()] == EXPECTED_NAMES
+    assert [tool.name for tool in legacy.get_tools(session_id)] == EXPECTED_NAMES
 
 
 async def test_list_reads_entries_with_depth_and_uses_cache(tmp_path: Path):

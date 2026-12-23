@@ -4,8 +4,13 @@
 ``app/core/tools/__init__.py`` — Python resolves ``from app.core.tools import
 get_tools`` to the package (a package takes precedence over a same-named
 module next to it), so this module is the legacy twin of the single registry
-seam. Both lists are kept byte-for-byte compatible and pinned by a sync test
-in ``tests/unit/test_tools_file_ops.py``; never edit one without the other.
+seam. Both lists are kept byte-for-byte compatible (for any ``session_id``)
+and pinned by a sync test in ``tests/unit/test_tools_file_ops.py``; never edit
+one without the other.
+
+Per-session capability filtering is a separate, explicit seam
+(``CapabilityRegistry.filter_tools`` / ``get_filtered_tools_for_session``);
+``get_tools`` itself always returns the full canonical registry.
 
 Order (P-35 inserts the seven file-operation tools right after ``glob``;
 P-36/P-37 append ``git``/``pkg`` right after them)::
@@ -69,17 +74,18 @@ from app.tools.lsp import (
 
 
 def get_tools(session_id: str | None = None) -> list[BaseTool]:
-    """Return the tools available to the agent, mirroring ``app.core.tools``.
+    """Return the full tool registry, mirroring ``app.core.tools``.
 
     The canonical six-tool MVP prefix stays at the head of the registry;
     P-35 inserts ``list, find, delete, mkdir, move, copy, chmod`` after
     ``glob`` and P-36/P-37 add ``git``/``pkg`` right after ``chmod``.
-    ``session_id`` enables per-session ``CapabilityRegistry`` filtering while
-    leaving the package registry's global list untouched.
+    ``session_id`` is accepted for API compatibility with the live registry
+    and intentionally unused: capability filtering is applied explicitly via
+    ``CapabilityRegistry``, never implicitly here.
     """
     from app.mcp.bridge import get_mcp_tools
 
-    all_tools: list[BaseTool] = [
+    return [
         read,
         write,
         edit,
@@ -120,13 +126,3 @@ def get_tools(session_id: str | None = None) -> list[BaseTool]:
         task,
         *get_mcp_tools(),
     ]
-
-    if session_id:
-        from app.core.tools.capability_registry import get_capability_registry
-        from app.core.tools.context import TurnContext
-
-        registry = get_capability_registry()
-        context = TurnContext()
-        return registry.filter_tools(all_tools, context)
-
-    return all_tools
