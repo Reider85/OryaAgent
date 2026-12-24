@@ -564,7 +564,7 @@ ToolCall → deny-list          → DENY   (always, wins over everything)
 ```
 
 - **Modes**: `strict` (default), `permissive`, `auto` (sandbox-only). Per-user overrides via `~/.orya/permissions.yml`.
-- **Agent modes (P-39…P-41)**: `build` (full access, default), `plan` (read-only research + `todo_write`, produces a step-by-step plan), `architect` (read-only exploration, produces a design with trade-offs). The mode is persisted on `sessions.agent_mode` (`0007_agent_modes`, `NOT NULL DEFAULT 'build'` with a CHECK constraint); set it on `POST /sessions` or switch it with `PATCH /sessions/{id}` (`{"agent_mode": "plan"}`). PATCH is a partial update based on the fields present in the body — `"working_dir": null` closes the project without touching the mode, an empty body is 400, an unknown mode is 422. The session row is the single source of truth: `/messages`, `/resume` and the SSE `done` frame all read/report `agent_mode` (DB degradation falls back to `build`). Read-only modes enforce an explicit tool allowlist and a fail-closed permission gate ahead of session/allow-list/mode rules.
+- **Agent modes (P-39…P-42)**: `build` (full access, default), `plan` (read-only research + `todo_write`, produces a step-by-step plan), `architect` (read-only exploration, produces a design with trade-offs). The mode is persisted on `sessions.agent_mode` (`0007_agent_modes`, `NOT NULL DEFAULT 'build'` with a CHECK constraint); set it on `POST /sessions` or switch it with `PATCH /sessions/{id}` (`{"agent_mode": "plan"}`). PATCH is a partial update based on the fields present in the body — `"working_dir": null` closes the project without touching the mode, an empty body is 400, an unknown mode is 422. The session row is the single source of truth: `/messages`, `/resume` and the SSE `done` frame all read/report `agent_mode` (DB degradation falls back to `build`). Read-only modes enforce an explicit tool allowlist and a fail-closed permission gate ahead of session/allow-list/mode rules.
 - **Fail-closed**: no checkpointer ⇒ `ask` = `deny`; unknown resume answer = `deny`; a mixed approve/refuse batch is wholly refused.
 - **Protected files** — changing `AGENTS.md` / `AGENT.md` / `CLAUDE.md` always requires explicit confirmation; "always" does not grant a persistent bypass.
 - **AGENTS.md loader** (`P-27`) — discovers workspace/global instructions, parses frontmatter, expands bounded `@file` references and trusted `` !`shell` `` substitutions, and injects the result into the system prompt via `ORYA_AGENTS_MD_*` settings.
@@ -810,10 +810,10 @@ event: error          data: {"detail": "...", "label": "final"}
 `app/ui/chainlit_app.py` is a **pure `httpx` client** of the FastAPI API — it never builds or drives a graph.
 
 - **Endpoint**: `ORYA_API_URL` (default `http://127.0.0.1:8000`); **port**: `CHAINLIT_PORT` (default `8001`).
-- **Settings UI**: pick provider/model/system-prompt overrides (`ORYA_UI_SETTINGS_PATH`).
+- **Settings UI**: pick provider/model/system-prompt overrides (`ORYA_UI_SETTINGS_PATH`), plus the session-scoped **Agent Mode** switch (`Build` / `Plan` / `Architect`; `plan` and `architect` are read-only). The current mode is read from `GET /sessions/{id}` and switched via `PATCH /sessions/{id}` (`{"agent_mode": "plan"}`) — never stored in `settings.json` or shipped in `/messages` payloads; it applies from the next turn. `/plan` stays a one-shot slash preset and does not change the mode.
 - **Folder picker**: open a workspace from the chat via `GET /workspace/browse`; the picker folds into a confirmation card after selection.
 - **Interrupt UI**: approve / deny / always buttons on permission dialogs; multiple interrupts in one batch loop until the run is no longer interrupted.
-- **Session UI**: sidebar, new/switch session, history, degraded in-memory fallback when Postgres is unavailable.
+- **Session UI**: sidebar with the active `Mode:` line, new/switch session (re-reads the mode from the server and refreshes the selector), history, degraded in-memory fallback when Postgres is unavailable.
 - **Local commands**: `/learn`, `/memory [stats|compact]` and `/skills [activate|deactivate|info]`.
 
 ### Next.js Web UI

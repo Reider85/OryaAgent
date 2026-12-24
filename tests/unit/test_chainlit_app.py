@@ -563,8 +563,8 @@ def _patch_panels(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     async def sidebar() -> None:
         calls.append("sidebar")
 
-    async def panel(settings: Any) -> None:
-        calls.append(("panel", settings))
+    async def panel(settings: Any, **kwargs: Any) -> None:
+        calls.append(("panel", settings, kwargs))
 
     monkeypatch.setattr(ui, "_show_sidebar", sidebar)
     monkeypatch.setattr(ui, "_show_settings_panel", panel)
@@ -596,7 +596,7 @@ async def test_on_chat_start_creates_session_via_api(
     await ui.on_chat_start()
 
     assert fake_cl.user_session.get("thread_id") == "sess-1"
-    assert calls == ["sidebar", ("panel", ui.UISettings.default())]
+    assert calls == ["sidebar", ("panel", ui.UISettings.default(), {})]
     assert fake_cl.messages == []
 
 
@@ -1161,6 +1161,7 @@ async def test_show_settings_panel_uses_real_input_widgets(
         "Provider",
         "Model",
         "Permission Mode",
+        "Agent Mode",
         "Allow List",
         "Working directory",
         "Slash Commands",
@@ -1172,6 +1173,11 @@ async def test_show_settings_panel_uses_real_input_widgets(
     assert isinstance(by_id["Model"], Select)
     assert by_id["Model"].values == ["glm-4.5-flash", "gpt-4o"]
     assert by_id["Model"].initial == "gpt-4o"
+    assert isinstance(by_id["Agent Mode"], Select)
+    assert by_id["Agent Mode"].values == ["build", "plan", "architect"]
+    assert by_id["Agent Mode"].initial == "build"
+    assert "read-only" in by_id["Agent Mode"].label.lower()
+    assert "read-only" in (by_id["Agent Mode"].description or "").lower()
     assert isinstance(by_id["Working directory"], TextInput)
     assert by_id["Working directory"].initial == "C:/projects/OryaAgent"
 
@@ -2324,3 +2330,349 @@ async def test_switch_to_session_without_project_clears_the_default(
 
     assert ui.load_settings().working_dir is None
     assert fake_cl.user_session.get("panel_working_dir") == str(project)  # client view
+
+
+# --- P-42: Chainlit Agent Mode switch ------------------------------------------
+
+
+def _mode_handler(
+    mode: str = "build",
+    *,
+    patch_status: int = 200,
+    patch_error: bool = False,
+) -> Any:
+    """Mock API: GET/PATCH /sessions/{id} + empty session list."""
+
+    state = {"agent_mode": mode}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/sessions/sess-1":
+            if request.method == "PATCH":
+                if patch_error:
+                    raise httpx.ConnectError("connection refused", request=request)
+                body = json.loads(request.content)
+                if patch_status != 200:
+                    return httpx.Response(
+                        patch_status, json={"detail": "mode rejected"}
+                    )
+                state.update(body)
+            return httpx.Response(
+                200, json={"session_id": "sess-1", "working_dir": None, **state}
+            )
+        return httpx.Response(
+            200, json={"items": [], "total": 0, "page": 1, "size": 10}
+        )
+
+    return handler
+
+
+def _mode_panel(fake_cl: _FakeCl) -> Any:
+    """The Agent Mode Select of the last rendered settings panel."""
+    by_id = {widget.id: widget for widget in fake_cl.panels[-1].inputs}
+    return by_id["Agent Mode"]
+
+
+async def test_session_agent_mode_reads_the_server_row(
+    fake_cl: _FakeCl, patch_client
+) -> None:
+    fake_cl.user_session.set("thread_id", "sess-1")
+    requests = patch_client(
+        lambda request: httpx.Response(
+            200, json={"session_id": "sess-1", "agent_mode": "architect"}
+        )
+    )
+
+    assert await ui._session_agent_mode() == "architect"
+    assert requests[0].method == "GET"
+    assert requests[0].url.path == "/sessions/sess-1"
+    assert fake_cl.user_session.get("session_row")["agent_mode"] == "architect"
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(500, json={"detail": "down"}),
+        httpx.Response(200, json={"session_id": "sess-1"}),
+        httpx.Response(200, json={"agent_mode": "hack"}),
+    ],
+)
+async def test_session_agent_mode_falls_back_to_build(
+    fake_cl: _FakeCl, patch_client, response: httpx.Response
+) -> None:
+    fake_cl.user_session.set("thread_id", "sess-1")
+    patch_client(lambda request: response)
+
+    assert await ui._session_agent_mode() == "build"
+
+
+async def test_session_agent_mode_falls_back_on_network_error(
+    fake_cl: _FakeCl, patch_client
+) -> None:
+    fake_cl.user_session.set("thread_id", "sess-1")
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    patch_client(refuse)
+
+    assert await ui._session_agent_mode() == "build"
+
+
+async def test_settings_panel_initializes_agent_mode_from_server(
+    fake_cl: _FakeCl, patch_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_registry(monkeypatch)
+    fake_cl.user_session.set("thread_id", "sess-1")
+    requests = patch_client(_mode_handler("plan"))
+
+    await ui._show_settings_panel(ui.UISettings())
+
+    widget = _mode_panel(fake_cl)
+    assert widget.values == ["build", "plan", "architect"]
+    assert widget.initial == "plan"
+    assert "read-only" in widget.label.lower()
+    assert "read-only" in (widget.tooltip or "").lower()
+    assert fake_cl.user_session.get("panel_agent_mode") == "plan"
+    assert requests[0].url.path == "/sessions/sess-1"
+    assert not Path(os.environ["ORYA_UI_SETTINGS_PATH"]).exists()
+
+
+async def test_show_sidebar_reports_the_active_mode(
+    fake_cl: _FakeCl, patch_client
+) -> None:
+    fake_cl.user_session.set("thread_id", "sess-1")
+    patch_client(_mode_handler("plan"))
+
+    await ui._show_sidebar()
+
+    sidebar = fake_cl.user_session.get("sidebar_message")
+    assert "Mode: plan (read-only)" in sidebar.content
+
+
+async def test_show_sidebar_reports_build_without_read_only_note(
+    fake_cl: _FakeCl, patch_client
+) -> None:
+    fake_cl.user_session.set("thread_id", "sess-1")
+    patch_client(_mode_handler("build"))
+
+    await ui._show_sidebar()
+
+    sidebar = fake_cl.user_session.get("sidebar_message")
+    assert "Mode: build" in sidebar.content
+    assert "read-only" not in sidebar.content
+
+
+async def test_settings_confirm_switches_agent_mode_with_one_patch(
+    fake_cl: _FakeCl,
+    patch_client,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Selecting plan sends exactly one PATCH, never touches settings.json."""
+    _patch_registry(monkeypatch)
+    fake_cl.user_session.set("thread_id", "sess-1")
+    fake_cl.user_session.set("panel_agent_mode", "build")
+    settings_file = Path(os.environ["ORYA_UI_SETTINGS_PATH"])
+    ui.save_settings(ui.UISettings(permission_mode="strict"))
+    before = settings_file.read_bytes()
+    requests = patch_client(_mode_handler("build"))
+
+    await ui.on_settings_update(
+        {
+            "Provider": "Auto",
+            "Model": None,
+            "Permission Mode": "strict",
+            "Agent Mode": "plan",
+            "Allow List": "",
+            "Working directory": "",
+        }
+    )
+
+    patches = [r for r in requests if r.method == "PATCH"]
+    assert len(patches) == 1
+    assert patches[0].url.path == "/sessions/sess-1"
+    assert json.loads(patches[0].content) == {"agent_mode": "plan"}
+    # no agent_mode in the global UI settings file — it was not rewritten
+    assert settings_file.read_bytes() == before
+    assert "agent_mode" not in json.loads(settings_file.read_text(encoding="utf-8"))
+    assert _mode_panel(fake_cl).initial == "plan"
+    assert fake_cl.user_session.get("panel_agent_mode") == "plan"
+    sidebar = fake_cl.user_session.get("sidebar_message")
+    assert "Mode: plan (read-only)" in sidebar.content
+
+    # a subsequent turn does not carry agent_mode in its payload
+    await ui.on_message(ui.cl.Message(content="go"))  # type: ignore[arg-type]
+    turn = [r for r in requests if r.url.path == "/sessions/sess-1/messages"][-1]
+    assert "agent_mode" not in json.loads(turn.content)
+
+
+async def test_settings_confirm_untouched_mode_does_not_patch(
+    fake_cl: _FakeCl, patch_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_registry(monkeypatch)
+    fake_cl.user_session.set("thread_id", "sess-1")
+    fake_cl.user_session.set("panel_agent_mode", "plan")
+    requests = patch_client(_mode_handler("plan"))
+    await ui._show_settings_panel(ui.UISettings(), agent_mode="plan")
+
+    await ui.on_settings_update(
+        {"Model": "gpt-4o", "Permission Mode": "strict", "Agent Mode": "plan"}
+    )
+
+    assert [r for r in requests if r.method == "PATCH"] == []
+    assert _mode_panel(fake_cl).initial == "plan"
+
+
+async def test_settings_confirm_stale_mode_does_not_overwrite_server(
+    fake_cl: _FakeCl, patch_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An untouched Confirm keeps a mode changed on the server behind its back."""
+    _patch_registry(monkeypatch)
+    fake_cl.user_session.set("thread_id", "sess-1")
+    fake_cl.user_session.set("panel_agent_mode", "build")
+    requests = patch_client(_mode_handler("architect"))
+
+    await ui.on_settings_update({"Agent Mode": "build"})
+
+    assert [r for r in requests if r.method == "PATCH"] == []
+    assert _mode_panel(fake_cl).initial == "architect"
+    # baseline stays at the client's view so an open dialog stays guarded
+    assert fake_cl.user_session.get("panel_agent_mode") == "build"
+
+
+@pytest.mark.parametrize("patch_error", [False, True])
+async def test_settings_confirm_patch_failure_rolls_back_the_mode(
+    fake_cl: _FakeCl,
+    patch_client,
+    monkeypatch: pytest.MonkeyPatch,
+    patch_error: bool,
+) -> None:
+    """500 / network error → message, previous mode restored, chat still works."""
+    _patch_registry(monkeypatch)
+    fake_cl.user_session.set("thread_id", "sess-1")
+    fake_cl.user_session.set("panel_agent_mode", "build")
+    settings_file = Path(os.environ["ORYA_UI_SETTINGS_PATH"])
+    requests = patch_client(
+        _mode_handler("build", patch_status=500, patch_error=patch_error)
+    )
+
+    await ui.on_settings_update({"Agent Mode": "plan"})
+
+    assert len([r for r in requests if r.method == "PATCH"]) == 1
+    assert any("Agent Mode **not switched**" in m.content for m in fake_cl.messages)
+    assert _mode_panel(fake_cl).initial == "build"
+    assert fake_cl.user_session.get("panel_agent_mode") == "build"
+    assert "Mode: build" in fake_cl.user_session.get("sidebar_message").content
+    assert not settings_file.exists()
+
+    # the chat is still usable after a failed mode switch
+    await ui.on_message(ui.cl.Message(content="hello"))  # type: ignore[arg-type]
+    assert any(r.url.path == "/sessions/sess-1/messages" for r in requests)
+
+
+async def test_on_settings_edit_keeps_mode_baseline_with_transient_selection(
+    fake_cl: _FakeCl, patch_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A provider edit does not confirm an unconfirmed Agent Mode choice."""
+    _patch_registry(monkeypatch)
+    fake_cl.user_session.set("thread_id", "sess-1")
+    await ui._show_settings_panel(ui.UISettings(provider="zai", model="glm-4.5-flash"))
+    requests = patch_client(_mode_handler("build"))
+
+    await ui.on_settings_edit(
+        {
+            "Provider": "openai",
+            "Model": "glm-4.5-flash",
+            "Permission Mode": "strict",
+            "Agent Mode": "plan",
+            "Allow List": "",
+            "Working directory": "",
+        }
+    )
+
+    assert _mode_panel(fake_cl).initial == "plan"  # transient
+    assert fake_cl.user_session.get("panel_agent_mode") == "build"  # authoritative
+    assert [r for r in requests if r.method == "PATCH"] == []
+
+    # Confirming the edited mode is what actually patches the session
+    await ui.on_settings_update({"Provider": "openai", "Agent Mode": "plan"})
+    patches = [r for r in requests if r.method == "PATCH"]
+    assert len(patches) == 1
+    assert json.loads(patches[0].content) == {"agent_mode": "plan"}
+
+
+async def test_on_new_session_refreshes_the_mode_panel(
+    fake_cl: _FakeCl, patch_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_registry(monkeypatch)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/sessions/sess-new":
+            return httpx.Response(
+                200, json={"session_id": "sess-new", "agent_mode": "build"}
+            )
+        if request.method == "POST":
+            return httpx.Response(200, json={"session_id": "sess-new"})
+        return httpx.Response(
+            200, json={"items": [], "total": 0, "page": 1, "size": 10}
+        )
+
+    patch_client(handler)
+
+    await ui.on_new_session(SimpleNamespace(payload={"thread_id": None}))
+
+    assert _mode_panel(fake_cl).initial == "build"
+    assert fake_cl.user_session.get("panel_agent_mode") == "build"
+    assert "Mode: build" in fake_cl.user_session.get("sidebar_message").content
+
+
+async def test_on_switch_session_refreshes_the_mode_panel(
+    fake_cl: _FakeCl, patch_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_registry(monkeypatch)
+    fake_cl.user_session.set("panel_agent_mode", "build")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/sessions/sess-2":
+            return httpx.Response(
+                200,
+                json={
+                    "session_id": "sess-2",
+                    "agent_mode": "architect",
+                    "working_dir": None,
+                    "messages": [],
+                },
+            )
+        return httpx.Response(
+            200, json={"items": [], "total": 0, "page": 1, "size": 10}
+        )
+
+    patch_client(handler)
+
+    await ui.on_switch_session(SimpleNamespace(payload={"thread_id": "sess-2"}))
+
+    assert _mode_panel(fake_cl).initial == "architect"
+    assert fake_cl.user_session.get("panel_agent_mode") == "architect"
+    sidebar = fake_cl.user_session.get("sidebar_message")
+    assert "Mode: architect (read-only)" in sidebar.content
+
+
+async def test_plan_preset_never_switches_the_agent_mode(
+    fake_cl: _FakeCl, patch_client
+) -> None:
+    """P-38 /plan is a one-shot command, not a mode toggle (P-42)."""
+    fake_cl.user_session.set("thread_id", "sess-1")
+    requests = patch_client(
+        lambda request: httpx.Response(
+            200,
+            content=_sse(("done", {"status": "ok", "reply": "plan"})).encode(),
+        )
+    )
+
+    await ui.on_message(ui.cl.Message(content="/plan refactor auth"))  # type: ignore[arg-type]
+
+    assert len(requests) == 1
+    assert requests[0].url.path == "/sessions/sess-1/messages"
+    body = json.loads(requests[0].content)
+    assert body["command"] == "/plan refactor auth"
+    assert "agent_mode" not in body

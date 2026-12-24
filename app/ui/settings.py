@@ -10,6 +10,11 @@ The settings JSON file is separate from the main config.yaml (M-02):
 - config.yaml: global config (env/.env → defaults)
 - settings.json: UI-specific state (model, mode, allow_list)
 
+``agent_mode`` (P-39…P-42) is deliberately absent here: it is session-scoped
+and lives on ``sessions.agent_mode`` on the server. The Chainlit UI reads it
+through ``GET /sessions/{id}`` and switches it with ``PATCH /sessions/{id}``,
+so it can never leak between sessions via this global file.
+
 Usage::
 
     from app.ui.settings import load_settings, save_settings, model_choices

@@ -57,6 +57,13 @@ the local commands above they are ordinary chat turns: the command text
 travels in the ``command`` field of the turn/resume request and the server
 builds the system-prompt preset through ``app.core.slash``.
 
+P-42 adds the Build / Plan / Architect switch to the settings panel: the
+mode is session-scoped on the server (``sessions.agent_mode``), read through
+``GET /sessions/{id}`` and switched with ``PATCH /sessions/{id}``. The UI
+never stores it in ``settings.json`` and never sends it in a turn payload —
+the sidebar reports the active mode while the next turn picks it up from the
+session row. ``/plan`` (P-38) remains a one-shot preset.
+
 The «Open project» picker is a Chainlit ``CustomElement``
 (``public/elements/FolderPicker.jsx``) that behaves like a regular folder
 browser: clicking a folder row navigates into it, and the **Open this
@@ -89,6 +96,7 @@ from chainlit.config import config as cl_config
 from chainlit.input_widget import Select, TextInput
 
 from app.core.agent import PendingInterrupt, content_text, preview
+from app.core.agent_modes import DEFAULT_AGENT_MODE, modes_info, normalize_agent_mode
 from app.core.config import get_settings
 from app.core.logging_setup import install_file_logger
 from app.core.slash import get_slash_registry
@@ -873,7 +881,9 @@ async def _apply_project(
     # so the next Confirm is recognised as stale (and cannot wipe the new
     # project), while a first render (no baseline yet) adopts the new one.
     baseline = cl.user_session.get("panel_working_dir")
-    await _show_settings_panel(settings)
+    await _resend_settings_panel(
+        settings, agent_mode=_mode_from_row(cl.user_session.get("session_row"))
+    )
     if baseline is not None and not reset_panel_baseline:
         cl.user_session.set("panel_working_dir", baseline)
     await _show_sidebar()
@@ -1104,6 +1114,30 @@ async def on_chat_start() -> None:
     # at every chat start (Chainlit 2.x has no per-message widgets).
 
 
+async def _session_row() -> dict[str, Any] | None:
+    """Read the authoritative session row from ``GET /sessions/{id}`` (P-42).
+
+    Cached in ``cl.user_session`` under ``session_row`` for callers that need
+    other fields of the same response; ``None`` when there is no session or
+    the API could not be reached (callers then fall back to safe defaults).
+    """
+    thread_id = cl.user_session.get("thread_id")
+    if not thread_id:
+        return None
+    try:
+        async with make_client() as client:
+            response = await client.get(f"/sessions/{thread_id}")
+            if response.status_code != 200:
+                return None
+            row = response.json()
+    except (httpx.HTTPError, ValueError):
+        return None
+    if not isinstance(row, dict):
+        return None
+    cl.user_session.set("session_row", row)
+    return row
+
+
 async def _session_project() -> tuple[bool, str | None]:
     """Authoritative project of the current session from ``GET /sessions/{id}``.
 
@@ -1111,22 +1145,32 @@ async def _session_project() -> tuple[bool, str | None]:
     to the local UI default. An explicit ``working_dir: null`` is a real
     answer: this session has no project open.
     """
-    thread_id = cl.user_session.get("thread_id")
-    if not thread_id:
+    row = await _session_row()
+    if row is None or "working_dir" not in row:
         return False, None
-    try:
-        async with make_client() as client:
-            response = await client.get(f"/sessions/{thread_id}")
-            if response.status_code != 200:
-                return False, None
-            row = response.json()
-    except (httpx.HTTPError, ValueError):
-        return False, None
-    if not isinstance(row, dict) or "working_dir" not in row:
-        return False, None
-    cl.user_session.set("session_row", row)
     value = row["working_dir"]
     return True, str(value) if value else None
+
+
+def _mode_from_row(row: dict[str, Any] | None) -> str:
+    """Normalize ``agent_mode`` from a session row; ``build`` on missing/bad data."""
+    if not isinstance(row, dict):
+        return DEFAULT_AGENT_MODE
+    try:
+        return normalize_agent_mode(row.get("agent_mode"))
+    except ValueError:
+        logger.warning("unknown agent_mode in session row: %r", row.get("agent_mode"))
+        return DEFAULT_AGENT_MODE
+
+
+async def _session_agent_mode() -> str:
+    """Authoritative agent mode of the current session (P-42), ``build`` fallback.
+
+    The server owns the mode; the UI only displays and PATCHes it. An
+    unreachable API (or an unexpected value) degrades to ``build`` instead of
+    leaking a mode from another session.
+    """
+    return _mode_from_row(await _session_row())
 
 
 async def _show_sidebar() -> None:
@@ -1144,8 +1188,23 @@ async def _show_sidebar() -> None:
     sidebar (with buttons that still act on the old list).
     """
     settings = load_settings()
-    has_row, stored = await _session_project()
-    project = (stored if has_row else settings.working_dir) or "(server cwd)"
+    row = await _session_row()
+    if row is not None and "working_dir" in row:
+        stored = row["working_dir"]
+        project = str(stored) if stored else "(server cwd)"
+    else:
+        project = settings.working_dir or "(server cwd)"
+    mode = _mode_from_row(row)
+    mode_label = next(
+        (
+            f"{info['label'].lower()} (read-only)"
+            if info["read_only"]
+            else info["label"].lower()
+            for info in modes_info()
+            if info["id"] == mode
+        ),
+        mode,
+    )
     actions: list[cl.Action] = [
         cl.Action(name="new_session", payload={"thread_id": None}, label="New session"),
         cl.Action(name="open_project", payload={}, label="Open project"),
@@ -1163,7 +1222,10 @@ async def _show_sidebar() -> None:
                 label=label,
             )
         )
-    content = f"**Sessions** — pick one or start a new session.\n\nProject: `{project}`"
+    content = (
+        "**Sessions** — pick one or start a new session.\n\n"
+        f"Project: `{project}`\n\nMode: {mode_label}"
+    )
     message = cl.user_session.get("sidebar_message")
     if message is None:
         message = cl.Message(content=content, actions=actions)
@@ -1236,6 +1298,48 @@ async def _persist_working_dir(working_dir: str | None) -> bool:
     return True
 
 
+async def _persist_agent_mode(mode: str) -> bool:
+    """PATCH the current session's agent mode (P-42); False when not applied.
+
+    Only ``{"agent_mode": mode}`` is sent — a partial PATCH never touches the
+    open project. On failure the server's mode stays unchanged, so the caller
+    must keep the previous value in the panel and the sidebar.
+    """
+    thread_id = cl.user_session.get("thread_id")
+    if not thread_id:
+        return True  # no session yet (unit tests / pre-chat Confirm)
+    try:
+        async with make_client() as client:
+            response = await client.patch(
+                f"/sessions/{thread_id}", json={"agent_mode": mode}
+            )
+    except httpx.HTTPError as exc:
+        logger.warning("agent mode patch failed (thread_id=%s): %s", thread_id, exc)
+        await cl.Message(
+            content=f"Agent Mode **not switched** — cannot reach the API: {exc}"
+        ).send()
+        return False
+    if response.status_code != 200:
+        try:
+            detail = str(response.json().get("detail") or response.text)
+        except ValueError:
+            detail = response.text
+        logger.warning(
+            "agent mode patch: status %s (thread_id=%s)",
+            response.status_code,
+            thread_id,
+        )
+        await cl.Message(content=f"Agent Mode **not switched**: {detail}").send()
+        return False
+    try:
+        row = response.json()
+    except ValueError:
+        row = None
+    if isinstance(row, dict):
+        cl.user_session.set("session_row", row)
+    return True
+
+
 def _settings_from_payload(settings_data: dict) -> UISettings:
     """Build a transient ``UISettings`` from a settings-panel payload.
 
@@ -1258,8 +1362,29 @@ def _settings_from_payload(settings_data: dict) -> UISettings:
     )
 
 
-async def _show_settings_panel(settings: UISettings) -> None:
-    """Settings panel: provider, model, permission mode, allow-list, workspace.
+async def _resend_settings_panel(
+    settings: UISettings, *, agent_mode: str | None = None
+) -> None:
+    """Re-render the panel without moving the client-side stale-guard baselines.
+
+    ``ChatSettings.send()`` goes to uncontrolled widgets: an already-open
+    dialog can keep showing the previously submitted values, so a
+    server-initiated re-render must not re-baseline them (see the
+    open-project race in :func:`_apply_project`).
+    """
+    baseline_dir = cl.user_session.get("panel_working_dir")
+    baseline_mode = cl.user_session.get("panel_agent_mode")
+    await _show_settings_panel(settings, agent_mode=agent_mode)
+    if baseline_dir is not None:
+        cl.user_session.set("panel_working_dir", baseline_dir)
+    if baseline_mode is not None:
+        cl.user_session.set("panel_agent_mode", baseline_mode)
+
+
+async def _show_settings_panel(
+    settings: UISettings, *, agent_mode: str | None = None
+) -> None:
+    """Settings panel: provider, model, permission mode, allow-list, workspace, mode.
 
     Chainlit 2.x requires real ``InputWidget`` objects; a ``Select`` takes
     its default through ``initial_value`` (``initial`` is overwritten by
@@ -1272,6 +1397,11 @@ async def _show_settings_panel(settings: UISettings) -> None:
     :func:`on_settings_update` (on Confirm). The provider the current panel
     was built with is remembered as ``panel_provider`` so the edit handler
     can tell a real provider change from an unrelated keystroke.
+
+    ``Agent Mode`` is session-scoped (P-42): its initial value comes from the
+    server row (``GET /sessions/{id}``), never from ``settings.json``. The
+    mode this panel displays is remembered as ``panel_agent_mode`` so a
+    Confirm can tell a real mode change from a stale, untouched field.
     """
     providers = provider_choices()
     provider = settings.provider if settings.provider in providers else None
@@ -1282,6 +1412,12 @@ async def _show_settings_panel(settings: UISettings) -> None:
         model_initial = choices[0]  # align with the on_settings_update reset
     else:
         model_initial = None  # «Auto» — the config default may differ
+    mode = (
+        _mode_from_row({"agent_mode": agent_mode})
+        if agent_mode is not None
+        else await _session_agent_mode()
+    )
+    infos = modes_info()
     widgets: list[Any] = [
         Select(
             id="Provider",
@@ -1300,6 +1436,16 @@ async def _show_settings_panel(settings: UISettings) -> None:
             label="Permission Mode",
             values=["strict", "permissive", "auto"],
             initial_value=settings.permission_mode or "strict",
+        ),
+        Select(
+            id="Agent Mode",
+            label="Agent Mode (plan / architect are read-only)",
+            values=[info["id"] for info in infos],
+            initial_value=mode,
+            tooltip="Session mode; plan / architect are read-only.",
+            description=" · ".join(
+                f"{info['label']}: {info['description']}" for info in infos
+            ),
         ),
         TextInput(
             id="Allow List",
@@ -1329,6 +1475,7 @@ async def _show_settings_panel(settings: UISettings) -> None:
     # project was opened via the folder browser after this render) from a
     # real edit, so an untouched field never wipes the opened project.
     cl.user_session.set("panel_working_dir", settings.working_dir or "")
+    cl.user_session.set("panel_agent_mode", mode)
     await cl.ChatSettings(widgets).send()
 
 
@@ -1343,6 +1490,7 @@ async def on_settings_update(settings_data: dict) -> None:
     matches what the dropdown shows.
     """
     settings = load_settings()
+    previous = settings.to_dict()
     previous_provider = settings.provider
     previous_working_dir = settings.working_dir
     payload = _settings_from_payload(settings_data)
@@ -1365,26 +1513,62 @@ async def on_settings_update(settings_data: dict) -> None:
         if not await _persist_working_dir(settings.working_dir):
             # API rejected the path — keep the project that was already open.
             settings.working_dir = previous_working_dir
-    save_settings(settings)
+    if settings.to_dict() != previous:
+        save_settings(settings)
+
+    # Agent Mode (P-42) is session-scoped on the server, with the same
+    # stale-field guard as Working directory: only a Confirm whose selected
+    # mode differs from the last-rendered baseline is an explicit edit.
+    raw_mode = settings_data.get("Agent Mode")
+    baseline_mode = cl.user_session.get("panel_agent_mode")
+    if baseline_mode is None:
+        baseline_mode = await _session_agent_mode()
+    effective_mode = str(baseline_mode)
+    mode_switched = False
+    mode_refresh = False
+    if raw_mode is not None:
+        selected_mode = str(raw_mode)
+        if selected_mode != baseline_mode:
+            if await _persist_agent_mode(selected_mode):
+                effective_mode = selected_mode
+                mode_switched = True
+            else:
+                effective_mode = baseline_mode
+            mode_refresh = True
+        else:
+            # Untouched/stale field: keep the authoritative server mode
+            # instead of letting an old Confirm overwrite it.
+            effective_mode = await _session_agent_mode()
+            mode_refresh = effective_mode != baseline_mode
     logger.info(
-        "Settings updated: provider=%s model=%s mode=%s working_dir=%s",
+        "Settings updated: provider=%s model=%s mode=%s working_dir=%s agent_mode=%s",
         settings.provider,
         settings.model,
         settings.permission_mode,
         settings.working_dir,
+        effective_mode,
     )
     provider_changed = settings.provider != previous_provider
-    if provider_changed or settings.working_dir != payload.working_dir:
+    if provider_changed or settings.working_dir != payload.working_dir or mode_refresh:
         # Re-send the panel: either the Model combobox must re-list only the
-        # new provider's models, or the guard kept a project the stale field
-        # tried to wipe — the dialog must display the value actually saved.
-        await _show_settings_panel(settings)
-    # The baseline tracks what the *client* last showed/submitted, not what
+        # new provider's models, the guard kept a project the stale field
+        # tried to wipe, or the mode selector must show the applied/reverted
+        # mode — the dialog must display the value actually saved.
+        if mode_refresh:
+            await _resend_settings_panel(settings, agent_mode=effective_mode)
+        else:
+            await _show_settings_panel(settings, agent_mode=effective_mode)
+    if mode_refresh:
+        await _show_sidebar()
+    # The baselines track what the *client* last showed/submitted, not what
     # the server saved behind its back: a re-render (ChatSettings.send) goes
-    # to an uncontrolled TextInput, so an already-open dialog can still show
-    # the previous value. Re-baselining it here would let the stale field
-    # win on the next Confirm (the open-project race).
+    # to uncontrolled widgets, so an already-open dialog can still show the
+    # previous value. Re-baselining on a rejected edit would let the stale
+    # field win on the next Confirm (the open-project race).
     cl.user_session.set("panel_working_dir", payload.working_dir or "")
+    cl.user_session.set(
+        "panel_agent_mode", effective_mode if mode_switched else baseline_mode
+    )
     workspace_note = (
         f"\nProject: `{settings.working_dir}`" if settings.working_dir else ""
     )
@@ -1394,10 +1578,11 @@ async def on_settings_update(settings_data: dict) -> None:
             f"\nProvider: `{settings.provider or 'Auto'}` — "
             "the model list was refreshed."
         )
+    mode_note = f"\nAgent Mode: `{effective_mode}`" if mode_switched else ""
     await cl.Message(
         content=(
             "Settings saved — they apply from the next message."
-            f"{provider_note}{workspace_note}"
+            f"{provider_note}{workspace_note}{mode_note}"
         )
     ).send()
 
@@ -1429,12 +1614,14 @@ async def on_settings_edit(settings_data: dict) -> None:
         settings.provider or "Auto",
     )
     # The re-render is built from the (possibly edited) payload, but the
-    # stale-field baseline must keep tracking the value rendered from the
-    # *saved* settings — otherwise a working_dir edited in this dialog would
-    # look "untouched" on Confirm and the guard would drop the user's edit.
-    baseline = cl.user_session.get("panel_working_dir")
-    await _show_settings_panel(settings)
-    cl.user_session.set("panel_working_dir", baseline)
+    # stale-field baselines must keep tracking the values rendered from the
+    # *saved* settings — otherwise a working_dir / Agent Mode edited in this
+    # dialog would look "untouched" on Confirm and the guard would drop it.
+    transient_mode = settings_data.get("Agent Mode")
+    await _resend_settings_panel(
+        settings,
+        agent_mode=str(transient_mode) if transient_mode is not None else None,
+    )
 
 
 @cl.action_callback("new_session")
@@ -1450,6 +1637,10 @@ async def on_new_session(action: cl.Action) -> None:
     cl.user_session.set("thread_id", thread_id)
     logger.info("New session started: thread_id=%s", thread_id)
     await cl.Message(content=f"New session started: {thread_id[:8]}").send()
+    # P-42: re-read the new session's mode from the server and refresh the
+    # Select (fresh baseline) and the sidebar's Mode line.
+    mode = await _session_agent_mode()
+    await _show_settings_panel(load_settings(), agent_mode=mode)
     await _show_sidebar()
 
 
@@ -1480,16 +1671,19 @@ async def on_switch_session(action: cl.Action) -> None:
     # clears the default — otherwise its stale project would leak into the
     # next turn (turns no longer ship an override, so the session row is the
     # source of truth for the current one).
-    stored = str((cl.user_session.get("session_row") or {}).get("working_dir") or "")
+    row = cl.user_session.get("session_row") or {}
+    stored = str(row.get("working_dir") or "")
     settings = load_settings()
     adopted = stored or None
     if settings.working_dir != adopted:
         settings.working_dir = adopted
         save_settings(settings)
-        baseline = cl.user_session.get("panel_working_dir")
-        await _show_settings_panel(settings)
-        if baseline is not None:
-            cl.user_session.set("panel_working_dir", baseline)
+    # P-42: always refresh the Select from the switched session's row
+    # (GET /sessions/{id} in _load_history) and start a fresh mode baseline;
+    # keep the working-dir client baseline so an open dialog stays guarded.
+    mode = _mode_from_row(row)
+    await _resend_settings_panel(settings, agent_mode=mode)
+    cl.user_session.set("panel_agent_mode", mode)
     logger.info("Switched to session: thread_id=%s", thread_id)
     await cl.Message(content=f"Switched to session: {str(thread_id)[:8]}").send()
     await _show_sidebar()
