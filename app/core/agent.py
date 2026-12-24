@@ -60,6 +60,7 @@ from app.core.llm import get_llm
 from app.core.memory.extractor import get_memory_extractor
 from app.core.observability.pii import mask_text
 from app.core.observability.sdk import AGENT_ID, AGENT_VERSION
+from app.core.observability.span_metrics import record_agent_mode_turn
 from app.core.observability.spans import (
     ORYA_SPAN_KEY,
     current_turn_trace_id,
@@ -256,7 +257,11 @@ def _agent_loop_span(task_input: str, extra: dict[str, Any] | None = None) -> An
     cost_router. Gated by ``settings.agent_obs_enabled`` (kill-switch:
     the context yields a plain dict and emits nothing). ``task.input``
     is PII-masked through the agent_obs detector (fail-closed, A-16).
+    P-41: stamps ``agent.mode`` and counts the turn per mode regardless of
+    the span kill-switch.
     """
+    mode = current_agent_mode()
+    record_agent_mode_turn(mode)
     try:
         if not get_settings().agent_obs_enabled:
             return nullcontext({})
@@ -265,6 +270,7 @@ def _agent_loop_span(task_input: str, extra: dict[str, Any] | None = None) -> An
     attributes: dict[str, Any] = {
         "agent.id": AGENT_ID,
         "agent.version": AGENT_VERSION,
+        "agent.mode": mode,
         "task.input": mask_text(task_input),
     }
     if extra:

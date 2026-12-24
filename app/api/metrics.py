@@ -82,6 +82,9 @@ P-32 adds ``orya_lsp_tool_total{tool,language,status}`` /
 ``orya_lsp_language_disabled{language}`` from the LSP registry and tool seam
 (``app.core.lsp.metrics``): tool outcomes, live server uptime and PATH-based
 degrade detection.
+P-41 adds ``orya_agent_mode_turns_total{mode}`` — turns by persistent agent
+mode (``build`` / ``plan`` / ``architect``) from
+``app.core.observability.span_metrics``.
 """
 
 from __future__ import annotations
@@ -92,6 +95,7 @@ from fastapi import APIRouter, Response
 
 from app.acp.metrics import get_acp_stats
 from app.batch.metrics import get_batch_stats
+from app.core.agent_modes import AGENT_MODES
 from app.core.backup import get_backup_stats
 from app.core.cache import get_cache_stats
 from app.core.chaos import stats as get_chaos_stats
@@ -104,7 +108,10 @@ from app.core.llm_migration import get_migration_stats
 from app.core.lsp.metrics import get_lsp_stats
 from app.core.memory.learn_eval import get_learn_eval_report
 from app.core.observability.langfuse import get_export_stats
-from app.core.observability.span_metrics import get_span_metrics
+from app.core.observability.span_metrics import (
+    get_agent_mode_turn_stats,
+    get_span_metrics,
+)
 from app.core.prefetch import get_prefetch_stats
 from app.core.retrieval.rerank_metrics import get_rerank_stats
 from app.core.security import get_injection_stats
@@ -792,9 +799,22 @@ def _render_acp_metrics() -> list[str]:
     return lines
 
 
+def _render_agent_mode_metrics() -> list[str]:
+    """Render P-41 per-mode turn counter (HELP/TYPE always present)."""
+    metric = "orya_agent_mode_turns_total"
+    lines = [
+        f"# HELP {metric} Turns executed by persistent agent mode (P-41).",
+        f"# TYPE {metric} counter",
+    ]
+    stats = get_agent_mode_turn_stats()
+    for mode in sorted(set(AGENT_MODES) | set(stats)):
+        lines.append(f'{metric}{{mode="{_escape_label(mode)}"}} {stats.get(mode, 0)}')
+    return lines
+
+
 @router.get("/metrics")
 async def metrics() -> Response:
-    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13), spans (P-15), prefetch (P-16), tri-model (B-25), learn-reuse (P-19), batch (P-20), symbolic shortcut (P-21), predictive planner (P-22), tournament (P-23), rerank policy (P-25), best-of-N (P-26), external MCP servers (P-28), MCP hardening (P-29), ACP server (P-30), LSP expansion (P-32)."""
+    """Prometheus exposition: cache (M-21), injection (M-22), switch (A-13), cost (A-14), Langfuse export (A-15), pool (A-20), experiments (P-07), epoch (P-09), LLM migration (P-10), shadow (P-11), chaos (P-12), backup (P-13), spans (P-15), prefetch (P-16), tri-model (B-25), learn-reuse (P-19), batch (P-20), symbolic shortcut (P-21), predictive planner (P-22), tournament (P-23), rerank policy (P-25), best-of-N (P-26), external MCP servers (P-28), MCP hardening (P-29), ACP server (P-30), LSP expansion (P-32), agent modes (P-41)."""
     lines = (
         _render_prometheus(get_cache_stats())
         + _render_chaos_metrics()
@@ -822,6 +842,7 @@ async def metrics() -> Response:
         + _render_mcp_metrics()
         + _render_acp_metrics()
         + _render_lsp_metrics()
+        + _render_agent_mode_metrics()
     )
     return Response(content="\n".join(lines) + "\n", media_type=PROMETHEUS_MEDIA_TYPE)
 

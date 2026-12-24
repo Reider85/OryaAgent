@@ -142,6 +142,7 @@ class CrudPool(FakePool):
             "provider": "anthropic",
             "model": "m",
             "status": "active",
+            "agent_mode": "build",
             "working_dir": None,
             "created_at": datetime(2026, 1, 1, tzinfo=UTC),
             "last_activity_at": datetime(2026, 1, 1, tzinfo=UTC),
@@ -157,8 +158,15 @@ class CrudPool(FakePool):
             row = dict(self.session_row)
             if "INSERT" in query:
                 row["session_id"] = args[0]
+                if "agent_mode" in query:
+                    row["agent_mode"] = args[6]
             if "UPDATE" in query:
-                row["status"] = args[1]
+                if "agent_mode" in query:
+                    row["agent_mode"] = args[1]
+                elif "working_dir" in query:
+                    row["working_dir"] = args[1]
+                else:
+                    row["status"] = args[1]
             return row
         return dict(self.session_row)
 
@@ -242,6 +250,63 @@ async def test_set_session_status_unknown_returns_none():
     pool = CrudPool()
     pool.session_row = None
     assert await set_session_status("nope", "closed", pool=pool) is None
+
+
+async def test_create_session_persists_agent_mode():
+    from app.db.session_log import create_session
+
+    pool = CrudPool()
+    row = await create_session(agent_mode="plan", pool=pool)
+    query, args = pool.executed[0]
+    assert "agent_mode" in query
+    assert args[6] == "plan"
+    assert row["agent_mode"] == "plan"
+
+
+async def test_create_session_rejects_invalid_agent_mode():
+    from app.db.session_log import create_session
+
+    pool = CrudPool()
+    with pytest.raises(ValueError, match="Unknown agent mode"):
+        await create_session(agent_mode="hack", pool=pool)
+    assert pool.executed == []
+
+
+async def test_set_session_agent_mode_updates_and_returns_row():
+    from app.db.session_log import set_session_agent_mode
+
+    pool = CrudPool()
+    pool.session_row["working_dir"] = "/tmp/project"
+    row = await set_session_agent_mode("s9", "architect", pool=pool)
+    query, args = pool.executed[0]
+    assert "UPDATE sessions SET agent_mode = $2" in query
+    assert "RETURNING *" in query
+    assert args == ("s9", "architect")
+    assert row["agent_mode"] == "architect"
+    assert row["working_dir"] == "/tmp/project"
+    assert row["status"] == "active"
+
+    with pytest.raises(ValueError, match="Unknown agent mode"):
+        await set_session_agent_mode("s9", "invalid", pool=pool)
+    assert len(pool.executed) == 1
+
+
+async def test_set_session_agent_mode_unknown_returns_none():
+    from app.db.session_log import set_session_agent_mode
+
+    pool = CrudPool()
+    pool.session_row = None
+    assert await set_session_agent_mode("nope", "plan", pool=pool) is None
+
+
+async def test_session_row_defaults_agent_mode_for_legacy_rows():
+    from app.db.session_log import get_session, list_sessions
+
+    pool = CrudPool()
+    pool.session_row.pop("agent_mode")
+    assert (await get_session("s9", pool=pool))["agent_mode"] == "build"
+    rows, _ = await list_sessions(pool=pool)
+    assert rows[0]["agent_mode"] == "build"
 
 
 async def test_list_messages_orders_by_seq_and_isoformats():

@@ -38,6 +38,7 @@ _APPLIED = [
     "0004_multi_tenant_rls",
     "0005_ab_framework",
     "0006_llm_migration_framework",
+    "0007_agent_modes",
 ]
 CHECKPOINT_TABLES = (
     "checkpoints",
@@ -281,7 +282,39 @@ async def test_downgrade_base_and_reupgrade_roundtrip(pool: asyncpg.Pool):
         applied = await apply_migrations(rt_url)
         assert applied == _APPLIED
         assert await _tables_in_schema(pool, schema) == set(APP_TABLES)
-        assert await current_revision(rt_url) == "0006_llm_migration_framework"
+        assert await current_revision(rt_url) == "0007_agent_modes"
+
+        # P-41: existing rows get 'build'; downgrade 0006 drops constraint/column.
+        await pool.execute(
+            f'INSERT INTO "{schema}".sessions (session_id) VALUES ($1)',
+            "legacy-before-0007",
+        )
+        assert (
+            await pool.fetchval(
+                f'SELECT agent_mode FROM "{schema}".sessions WHERE session_id = $1',
+                "legacy-before-0007",
+            )
+            == "build"
+        )
+        assert (
+            await pool.fetchval(
+                "SELECT conname FROM pg_constraint "
+                "WHERE conname = 'sessions_agent_mode_check' "
+                f"AND conrelid = '\"{schema}\".sessions'::regclass"
+            )
+            == "sessions_agent_mode_check"
+        )
+        assert await downgrade("0006_llm_migration_framework", rt_url) == [
+            "0007_agent_modes"
+        ]
+        columns = await pool.fetch(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema = $1 AND table_name = 'sessions' "
+            "AND column_name = 'agent_mode'",
+            schema,
+        )
+        assert columns == []
+        assert await apply_migrations(rt_url) == ["0007_agent_modes"]
 
         reverted = await downgrade("base", rt_url)
         assert reverted == _APPLIED

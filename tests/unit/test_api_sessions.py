@@ -31,6 +31,7 @@ _SESSION_ROW = {
     "provider": "anthropic",
     "model": "claude-sonnet-3.5",
     "status": "active",
+    "agent_mode": "build",
     "working_dir": None,
     "created_at": datetime(2026, 1, 1, tzinfo=UTC),
     "last_activity_at": datetime(2026, 1, 1, tzinfo=UTC),
@@ -84,6 +85,8 @@ class FakePool:
         if "INSERT INTO sessions" in query and "RETURNING" in query:
             row = dict(self.session_row or _SESSION_ROW)
             row["session_id"] = args[0]
+            if "agent_mode" in query:
+                row["agent_mode"] = args[6]
             return row
         if "SELECT * FROM sessions" in query:
             return self.session_row
@@ -91,10 +94,15 @@ class FakePool:
             if self.session_row is None:
                 return None
             row = dict(self.session_row)
-            if "working_dir" in query:
+            if "agent_mode" in query:
+                row["agent_mode"] = args[1]
+                self.session_row["agent_mode"] = args[1]
+            elif "working_dir" in query:
                 row["working_dir"] = args[1]
+                self.session_row["working_dir"] = args[1]
             else:
                 row["status"] = args[1]
+                self.session_row["status"] = args[1]
             return row
         if "INSERT INTO messages" in query:
             return {"id": 42}
@@ -217,8 +225,15 @@ def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setenv("ORYA_SESSIONS_DIR", str(tmp_path / "sessions"))
     clear_settings_cache()
     api_sessions._session_policies.clear()
+    from app.core.observability.span_metrics import clear_span_metrics
+    from app.core.observability.spans import clear_span_buffer
+
+    clear_span_buffer()
+    clear_span_metrics()
     yield
     api_sessions._session_policies.clear()
+    clear_span_buffer()
+    clear_span_metrics()
     clear_settings_cache()
 
 
@@ -250,13 +265,16 @@ def fake_graph(monkeypatch: pytest.MonkeyPatch):
     async def _resolve():
         return MemorySaver(), True
 
-    def _build(thread_id, checkpointer, *, model=None, provider=None, policy=None):
+    def _build(
+        thread_id, checkpointer, *, model=None, provider=None, policy=None, **kwargs
+    ):
         holder.built.append(
             {
                 "thread_id": thread_id,
                 "model": model,
                 "provider": provider,
                 "policy": policy,
+                "agent_mode": kwargs.get("agent_mode"),
             }
         )
         return FakeGraph(holder.events, holder.states)
@@ -1362,3 +1380,186 @@ def test_post_message_binds_the_resolved_epoch_for_the_turn(
     response = client.post("/sessions/s-1/messages", json={"content": "hello"})
     assert response.status_code == 200
     assert observed == [epoch]
+
+
+# --- P-41: persistent agent mode ---------------------------------------------
+
+
+def test_p41_create_session_defaults_to_build_and_accepts_plan(
+    client: TestClient, fake_pool: FakePool
+) -> None:
+    default = client.post("/sessions", json={"title": "default"})
+    assert default.status_code == 200
+    assert default.json()["agent_mode"] == "build"
+
+    planned = client.post("/sessions", json={"agent_mode": "plan"})
+    assert planned.status_code == 200
+    assert planned.json()["agent_mode"] == "plan"
+    inserts = [
+        args
+        for kind, q, args in fake_pool.executed
+        if kind == "fetchrow" and "INSERT INTO sessions" in q
+    ]
+    assert [a[6] for a in inserts] == ["build", "plan"]
+
+    invalid = client.post("/sessions", json={"agent_mode": "hacker"})
+    assert invalid.status_code == 422
+
+
+def test_p41_get_sessions_include_agent_mode(
+    client: TestClient, fake_pool: FakePool
+) -> None:
+    assert client.get("/sessions/s-1").json()["agent_mode"] == "build"
+    listed = client.get("/sessions").json()
+    assert listed["items"][0]["agent_mode"] == "build"
+    fake_pool.session_row["agent_mode"] = "architect"
+    assert client.get("/sessions/s-1").json()["agent_mode"] == "architect"
+
+
+def test_p41_patch_agent_mode_does_not_touch_working_dir(
+    client: TestClient, fake_pool: FakePool, tmp_path: Path
+) -> None:
+    project = tmp_path / "keep-me"
+    project.mkdir()
+    fake_pool.session_row["working_dir"] = str(project)
+
+    response = client.patch("/sessions/s-1", json={"agent_mode": "architect"})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["agent_mode"] == "architect"
+    assert data["working_dir"] == str(project)
+
+    updates = [
+        (q, args)
+        for kind, q, args in fake_pool.executed
+        if kind == "fetchrow" and "UPDATE sessions" in q
+    ]
+    assert len(updates) == 1
+    assert "agent_mode" in updates[0][0]
+    assert "working_dir" not in updates[0][0]
+    assert updates[0][1] == ("s-1", "architect")
+
+    from app.core.observability.spans import get_span_buffer
+
+    switches = [s for s in get_span_buffer() if s.span_type == "mode.switch"]
+    assert len(switches) == 1
+    assert switches[0].attributes["mode.from"] == "build"
+    assert switches[0].attributes["mode.to"] == "architect"
+
+
+def test_p41_patch_working_dir_null_does_not_change_agent_mode(
+    client: TestClient, fake_pool: FakePool, tmp_path: Path
+) -> None:
+    project = tmp_path / "was-open"
+    project.mkdir()
+    fake_pool.session_row["working_dir"] = str(project)
+    fake_pool.session_row["agent_mode"] = "plan"
+
+    response = client.patch("/sessions/s-1", json={"working_dir": None})
+    assert response.status_code == 200
+    assert response.json()["working_dir"] is None
+    assert response.json()["agent_mode"] == "plan"
+
+    updates = [
+        (q, args)
+        for kind, q, args in fake_pool.executed
+        if kind == "fetchrow" and "UPDATE sessions" in q
+    ]
+    assert len(updates) == 1
+    assert "working_dir" in updates[0][0]
+    assert "agent_mode" not in updates[0][0]
+    assert updates[0][1] == ("s-1", None)
+
+
+def test_p41_patch_empty_body_is_400(client: TestClient, fake_pool: FakePool) -> None:
+    response = client.patch("/sessions/s-1", json={})
+    assert response.status_code == 400
+    assert "empty patch" in response.json()["detail"]
+    assert not any(
+        kind == "fetchrow" and "UPDATE sessions" in q
+        for kind, q, _ in fake_pool.executed
+    )
+
+
+def test_p41_patch_invalid_mode_422_and_unknown_session_404(
+    client: TestClient, fake_pool: FakePool
+) -> None:
+    assert (
+        client.patch("/sessions/s-1", json={"agent_mode": "unknown"}).status_code == 422
+    )
+    fake_pool.session_row = None
+    assert (
+        client.patch("/sessions/nope", json={"agent_mode": "plan"}).status_code == 404
+    )
+
+
+def test_p41_patch_mode_then_messages_and_resume_use_new_mode(
+    client: TestClient, fake_pool: FakePool, fake_graph
+) -> None:
+    patched = client.patch("/sessions/s-1", json={"agent_mode": "plan"})
+    assert patched.status_code == 200
+    assert fake_pool.session_row["agent_mode"] == "plan"
+
+    sent = client.post("/sessions/s-1/messages", json={"content": "explore"})
+    assert sent.status_code == 200
+    assert sent.json()["agent_mode"] == "plan"
+    assert fake_graph.built[-1]["agent_mode"] == "plan"
+    assert fake_graph.built[-1]["policy"].agent_mode == "plan"
+
+    streamed = client.post(
+        "/sessions/s-1/messages?stream=true", json={"content": "explore"}
+    )
+    frames = _sse_frames(streamed.text)
+    assert frames[-1][0] == "done"
+    assert frames[-1][1]["agent_mode"] == "plan"
+
+    fake_graph.states = [_interrupted_state(tool="bash")]
+    resumed = client.post("/sessions/s-1/resume", json={"decision": "allow"})
+    assert resumed.status_code == 200
+    assert resumed.json()["agent_mode"] == "plan"
+    assert fake_graph.built[-1]["agent_mode"] == "plan"
+    assert fake_graph.built[-1]["policy"].agent_mode == "plan"
+
+    fake_graph.states = [
+        _interrupted_state(tool="bash"),
+        _interrupted_state(),
+        _ok_state(),
+    ]
+    resumed_stream = client.post(
+        "/sessions/s-1/resume?stream=true", json={"decision": "allow"}
+    )
+    assert _sse_frames(resumed_stream.text)[-1][1]["agent_mode"] == "plan"
+
+
+def test_p41_patch_mode_and_working_dir_together(
+    client: TestClient, fake_pool: FakePool, tmp_path: Path
+) -> None:
+    project = tmp_path / "both"
+    project.mkdir()
+    response = client.patch(
+        "/sessions/s-1",
+        json={"agent_mode": "plan", "working_dir": str(project)},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["agent_mode"] == "plan"
+    assert data["working_dir"] == str(project.resolve())
+
+
+def test_p41_degraded_db_falls_back_to_build(
+    client: TestClient, fake_pool: FakePool, fake_graph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unavailable session row on the SSE path → build, not an error."""
+
+    async def _db_down(session_id, *args, **kwargs):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(api_sessions, "get_session", _db_down)
+    response = client.post("/sessions/s-1/messages?stream=true", json={"content": "hi"})
+    frames = _sse_frames(response.text)
+    assert frames[-1][0] == "done"
+    assert frames[-1][1]["degraded"] is True
+    assert frames[-1][1]["agent_mode"] == "build"
+    # _build_graph_or_raise only forwards non-default modes (P-40 compatibility)
+    assert fake_graph.built[-1]["agent_mode"] in (None, "build")
+    assert fake_graph.built[-1]["policy"].agent_mode == "build"

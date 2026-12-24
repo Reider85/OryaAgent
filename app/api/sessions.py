@@ -16,8 +16,9 @@ and the future Next.js frontend. Both layers reuse the shared runtime in
 * ``POST   /sessions/{id}/resume``   — answer a pending interrupt
   (``decision``: ``allow`` / ``deny`` / ``always``), JSON or SSE with
   the same flag;
-* ``PATCH  /sessions/{id}``          — open/close the project directory
-  (``working_dir``; the UI's «Open project» browser uses it);
+* ``PATCH  /sessions/{id}``          — partial update of ``working_dir``
+  (the UI's «Open project» browser) and/or persistent ``agent_mode``
+  (P-41: ``build`` / ``plan`` / ``architect``);
 * ``DELETE /sessions/{id}``          — soft-delete (``status='closed'``).
 
 Settings overrides: ``messages``/``resume`` accept the UI settings-panel
@@ -140,6 +141,7 @@ from app.db.session_log import (
     list_messages,
     list_sessions,
     log_message,
+    set_session_agent_mode,
     set_session_status,
     set_session_working_dir,
 )
@@ -177,6 +179,7 @@ class SessionCreate(BaseModel):
     provider: str | None = None
     model: str | None = None
     working_dir: str | None = None
+    agent_mode: Literal["build", "plan", "architect"] = "build"
     metadata: dict[str, Any] | None = None
 
 
@@ -226,14 +229,17 @@ class ResumeRequest(TurnSettings):
 
 
 class SessionPatch(BaseModel):
-    """Request body for ``PATCH /sessions/{id}`` (the «open project» seam).
+    """Request body for ``PATCH /sessions/{id}`` (P-41 partial update).
 
-    ``working_dir`` opens a project directory for the session (validated
-    like the per-turn override, persisted on the row); ``None`` closes
-    the project so the tools fall back to the server cwd.
+    Only fields explicitly present in the JSON body are touched
+    (``model_fields_set``): ``working_dir`` opens a project directory
+    (validated like the per-turn override), ``None`` closes the project so
+    the tools fall back to the server cwd; ``agent_mode`` switches the
+    session's persistent agent mode. An empty body is a 400.
     """
 
     working_dir: str | None = None
+    agent_mode: Literal["build", "plan", "architect"] | None = None
 
 
 class ForkSessionRequest(BaseModel):
@@ -422,6 +428,7 @@ def _result_dict(
     result: TurnResult,
     degraded: bool,
     budget: ModelSelection | None = None,
+    agent_mode: str = DEFAULT_AGENT_MODE,
 ) -> dict[str, Any]:
     """Build the shared response shape of the JSON /messages and /resume."""
     payload: dict[str, Any] = {
@@ -432,6 +439,7 @@ def _result_dict(
         "pending_interrupt": _pending_dict(result.pending),
         "degraded": degraded,
         "stop_reason": result.stop_reason,
+        "agent_mode": agent_mode,
     }
     budget_report = _budget_payload(budget)
     if budget_report is not None:
@@ -476,6 +484,7 @@ async def _sse_turn(
     on_done: Callable[[str], Awaitable[None]] | None = None,
     *,
     partial_results: bool = True,
+    agent_mode: str = DEFAULT_AGENT_MODE,
 ) -> AsyncIterator[str]:
     """Forward a turn stream as labelled SSE frames and log the reply.
 
@@ -518,6 +527,7 @@ async def _sse_turn(
             "degraded": degraded,
             "stop_reason": str(data.get("stop_reason") or ""),
             "partial_results": partial_results,
+            "agent_mode": agent_mode,
         }
         if budget_report is not None:
             payload["budget"] = budget_report
@@ -948,6 +958,7 @@ async def create_new_session(
             provider=body.provider,
             model=body.model,
             working_dir=body.working_dir,
+            agent_mode=body.agent_mode,
             metadata=body.metadata,
             experiment_id=assignment.experiment_id if assignment else None,
             experiment_variant=assignment.variant_name if assignment else None,
@@ -1128,6 +1139,7 @@ async def post_message(
                 budget=selection,
                 on_done=record_stream,
                 partial_results=partial_results,
+                agent_mode=agent_mode,
             ),
             media_type="text/event-stream",
             headers=_SSE_HEADERS,
@@ -1165,7 +1177,9 @@ async def post_message(
     if result.status == "ok" and result.reply:
         await _db(log_message(session_id, "assistant", result.reply))
 
-    return _result_dict(session_id, result, degraded, budget=selection)
+    return _result_dict(
+        session_id, result, degraded, budget=selection, agent_mode=agent_mode
+    )
 
 
 @router.post("/{session_id}/resume")
@@ -1283,6 +1297,7 @@ async def post_resume(
                 budget=selection,
                 on_done=record_stream,
                 partial_results=partial_results,
+                agent_mode=agent_mode,
             ),
             media_type="text/event-stream",
             headers=_SSE_HEADERS,
@@ -1308,7 +1323,9 @@ async def post_resume(
     if result.status == "ok" and result.reply:
         await _db(log_message(session_id, "assistant", result.reply))
 
-    return _result_dict(session_id, result, degraded, budget=selection)
+    return _result_dict(
+        session_id, result, degraded, budget=selection, agent_mode=agent_mode
+    )
 
 
 class ExperimentFeedback(BaseModel):
@@ -1361,27 +1378,68 @@ async def post_predict(
 
 @router.patch("/{session_id}")
 async def patch_session(session_id: str, body: SessionPatch) -> dict:
-    """Open or close the session's project directory («open project»).
+    """Partially update a session: agent mode and/or project directory (P-41).
 
+    Only fields explicitly present in the JSON body (``model_fields_set``)
+    are written: ``{"agent_mode": "plan"}`` switches the persistent mode
+    without touching ``working_dir``; ``{"working_dir": null}`` closes the
+    project without touching ``agent_mode``. An empty body is a 400.
     ``working_dir`` is validated through ``open_workspace`` (400 on an
-    unusable path) and persisted on the session row; ``None`` closes the
-    project so the tools fall back to the server cwd. Returns the
-    updated row — the UI's folder browser applies the pick with this
-    endpoint before any turn runs.
+    unusable path); invalid modes are rejected by the ``Literal`` (422).
+    Returns the updated row so the UI can apply both settings at once.
     """
-    _require_session(await _db(get_session(session_id)), session_id)
-    if body.working_dir is None:
-        row = await _db(set_session_working_dir(session_id, None))
-        _require_session(row, session_id)
-        logger.info("session project closed: %s", session_id)
-        return row
-    try:
-        workspace = open_workspace(body.working_dir)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    row = await _db(set_session_working_dir(session_id, str(workspace)))
-    _require_session(row, session_id)
-    logger.info("session project opened: %s -> %s", session_id, workspace)
+    current = _require_session(await _db(get_session(session_id)), session_id)
+    fields = body.model_fields_set
+    if not fields & {"agent_mode", "working_dir"}:
+        raise HTTPException(status_code=400, detail="empty patch")
+
+    row = current
+    if "working_dir" in fields:
+        if body.working_dir is None:
+            row = _require_session(
+                await _db(set_session_working_dir(session_id, None)), session_id
+            )
+            logger.info("session project closed: %s", session_id)
+        else:
+            try:
+                workspace = open_workspace(body.working_dir)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            row = _require_session(
+                await _db(set_session_working_dir(session_id, str(workspace))),
+                session_id,
+            )
+            logger.info("session project opened: %s -> %s", session_id, workspace)
+
+    if "agent_mode" in fields and body.agent_mode is not None:
+        previous_mode = _agent_mode_from_row(row)
+        new_mode = normalize_agent_mode(body.agent_mode)
+        row = _require_session(
+            await _db(set_session_agent_mode(session_id, new_mode)), session_id
+        )
+        _session_policies.pop(session_id, None)
+        logger.info(
+            "session agent mode switched: %s %s -> %s",
+            session_id,
+            previous_mode,
+            new_mode,
+        )
+        if previous_mode != new_mode:
+            try:
+                emit_span(
+                    span_type="mode.switch",
+                    name="mode.switch",
+                    attributes={
+                        "session.id": session_id,
+                        "mode.from": previous_mode,
+                        "mode.to": new_mode,
+                        "agent.mode": new_mode,
+                    },
+                )
+            except (
+                Exception
+            ) as exc:  # pragma: no cover - observability never fails PATCH
+                logger.debug("mode.switch span skipped: %s", exc)
     return row
 
 

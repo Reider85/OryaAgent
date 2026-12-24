@@ -146,6 +146,12 @@ def test_metrics_is_prometheus_text(client: TestClient):
     assert "# TYPE orya_mcp_circuit_open gauge" in body
     assert "# TYPE orya_mcp_tool_refresh_total counter" in body
     assert "# TYPE orya_mcp_payload_truncated_total counter" in body
+    # P-41: agent-mode turn counter (HELP/TYPE + zero-valued series always)
+    assert "# HELP orya_agent_mode_turns_total" in body
+    assert "# TYPE orya_agent_mode_turns_total counter" in body
+    assert 'orya_agent_mode_turns_total{mode="build"} 0' in body
+    assert 'orya_agent_mode_turns_total{mode="plan"} 0' in body
+    assert 'orya_agent_mode_turns_total{mode="architect"} 0' in body
 
 
 def test_metrics_reports_mcp_server_series(client: TestClient):
@@ -349,6 +355,30 @@ def test_metrics_reports_p15_span_counters(client: TestClient):
     assert 'orya_agent_spans_total{span_type="llm.call",status="ok"} 1' in body
     assert 'orya_agent_span_duration_ms_avg{span_type="llm.call"} 200.000' in body
     assert 'orya_agent_span_duration_ms_max{span_type="llm.call"} 300.000' in body
+
+
+def test_metrics_reports_agent_mode_turns(client: TestClient):
+    """P-41: one turn in plan mode increments the labelled counter + span attr."""
+    from app.core.agent import _agent_loop_span
+    from app.core.agent_modes import agent_mode_scope
+    from app.core.observability.spans import clear_span_buffer, get_span_buffer
+
+    clear_span_buffer()
+    clear_span_metrics()
+    try:
+        with agent_mode_scope("plan"):
+            with _agent_loop_span("inspect the repo"):
+                pass
+
+        body = client.get("/metrics").text
+        assert 'orya_agent_mode_turns_total{mode="plan"} 1' in body
+        assert 'orya_agent_mode_turns_total{mode="build"} 0' in body
+        spans = [s for s in get_span_buffer() if s.span_type == "agent.loop"]
+        assert len(spans) == 1
+        assert spans[0].attributes["agent.mode"] == "plan"
+    finally:
+        clear_span_buffer()
+        clear_span_metrics()
 
 
 def test_cache_stats_endpoint_shape(client: TestClient):

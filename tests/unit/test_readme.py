@@ -90,6 +90,16 @@ def test_readme_langfuse_section_documents_wiring():
     assert "ORYA_LANGFUSE_EXPORT_ENABLED" in section, "kill-switch must be documented"
 
 
+def test_readme_documents_persistent_agent_modes():
+    """P-41: persistent mode, PATCH endpoint, done frame and metric documented."""
+    text = _readme()
+    assert "sessions.agent_mode" in text
+    assert "PATCH /sessions/{id}" in text
+    assert '"agent_mode": "build"' in text
+    assert "orya_agent_mode_turns_total{mode}" in text
+    assert "0007_agent_modes" in text
+
+
 def test_readme_phase_progress_covers_alpha_tickets():
     text = _readme()
     section = text.split("Roadmap & Phases", 1)[1]

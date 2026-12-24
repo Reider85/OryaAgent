@@ -5,6 +5,10 @@ exposed by ``GET /metrics``: ``orya_agent_spans_total{span_type,status}``
 (throughput + error rate) and ``orya_agent_span_duration_ms_avg/max``
 per span type (latency). The aggregator is fed from
 :func:`app.core.observability.spans._finalize` and never raises.
+
+P-41 adds ``orya_agent_mode_turns_total{mode}`` — one increment per agent
+turn, recorded from the active agent-mode context by
+:func:`record_agent_mode_turn` (independent of the span kill-switch).
 """
 
 from __future__ import annotations
@@ -12,6 +16,8 @@ from __future__ import annotations
 import threading
 from collections import Counter, defaultdict
 from typing import TYPE_CHECKING, Any
+
+from app.core.agent_modes import DEFAULT_AGENT_MODE, normalize_agent_mode
 
 if TYPE_CHECKING:
     from app.core.observability.spans import SpanRecord
@@ -21,6 +27,7 @@ _counts: Counter[tuple[str, str]] = Counter()
 _duration_sum: defaultdict[str, float] = defaultdict(float)
 _duration_count: Counter[str] = Counter()
 _duration_max: dict[str, float] = {}
+_agent_mode_turns: Counter[str] = Counter()
 
 
 def record_span(record: SpanRecord) -> None:
@@ -54,6 +61,22 @@ def get_span_metrics() -> dict[str, Any]:
         }
 
 
+def record_agent_mode_turn(mode: str) -> None:
+    """Count one turn in the active agent mode (P-41; never raises)."""
+    try:
+        resolved = normalize_agent_mode(mode)
+    except ValueError:
+        resolved = DEFAULT_AGENT_MODE
+    with _lock:
+        _agent_mode_turns[resolved] += 1
+
+
+def get_agent_mode_turn_stats() -> dict[str, int]:
+    """Snapshot of per-mode turn counts (P-41)."""
+    with _lock:
+        return dict(_agent_mode_turns)
+
+
 def clear_span_metrics() -> None:
     """Drop all accumulated span metrics (tests / explicit reset)."""
     with _lock:
@@ -61,3 +84,4 @@ def clear_span_metrics() -> None:
         _duration_sum.clear()
         _duration_count.clear()
         _duration_max.clear()
+        _agent_mode_turns.clear()

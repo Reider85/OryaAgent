@@ -112,8 +112,9 @@ def test_revision_chain_is_linear_with_single_head():
         "0004_multi_tenant_rls",
         "0005_ab_framework",
         "0006_llm_migration_framework",
+        "0007_agent_modes",
     }
-    assert script.get_heads() == ["0006_llm_migration_framework"]
+    assert script.get_heads() == ["0007_agent_modes"]
     assert revisions["0001_init"].down_revision is None
     assert revisions["0002_session_log_encryption"].down_revision == "0001_init"
     assert (
@@ -124,6 +125,7 @@ def test_revision_chain_is_linear_with_single_head():
     assert (
         revisions["0006_llm_migration_framework"].down_revision == "0005_ab_framework"
     )
+    assert revisions["0007_agent_modes"].down_revision == "0006_llm_migration_framework"
 
 
 def test_sql_files_revisions_and_version_modules_match_1to1():
@@ -152,6 +154,15 @@ def test_wrappers_contain_real_downgrade_ddl():
         encoding="utf-8"
     )
     assert "DROP EXTENSION IF EXISTS pgcrypto" in encryption
+
+
+def test_p41_wrapper_downgrade_drops_agent_mode_constraint_and_column():
+    wrapper = (VERSIONS_DIR / "0007_agent_modes.py").read_text(encoding="utf-8")
+    assert (
+        "ALTER TABLE sessions DROP CONSTRAINT IF EXISTS sessions_agent_mode_check"
+        in wrapper
+    )
+    assert "ALTER TABLE sessions DROP COLUMN IF EXISTS agent_mode" in wrapper
 
 
 def test_revisions_between_walks_chain_oldest_first():

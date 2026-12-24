@@ -16,6 +16,10 @@ CREATE TABLE IF NOT EXISTS sessions (
     model            TEXT,
     status           TEXT NOT NULL DEFAULT 'active'
                      CHECK (status IN ('active', 'closed', 'aborted')),
+    -- P-41: persistent agent mode (build / plan / architect); existing rows
+    -- receive 'build' via the column default.
+    agent_mode       TEXT NOT NULL DEFAULT 'build'
+                     CHECK (agent_mode IN ('architect', 'plan', 'build')),
     working_dir      TEXT,
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     last_activity_at TIMESTAMPTZ NOT NULL DEFAULT now(),

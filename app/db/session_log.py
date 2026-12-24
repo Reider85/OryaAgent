@@ -64,6 +64,7 @@ from langchain_core.messages import (
     ToolMessage,
 )
 
+from app.core.agent_modes import DEFAULT_AGENT_MODE, normalize_agent_mode
 from app.core.config import get_settings
 from app.core.observability.spans import ORYA_SPAN_KEY
 from app.db import get_asyncpg_pool
@@ -76,6 +77,9 @@ ROLES = frozenset({"system", "user", "assistant", "tool"})
 
 #: Allowed ``sessions.status`` values (mirrors the CHECK constraint in schema.sql).
 SESSION_STATUSES = frozenset({"active", "closed", "aborted"})
+
+#: Allowed ``sessions.agent_mode`` values (P-41, mirrors the CHECK constraint).
+SESSION_AGENT_MODES = frozenset({"architect", "plan", "build"})
 
 #: Seconds between projection passes in :func:`projection_worker`.
 PROJECTION_INTERVAL_S = 30.0
@@ -189,6 +193,8 @@ def _session_row(row: asyncpg.Record | None) -> dict | None:
     if row is None:
         return None
     data = dict(row)
+    # P-41: defensive default when an unmigrated database lacks the column.
+    data.setdefault("agent_mode", DEFAULT_AGENT_MODE)
     for key in ("created_at", "last_activity_at"):
         value = data.get(key)
         if value is not None:
@@ -203,6 +209,7 @@ async def create_session(
     provider: str | None = None,
     model: str | None = None,
     working_dir: str | None = None,
+    agent_mode: str = DEFAULT_AGENT_MODE,
     metadata: dict | None = None,
     experiment_id: str | None = None,
     experiment_variant: str | None = None,
@@ -211,22 +218,24 @@ async def create_session(
     """Insert a new ``sessions`` row (M-20) and return it.
 
     ``session_id`` is generated (uuid4) when not provided. The row is
-    inserted with ``status='active'``; ``metadata`` is stored as JSONB.
-    ``experiment_id`` / ``experiment_variant`` carry the sticky P-07
-    assignment and are returned by ``RETURNING *``.
+    inserted with ``status='active'`` and ``agent_mode`` (P-41, default
+    ``'build'``); ``metadata`` is stored as JSONB. ``experiment_id`` /
+    ``experiment_variant`` carry the sticky P-07 assignment and are returned
+    by ``RETURNING *``.
     """
+    mode = normalize_agent_mode(agent_mode)
     if pool is None:
         pool = await get_asyncpg_pool()
     sid = session_id or str(uuid.uuid4())
     payload = json.dumps(metadata) if metadata is not None else None
-    args: list[Any] = [sid, title, provider, model, working_dir, payload]
-    columns = "session_id, title, provider, model, working_dir, metadata"
-    values = "$1, $2, $3, $4, $5, COALESCE($6::jsonb, '{}'::jsonb)"
+    args: list[Any] = [sid, title, provider, model, working_dir, payload, mode]
+    columns = "session_id, title, provider, model, working_dir, metadata, agent_mode"
+    values = "$1, $2, $3, $4, $5, COALESCE($6::jsonb, '{}'::jsonb), $7"
     # P-07: reference the new columns only for an assigned session so an
     # unmigrated database keeps serving the default (experiments-off) path.
     if experiment_id is not None or experiment_variant is not None:
         columns += ", experiment_id, experiment_variant"
-        values += ", $7, $8"
+        values += ", $8, $9"
         args.extend([experiment_id, experiment_variant])
     row = await pool.fetchrow(
         f"INSERT INTO sessions ({columns}) VALUES ({values}) RETURNING *",
@@ -322,6 +331,30 @@ async def set_session_working_dir(
         "RETURNING *",
         session_id,
         working_dir,
+    )
+    return _session_row(row)
+
+
+async def set_session_agent_mode(
+    session_id: str,
+    agent_mode: str,
+    *,
+    pool: asyncpg.Pool | None = None,
+) -> dict | None:
+    """Update ``sessions.agent_mode`` (P-41) and return the updated row.
+
+    Returns ``None`` when the session does not exist. Raises ``ValueError``
+    for a mode outside the schema CHECK constraint.
+    """
+    mode = normalize_agent_mode(agent_mode)
+    if pool is None:
+        pool = await get_asyncpg_pool()
+    row = await pool.fetchrow(
+        "UPDATE sessions SET agent_mode = $2, last_activity_at = now() "
+        "WHERE session_id = $1 "
+        "RETURNING *",
+        session_id,
+        mode,
     )
     return _session_row(row)
 

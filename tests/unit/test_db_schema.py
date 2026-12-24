@@ -133,6 +133,23 @@ def test_p10_schema_has_migration_tables_and_snapshot_columns():
     assert "create table if not exists llm_migration_snapshots" in combined
 
 
+def test_p41_schema_and_migration_declare_agent_mode():
+    """P-41: persistent sessions.agent_mode with CHECK + DEFAULT in both places."""
+    sql = _schema_sql()
+    assert re.search(r"agent_mode\s+text\s+not\s+null\s+default\s+'build'", sql)
+    assert "check (agent_mode in ('architect', 'plan', 'build'))" in sql
+    migration = (
+        (MIGRATIONS_DIR / "0007_agent_modes.sql").read_text(encoding="utf-8").lower()
+    )
+    assert (
+        "alter table sessions add column if not exists agent_mode text not null "
+        "default 'build'" in migration
+    )
+    assert "pg_constraint" in migration
+    assert "sessions_agent_mode_check" in migration
+    assert "check (agent_mode in ('architect', 'plan', 'build'))" in migration
+
+
 def _migration_sql() -> str:
     return "\n".join(sql for _, sql in load_migrations()).lower()
 

@@ -129,6 +129,14 @@ def mode_api(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     async def _session(session_id, *args, **kwargs):
         return dict(state["session_row"], session_id=session_id)
 
+    async def _set_mode(session_id, agent_mode, *args, **kwargs):
+        state["session_row"]["agent_mode"] = agent_mode
+        return dict(state["session_row"], session_id=session_id)
+
+    async def _set_dir(session_id, working_dir, *args, **kwargs):
+        state["session_row"]["working_dir"] = working_dir
+        return dict(state["session_row"], session_id=session_id)
+
     async def _resolve_model(
         identity, requested_model, requested_provider, *, tier=None
     ):
@@ -148,6 +156,8 @@ def mode_api(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(api_sessions, "ensure_session", _noop)
     monkeypatch.setattr(api_sessions, "log_message", _noop)
     monkeypatch.setattr(api_sessions, "get_session", _session)
+    monkeypatch.setattr(api_sessions, "set_session_agent_mode", _set_mode)
+    monkeypatch.setattr(api_sessions, "set_session_working_dir", _set_dir)
     monkeypatch.setattr(api_sessions, "resolve_turn_model", _resolve_model)
     monkeypatch.setattr(api_sessions, "resolve_migration", _migration)
     return state
@@ -252,15 +262,21 @@ def test_pending_write_resume_in_plan_denies(client, mode_api, tmp_path: Path) -
     assert first.json()["pending_interrupt"]["tool"] == "write"
     assert not target.exists()
 
-    # P-41 will persist this on the sessions row; until then the row mock
-    # simulates the switch to plan between /messages and /resume.
-    mode_api["session_row"]["agent_mode"] = "plan"
+    # P-41: the switch is persisted through PATCH between /messages and /resume.
+    switched = client.patch("/sessions/mode-resume", json={"agent_mode": "plan"})
+    assert switched.status_code == 200
+    assert switched.json()["agent_mode"] == "plan"
+    assert any(s.span_type == "mode.switch" for s in get_span_buffer())
+
     resumed = client.post(
         "/sessions/mode-resume/resume",
         json={"decision": "allow", "permission_mode": "strict"},
     )
     assert resumed.status_code == 200
     assert resumed.json()["status"] == "ok"
+    assert resumed.json()["agent_mode"] == "plan"
+    loop_spans = [s for s in get_span_buffer() if s.span_type == "agent.loop"]
+    assert loop_spans and loop_spans[-1].attributes["agent.mode"] == "plan"
     assert _mode_denials()
     assert (
         "agent mode plan is read-only"

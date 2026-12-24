@@ -563,6 +563,7 @@ ToolCall → deny-list          → DENY   (always, wins over everything)
 ```
 
 - **Modes**: `strict` (default), `permissive`, `auto` (sandbox-only). Per-user overrides via `~/.orya/permissions.yml`.
+- **Agent modes (P-39…P-41)**: `build` (full access, default), `plan` (read-only research + `todo_write`, produces a step-by-step plan), `architect` (read-only exploration, produces a design with trade-offs). The mode is persisted on `sessions.agent_mode` (`0007_agent_modes`, `NOT NULL DEFAULT 'build'` with a CHECK constraint); set it on `POST /sessions` or switch it with `PATCH /sessions/{id}` (`{"agent_mode": "plan"}`). PATCH is a partial update based on the fields present in the body — `"working_dir": null` closes the project without touching the mode, an empty body is 400, an unknown mode is 422. The session row is the single source of truth: `/messages`, `/resume` and the SSE `done` frame all read/report `agent_mode` (DB degradation falls back to `build`). Read-only modes enforce an explicit tool allowlist and a fail-closed permission gate ahead of session/allow-list/mode rules.
 - **Fail-closed**: no checkpointer ⇒ `ask` = `deny`; unknown resume answer = `deny`; a mixed approve/refuse batch is wholly refused.
 - **Protected files** — changing `AGENTS.md` / `AGENT.md` / `CLAUDE.md` always requires explicit confirmation; "always" does not grant a persistent bypass.
 - **AGENTS.md loader** (`P-27`) — discovers workspace/global instructions, parses frontmatter, expands bounded `@file` references and trusted `` !`shell` `` substitutions, and injects the result into the system prompt via `ORYA_AGENTS_MD_*` settings.
@@ -643,10 +644,11 @@ agent_obs bridge ─┘                                      │
 | Span | Key attributes |
 | --- | --- |
 | `llm.call` | `gen_ai.*`, `cost.input_tokens`, `cost.output_tokens`, `cost.usd`, cache/pool attributes |
-| `agent.loop` / `agent.execute` / `agent.symbolic_shortcut` / `agent.tournament` / `agent.best_of_n` | turn id, model alias, tier, degraded flags |
+| `agent.loop` / `agent.execute` / `agent.symbolic_shortcut` / `agent.tournament` / `agent.best_of_n` | turn id, model alias, tier, degraded flags, `agent.mode` (P-41) |
 | `tool.call` / `tool.web_fetch` / `tool.web_search` / `tool.pkg` / `tool.sandbox` | tool name, args (PII-masked), `from_cache`, safety attributes |
 | `memory.write` / `memory.read` / `memory.search` / `memory.add` / `memory.delete` | file/session, bytes, hit counts (PII-masked) |
-| `agent.permission` / `permission.audit` | tool, decision (`allow`/`ask`/`deny`), reason |
+| `agent.permission` / `permission.audit` | tool, decision (`allow`/`ask`/`deny`), reason, `permission.mode`, `permission.agent_mode` |
+| `mode.switch` (P-41) | `session.id`, `mode.from`, `mode.to`, `agent.mode` on a successful `PATCH /sessions/{id}` |
 | `mcp.call` / `mcp.initialize` / `ukb.lookup` / `lsp.call` | server/tool, propagated trace headers, latency |
 | `batch.run` / `retrieval.*` / `predictive_planner.*` / `dfc.*` | feature-specific counters, strategy, compaction/heat metrics |
 | `acp.session` / `acp.prompt` / `acp.permission` | ACP protocol session and permission events |
@@ -680,7 +682,7 @@ A sidecar that fronts Langfuse and decides which traces to keep: `cost.over_budg
 
 ### Metrics
 
-`GET /metrics` exposes spend (`orya_llm_cost_usd_total`), router switches, span throughput and error rates (`orya_agent_spans_total`, `orya_agent_span_duration_ms_*`), cache hits/misses/evictions, pool health, tournament and best-of-N outcomes, predictive-planner accuracy and more. Per-tool cache stats: `GET /tools/cache-stats`.
+`GET /metrics` exposes spend (`orya_llm_cost_usd_total`), router switches, span throughput and error rates (`orya_agent_spans_total`, `orya_agent_span_duration_ms_*`), cache hits/misses/evictions, pool health, tournament and best-of-N outcomes, predictive-planner accuracy, per-mode turn counts (`orya_agent_mode_turns_total{mode}`), and more. Per-tool cache stats: `GET /tools/cache-stats`.
 
 ### Grafana dashboards
 
@@ -742,10 +744,10 @@ All endpoints are mounted under `/`. Health is always public; everything else re
 
 | Method | Path | Effect |
 | --- | --- | --- |
-| `POST` | `/sessions` | Create a session (provider/model overrides, experiment, workspace) |
+| `POST` | `/sessions` | Create a session (provider/model overrides, experiment, workspace, `agent_mode`) |
 | `GET` | `/sessions` | List sessions (paginated) |
 | `GET` | `/sessions/{id}` | Session metadata + typed messages |
-| `PATCH` | `/sessions/{id}` | Update session metadata / open workspace |
+| `PATCH` | `/sessions/{id}` | Partial update: switch `agent_mode` (`build`/`plan`/`architect`) and/or open/close `working_dir` |
 | `DELETE` | `/sessions/{id}` | Soft-delete the session |
 | `POST` | `/sessions/{id}/messages?stream=true` | Send a turn → JSON or SSE stream |
 | `POST` | `/sessions/{id}/resume?stream=true` | Answer an `interrupt` with `approve` / `deny` / `always` → JSON or SSE stream |
@@ -774,7 +776,7 @@ event: interrupt      data: {"tool": "bash", "args": {...}, "reason": "...", "la
 
 event: budget         data: {"spend_usd": 0.42, "budget_usd": 1.0, "model": "glm-4.5-flash", "degraded": true, "label": "final"}
 
-event: done           data: {"turn_id": "...", "status": "ok", "tokens_in": 1234, "tokens_out": 567, "cost_usd": 0.012, "stop_reason": null, "partial_results": true, "label": "final"}
+event: done           data: {"turn_id": "...", "status": "ok", "tokens_in": 1234, "tokens_out": 567, "cost_usd": 0.012, "stop_reason": null, "partial_results": true, "agent_mode": "build", "label": "final"}
 
 event: error          data: {"detail": "...", "label": "final"}
 ```
@@ -876,7 +878,7 @@ Local commands handled by the clients before a chat turn: `/learn`, `/memory`, `
 - **Runtime**: asyncpg pool — sessions, session log, memory audit log, experiments, LLM migrations, branches, RLS-scoped tables.
 - **Checkpoints**: a separate psycopg pool (`AsyncPostgresSaver`) — loop-bound singleton; checkpoint tables are created by `setup()`, not in `schema.sql`/Alembic.
 - **L1 memory**: SQLite FTS5 store at `ORYA_MEMORY_L1_DB` (optional SQLCipher key `ORYA_SQLCIPHER_KEY`) plus outbox table for L2 indexing.
-- **Schema**: `app/db/schema.sql` is canonical; Alembic orchestrates migrations (`alembic/versions/NNNN_name.py` wrap `app/db/migrations/NNNN_name.sql`). Current revisions: `0001_init`, `0002_session_log_encryption`, `0003_branch_schema`, `0004_multi_tenant_rls`, `0005_ab_framework`, `0006_llm_migration_framework`.
+- **Schema**: `app/db/schema.sql` is canonical; Alembic orchestrates migrations (`alembic/versions/NNNN_name.py` wrap `app/db/migrations/NNNN_name.sql`). Current revisions: `0001_init`, `0002_session_log_encryption`, `0003_branch_schema`, `0004_multi_tenant_rls`, `0005_ab_framework`, `0006_llm_migration_framework`, `0007_agent_modes`.
 - **All entry points** funnel through `app/db/migrate.py` (`make db-migrate`, `orya db migrate`, the compose `api` container).
 - **SQLAlchemy/Alembic** are imported only by `migrate.py`/`alembic/`; app code stays asyncpg-only.
 
