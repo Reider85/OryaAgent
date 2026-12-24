@@ -30,12 +30,17 @@ from typing import Any
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.tools import ToolException
 
+from app.core.agent_modes import (
+    agent_mode_scope,
+    current_agent_mode,
+    filter_tools_for_mode,
+)
 from app.core.config import get_settings
 from app.core.cost_tracker import get_cost_identity, get_cost_store, price_usd
 from app.core.dfc import DFC, dfc_scope, ensure_dfc
 from app.core.graph import build_graph
 from app.core.observability.spans import timed_span
-from app.core.permissions import get_policy
+from app.core.permissions import PermissionPolicy, get_policy
 from app.core.plan_events import emit_plan_event
 
 logger = logging.getLogger(__name__)
@@ -205,13 +210,34 @@ class SubagentRunner:
         return price_usd(model_name, 1500, 400)
 
     def _selected_tools(self) -> list[Any]:
+        """Child tools, always filtered by the active agent mode (P-40).
+
+        ``ORYA_SUBAGENT_ALLOWED_TOOLS`` widens the build-mode subset only;
+        read-only modes still forbid ``write``/``edit``/``bash`` and any
+        other tool outside ``READ_ONLY_TOOLS``.
+        """
+        mode = current_agent_mode()
         if self.tools is not None:
-            return list(self.tools)
+            return filter_tools_for_mode(list(self.tools), mode)
         from app.core.tools import get_tools
 
         allowed = set(SUBAGENT_DEFAULT_TOOLS)
         allowed.update(get_settings().subagent_allowed_tools_list)
-        return [tool for tool in get_tools() if getattr(tool, "name", "") in allowed]
+        selected = [
+            tool for tool in get_tools() if getattr(tool, "name", "") in allowed
+        ]
+        return filter_tools_for_mode(selected, mode)
+
+    @staticmethod
+    def _policy_for_mode(policy: Any, mode: str) -> Any:
+        """Ensure the child's policy enforces ``mode`` without mutating the parent."""
+        if policy is None:
+            return get_policy(agent_mode=mode)
+        if isinstance(policy, PermissionPolicy) and policy.agent_mode != mode:
+            child_policy = PermissionPolicy(policy.mode, mode, config=policy.config)
+            child_policy._session_allowed = set(policy.session_allowed_tools())
+            return child_policy
+        return policy
 
     def _selected_model(self) -> Any:
         if self.model is not None:
@@ -249,6 +275,7 @@ class SubagentRunner:
             raise ToolException("depth limit: subagents cannot spawn subagents")
 
         snapshot = self.dfc.snapshot()
+        mode = current_agent_mode()
         attrs: dict[str, Any] = {
             "subagent.depth": self.depth,
             "subagent.cost_usd": 0.0,
@@ -256,6 +283,7 @@ class SubagentRunner:
             "subagent.degraded": "false",
             "cost.over_budget": "false",
             "subagent.report_chars": 0,
+            "subagent.agent_mode": mode,
         }
         with timed_span(
             span_type="subagent.run",
@@ -299,13 +327,17 @@ class SubagentRunner:
                     tools,
                     model,
                     self.checkpointer,
-                    self.policy if self.policy is not None else get_policy(),
+                    self._policy_for_mode(self.policy, mode),
                     system_prompt_fn=lambda state, bound: [
                         SystemMessage(content=prompt)
                     ],
                     session_id=self.session_id,
                 )
-                with subagent_depth_scope(self.depth), dfc_scope(snapshot):
+                with (
+                    agent_mode_scope(mode),
+                    subagent_depth_scope(self.depth),
+                    dfc_scope(snapshot),
+                ):
                     result = await graph.ainvoke(
                         {"messages": [HumanMessage(content=description)]},
                         {

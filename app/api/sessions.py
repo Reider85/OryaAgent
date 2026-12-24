@@ -87,6 +87,12 @@ from app.core.agent import (
     stream_resume,
     stream_turn,
 )
+from app.core.agent_modes import (
+    DEFAULT_AGENT_MODE,
+    agent_mode_scope,
+    normalize_agent_mode,
+    set_agent_mode,
+)
 from app.core.agents_md.api import parse_agents_md, parse_options_for_workspace
 from app.core.agents_md.context import agents_md_scope
 from app.core.branch_manager import get_branch_manager
@@ -151,8 +157,8 @@ router = APIRouter(prefix="/sessions", tags=["sessions"])
 
 #: Process-wide per-session permission policies (M-13 session allowlist
 #: lifetime). Keyed by session_id → ``(settings key, policy)``; recreated
-#: on process restart. The settings key is ``(mode, allow_list)`` — a
-#: change rebuilds the policy and carries the session allowlist over.
+#: on process restart. The settings key is ``(mode, allow_list, agent_mode)``
+#: — a change rebuilds the policy and carries the session allowlist over.
 _session_policies: dict[str, tuple[tuple[Any, ...], PermissionPolicy]] = {}
 
 #: SSE response headers: no buffering anywhere in the chain (M-24).
@@ -264,24 +270,40 @@ def _policy_for(
     session_id: str,
     mode: str | None = None,
     allow_list: list[str] | None = None,
+    agent_mode: str = DEFAULT_AGENT_MODE,
 ) -> PermissionPolicy:
     """Return the cached per-session policy for the requested settings.
 
     Created on first use; rebuilt when the client changes the permission
-    mode or allow-list, with the M-13 session allowlist carried over so
-    «don't ask again» decisions survive a settings edit.
+    mode, allow-list or agent mode (P-40), with the M-13 session allowlist
+    carried over so «don't ask again» decisions survive a settings edit.
+    The read-only agent-mode gate still wins over the carried allowlist.
     """
-    key: tuple[Any, ...] = (mode, tuple(allow_list or ()))
+    key: tuple[Any, ...] = (
+        mode,
+        tuple(allow_list or ()),
+        normalize_agent_mode(agent_mode),
+    )
     cached = _session_policies.get(session_id)
     if cached is not None and cached[0] == key:
         return cached[1]
 
-    policy = build_policy(mode, allow_patterns=allow_list or ())
+    policy = build_policy(mode, allow_patterns=allow_list or (), agent_mode=agent_mode)
     if cached is not None:
         for tool in cached[1].session_allowed_tools():
             policy.record_session_allow(tool)
     _session_policies[session_id] = (key, policy)
     return policy
+
+
+def _agent_mode_from_row(session_row: dict | None) -> str:
+    """Read the session's agent mode (P-41 column, absent until then → build)."""
+    try:
+        return normalize_agent_mode(
+            (session_row or {}).get("agent_mode") or DEFAULT_AGENT_MODE
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 async def _resolve_workspace(
@@ -334,6 +356,24 @@ async def _stream_in_workspace(
             yield event
     finally:
         set_workspace(None)
+
+
+async def _stream_in_agent_mode(
+    events: AsyncIterator[Any], agent_mode: str
+) -> AsyncIterator[Any]:
+    """Bind ``agent_mode`` for the whole SSE stream (P-40).
+
+    Same reason and reset contract as :func:`_stream_in_workspace`: the
+    response body is iterated *after* the endpoint returned, so the
+    ContextVar must be bound inside the async generator. Subagents and
+    tools spawned by this turn inherit the read-only mode through it.
+    """
+    set_agent_mode(agent_mode)
+    try:
+        async for event in events:
+            yield event
+    finally:
+        set_agent_mode(None)
 
 
 async def _stream_with_cost_identity(
@@ -854,6 +894,7 @@ def _build_graph_or_raise(
     policy: Any | None = None,
     system_prompt_fn: Callable[..., Any] | None = None,
     tool_choice: str | None = None,
+    agent_mode: str = DEFAULT_AGENT_MODE,
 ) -> Any:
     """Assemble the session graph, mapping failures to HTTP errors.
 
@@ -871,6 +912,10 @@ def _build_graph_or_raise(
         kwargs["system_prompt_fn"] = system_prompt_fn
     if tool_choice is not None:
         kwargs["tool_choice"] = tool_choice
+    # Build has no mode-specific graph behaviour; pass only non-default modes
+    # so legacy/simple build_session_graph doubles stay compatible.
+    if normalize_agent_mode(agent_mode) != DEFAULT_AGENT_MODE:
+        kwargs["agent_mode"] = agent_mode
     try:
         return build_session_graph(session_id, checkpointer, **kwargs)
     except ValueError as exc:
@@ -984,6 +1029,7 @@ async def post_message(
         soft=stream,
     )
     degraded = bool(degraded or ws_degraded)
+    agent_mode = _agent_mode_from_row(session_row)
 
     checkpointer, ck_degraded = await resolve_checkpointer()
     degraded = bool(degraded or ck_degraded)
@@ -1022,9 +1068,12 @@ async def post_message(
         checkpointer,
         model=selection.model,
         provider=effective_provider,
-        policy=_policy_for(session_id, body.permission_mode, body.allow_list),
+        policy=_policy_for(
+            session_id, body.permission_mode, body.allow_list, agent_mode=agent_mode
+        ),
         system_prompt_fn=prompt_fn,
         tool_choice=slash.tool_choice if slash else None,
+        agent_mode=agent_mode,
     )
     config = default_run_config(session_id)
     # P-11: start the isolated shadow run before the primary turn so the two
@@ -1041,12 +1090,17 @@ async def post_message(
     primary_started = time.time()
 
     if stream:
-        events = _stream_with_cost_identity(
-            _stream_in_workspace(stream_turn(graph, body.content, config), workspace),
-            identity,
-            _tenant_id(request),
-            epoch=turn_epoch,
-            migration=migration,
+        events = _stream_in_agent_mode(
+            _stream_with_cost_identity(
+                _stream_in_workspace(
+                    stream_turn(graph, body.content, config), workspace
+                ),
+                identity,
+                _tenant_id(request),
+                epoch=turn_epoch,
+                migration=migration,
+            ),
+            agent_mode,
         )
 
         async def record_stream(status: str) -> None:
@@ -1081,6 +1135,7 @@ async def post_message(
 
     try:
         with (
+            agent_mode_scope(agent_mode),
             workspace_scope(workspace),
             with_cost_identity(identity),
             with_current_tenant(_tenant_id(request)),
@@ -1144,6 +1199,7 @@ async def post_resume(
         session_row.get("working_dir"),
         soft=stream,
     )
+    agent_mode = _agent_mode_from_row(session_row)
 
     checkpointer, ck_degraded = await resolve_checkpointer()
     degraded = bool(ws_degraded or ck_degraded)
@@ -1182,9 +1238,12 @@ async def post_resume(
         checkpointer,
         model=selection.model,
         provider=effective_provider,
-        policy=_policy_for(session_id, body.permission_mode, body.allow_list),
+        policy=_policy_for(
+            session_id, body.permission_mode, body.allow_list, agent_mode=agent_mode
+        ),
         system_prompt_fn=prompt_fn,
         tool_choice=slash.tool_choice if slash else None,
+        agent_mode=agent_mode,
     )
     config = default_run_config(session_id)
 
@@ -1201,12 +1260,15 @@ async def post_resume(
 
     if stream:
         degraded |= await _soft_db(log_message(session_id, "system", permission_log))
-        events = _stream_with_cost_identity(
-            _stream_in_workspace(stream_resume(graph, answer, config), workspace),
-            identity,
-            _tenant_id(request),
-            epoch=turn_epoch,
-            migration=migration,
+        events = _stream_in_agent_mode(
+            _stream_with_cost_identity(
+                _stream_in_workspace(stream_resume(graph, answer, config), workspace),
+                identity,
+                _tenant_id(request),
+                epoch=turn_epoch,
+                migration=migration,
+            ),
+            agent_mode,
         )
 
         async def record_stream(status: str) -> None:
@@ -1228,6 +1290,7 @@ async def post_resume(
 
     try:
         with (
+            agent_mode_scope(agent_mode),
             workspace_scope(workspace),
             with_cost_identity(identity),
             with_current_tenant(_tenant_id(request)),

@@ -33,6 +33,7 @@ from app.core.agent import (
     stream_resume,
     stream_turn,
 )
+from app.core.agent_modes import current_agent_mode
 from app.core.graph import default_run_config
 from app.core.observability.spans import timed_span
 from app.core.permissions import build_policy
@@ -271,7 +272,7 @@ class ACPSessionAdapter:
 
     def _policy_or_default(self) -> Any:
         if self._policy is None:
-            self._policy = build_policy(None)
+            self._policy = build_policy(None, agent_mode=current_agent_mode())
         return self._policy
 
     async def _authorize(self, tool: str, args: Mapping[str, Any]) -> None:

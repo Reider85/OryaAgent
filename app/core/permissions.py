@@ -10,8 +10,10 @@ UI (M-16) answers with ``resume_command("approve" | "deny" | "always")``.
 Decision tree (ADR-004, `analytics/spec/ADR-004-permissions-default-ask.md`)::
 
     ToolCall -> deny-list          -> DENY   (always, wins over everything)
+             -> agent-mode gate     -> DENY   (plan/architect read-only, P-40)
+             -> global safety gates -> DENY/ASK (chmod, git, web_fetch, pkg)
              -> session allowlist  -> ALLOW  ("don't ask again" this session)
-             -> allow-list         -> ALLOW  (bypasses the mode)
+             -> allow-list         -> ALLOW  (bypasses the permission mode)
               -> mode               -> strict:    ask on write/edit/bash
                                       permissive: ask on bash with rm/mv/sudo
                                       auto:       allow, except sensitive paths
@@ -54,6 +56,11 @@ from typing import Any, Literal
 
 import yaml
 
+from app.core.agent_modes import (
+    DEFAULT_AGENT_MODE,
+    mode_allows_tool,
+    normalize_agent_mode,
+)
 from app.core.agents_md.confinement import is_protected_file
 from app.core.config import Settings, get_settings
 from app.core.observability.spans import emit_span
@@ -468,14 +475,18 @@ class PermissionPolicy:
     single-call convenience wrapper from PROMPT_MVP M-13.
 
     Args:
-        mode: ``"strict"`` or ``"permissive"``; defaults to the
-            ``permission_policy`` setting.
+        mode: ``"strict"`` / ``"permissive"`` / ``"auto"`` permission policy;
+            defaults to the ``permission_policy`` setting.
+        agent_mode: ``"build"`` / ``"plan"`` / ``"architect"`` agent mode
+            (P-40). Kept separate from ``mode``: read-only modes add a
+            fail-closed gate before session/allow-list/mode rules.
         config: Rule lists; defaults to ``permissions_path`` on disk.
     """
 
     def __init__(
         self,
         mode: str | None = None,
+        agent_mode: str = DEFAULT_AGENT_MODE,
         *,
         config: PermissionConfig | None = None,
     ) -> None:
@@ -486,10 +497,34 @@ class PermissionPolicy:
                 f"Unknown permission mode {mode!r}; expected one of {PERMISSION_MODES}"
             )
         self.mode = mode
+        self.agent_mode = normalize_agent_mode(agent_mode)
         if config is None:
             config = PermissionConfig.load(get_settings().permissions_path)
         self.config = config
         self._session_allowed: set[str] = set()
+
+    def _read_only_denial(self, name: str, git_subcommand: str) -> Decision | None:
+        """P-40 agent-mode gate: deny anything a read-only mode forbids.
+
+        ``None`` means the call is compatible with the active agent mode and
+        must continue through the remaining safety/permission gates. The
+        explicit allowlist lives in ``app.core.agent_modes``; ``git`` is
+        special-cased because read-only modes allow only its read subcommands.
+        """
+        if self.agent_mode == DEFAULT_AGENT_MODE:
+            return None
+        suffix = f"agent mode {self.agent_mode} is read-only"
+        if name == "git":
+            if git_subcommand in GIT_READ_ONLY_SUBCOMMANDS:
+                return None
+            return Decision(
+                "deny", f"git {git_subcommand or '(missing)'} is not allowed: {suffix}"
+            )
+        if name == "pkg":
+            return Decision("deny", f"pkg is not allowed: {suffix}")
+        if not mode_allows_tool(self.agent_mode, name):
+            return Decision("deny", f"{name} is not allowed: {suffix}")
+        return None
 
     def check(
         self,
@@ -505,17 +540,10 @@ class PermissionPolicy:
         name = str(tool_call.get("name", ""))
         args = tool_call.get("args") or {}
         git_subcommand = str(args.get("subcommand", "")) if name == "git" else ""
-
-        # 1. Explicit user commands never interrupt (PROMPT_MVP M-13).
-        if name in TRUSTED_TOOLS or name.startswith(TRUSTED_PREFIXES):
-            decision = Decision("allow", "explicit user command")
-            # A-03: Emit permission audit span for trusted tools
-            self._emit_permission_span(name, decision, "")
-            return decision
-
         text = _rule_text(name, args)
+        mode_denial = self._read_only_denial(name, git_subcommand)
 
-        # 2. Deny-list wins over everything, including the session allowlist.
+        # 1. Deny-list wins over everything, including the session allowlist.
         for rule in self.config.deny_rules:
             if rule.matches(name, text):
                 logger.info("Permission deny: %s matched %r", name, rule.pattern)
@@ -525,6 +553,24 @@ class PermissionPolicy:
                 # A-03: Emit permission audit span for deny (with security incident)
                 self._emit_permission_span(name, decision, text)
                 return decision
+
+        # 2. Explicit user commands never interrupt (PROMPT_MVP M-13), but
+        # cannot bypass the P-40 agent-mode gate either.
+        if name in TRUSTED_TOOLS or name.startswith(TRUSTED_PREFIXES):
+            if mode_denial is not None:
+                self._emit_permission_span(name, mode_denial, text, mode_reason=True)
+                return mode_denial
+            decision = Decision("allow", "explicit user command")
+            # A-03: Emit permission audit span for trusted tools
+            self._emit_permission_span(name, decision, "")
+            return decision
+
+        # P-40: agent-mode gate — before every non-deny-rule safety gate,
+        # session allowlist, allow-list and permission-mode rules. Read-only
+        # tools fall through to the existing gates below.
+        if mode_denial is not None:
+            self._emit_permission_span(name, mode_denial, text, mode_reason=True)
+            return mode_denial
 
         if name == "chmod" and (
             not chmod_mode_allowed(str(args.get("mode", "")))
@@ -540,12 +586,6 @@ class PermissionPolicy:
             decision = Decision("deny", "unsafe git option (P-36)")
             self._emit_permission_span(name, decision, text)
             return decision
-        if name == "git" and git_subcommand in GIT_NETWORK_SUBCOMMANDS:
-            decision = Decision(
-                "ask", "git network operation requires approval (P-36)", no_persist=True
-            )
-            self._emit_permission_span(name, decision, text)
-            return decision
 
         # P-33: a configured domain allowlist wins over session/allow rules —
         # an unknown host goes through the human node (approval is per-call).
@@ -558,12 +598,22 @@ class PermissionPolicy:
             self._emit_permission_span(name, decision, text)
             return decision
 
-        # P-37: model-supplied indexes/registries are always denied and
-        # install/audit always ask (no session persistence), like network git.
+        # P-37: model-supplied indexes/registries are always denied.
         if name == "pkg" and PKG_UNSAFE_ARGS_RE.search(text):
             decision = Decision("deny", "unsafe package index option (P-37)")
             self._emit_permission_span(name, decision, text)
             return decision
+
+        # P-36: git network operations ask by default in every mode unless an
+        # explicit allow rule (or a session approval) covered them above.
+        if name == "git" and git_subcommand in GIT_NETWORK_SUBCOMMANDS:
+            decision = Decision(
+                "ask", "git network operation requires approval (P-36)", no_persist=True
+            )
+            self._emit_permission_span(name, decision, text)
+            return decision
+
+        # P-37: install/audit always ask (no session persistence).
         if name == "pkg" and str(args.get("action", "")) in PKG_APPROVAL_ACTIONS:
             decision = Decision(
                 "ask", "pkg install/audit requires approval (P-37)", no_persist=True
@@ -651,7 +701,12 @@ class PermissionPolicy:
         return decision.action == "ask"
 
     def _emit_permission_span(
-        self, tool_name: str, decision: Decision, text: str
+        self,
+        tool_name: str,
+        decision: Decision,
+        text: str,
+        *,
+        mode_reason: bool = False,
     ) -> None:
         """Emit agent.permission span (A-03 audit-log spans)."""
         try:
@@ -664,10 +719,14 @@ class PermissionPolicy:
                 "permission.action": decision.action,
                 "permission.reason": decision.reason,
                 "permission.mode": self.mode,
+                "permission.agent_mode": self.agent_mode,
             }
+            # P-40: distinguish a read-only agent-mode denial from a deny-rule.
+            if mode_reason:
+                attributes["permission.mode_reason"] = "true"
 
             # A-03: security.incident=true on deny-rule matches
-            if decision.action == "deny":
+            if decision.action == "deny" and not mode_reason:
                 # Check if deny came from a deny-rule (not just mode)
                 for rule in self.config.deny_rules:
                     if rule.matches(tool_name, text):
@@ -719,18 +778,20 @@ def _resolve_mode(mode: str | None, settings: Settings) -> str:
 def get_policy(
     mode: str | None = None,
     *,
+    agent_mode: str = DEFAULT_AGENT_MODE,
     config_path: Path | None = None,
 ) -> PermissionPolicy:
     """Build the permission policy from the settings (M-13 entry point)."""
     settings = get_settings()
     config = PermissionConfig.load(config_path or settings.permissions_path)
-    return PermissionPolicy(_resolve_mode(mode, settings), config=config)
+    return PermissionPolicy(_resolve_mode(mode, settings), agent_mode, config=config)
 
 
 def build_policy(
     mode: str | None = None,
     *,
     allow_patterns: Sequence[str] = (),
+    agent_mode: str = DEFAULT_AGENT_MODE,
     config_path: Path | None = None,
 ) -> PermissionPolicy:
     """Build a policy from settings plus per-client overrides (M-17/M-24).
@@ -742,6 +803,9 @@ def build_policy(
     and ``allow_patterns`` adds extra
     ``tool="*"`` allow rules on top of ``~/.orya/permissions.yml`` — the
     «Allow List» textarea of the settings panel.
+
+    ``agent_mode`` (P-40) selects the read-only mode gate independently of
+    ``mode``; ``build`` keeps the pre-P-40 behaviour.
 
     Returns a full :class:`PermissionPolicy` (the ``PolicyLike`` the
     graph consumes).
@@ -765,4 +829,4 @@ def build_policy(
             allow_rules=[*config.allow_rules, *extra],
             deny_rules=config.deny_rules,
         )
-    return PermissionPolicy(resolved, config=config)
+    return PermissionPolicy(resolved, agent_mode, config=config)

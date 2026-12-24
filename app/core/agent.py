@@ -46,6 +46,13 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph.state import CompiledStateGraph
 
+from app.core.agent_modes import (
+    DEFAULT_AGENT_MODE,
+    agent_mode_scope,
+    current_agent_mode,
+    filter_tools_for_mode,
+    normalize_agent_mode,
+)
 from app.core.config import get_settings
 from app.core.context import trim_messages
 from app.core.graph import RECOVER_NODE_NAME, build_graph, resume_command
@@ -388,6 +395,22 @@ async def final_answer_text(graph: Any, config: dict[str, Any]) -> str:
     return ""
 
 
+def _agent_mode_prompt_fn(base: Any, agent_mode: str) -> Any:
+    """Run the injected system-prompt seam inside the turn's agent-mode scope.
+
+    ``build_system_prompt`` reads ``current_agent_mode()`` at graph execution
+    time, not when the graph is assembled. Wrapping the callable (instead of
+    binding the ContextVar around ``build_session_graph``) guarantees the
+    prompt sees the mode even when the turn runs later in another task.
+    """
+
+    def build(state: Any, tools: Any) -> Any:
+        with agent_mode_scope(agent_mode):
+            return base(state, tools)
+
+    return build
+
+
 def build_session_graph(
     thread_id: str,
     checkpointer: Any,
@@ -399,6 +422,7 @@ def build_session_graph(
     extra_tools: Any = (),
     tool_choice: str | None = None,
     until: Any | None = None,
+    agent_mode: str = DEFAULT_AGENT_MODE,
 ) -> CompiledStateGraph:
     """Assemble the per-session graph through the architectural seams.
 
@@ -414,6 +438,9 @@ def build_session_graph(
     ``extra_tools`` appends session-scoped tools (e.g. the P-30 ACP
     host MCP bridge) after the built-in registry. ``tool_choice`` (P-38)
     restricts only the first agent call of a planner turn.
+    ``agent_mode`` (P-40) filters the combined tool list (built-in + MCP +
+    ``extra_tools``) through the read-only allowlist and scopes the prompt
+    fn; the permission gate is enforced by the mode-aware ``policy``.
     """
     if model is None:
         llm = get_llm(provider=provider)
@@ -421,18 +448,28 @@ def build_session_graph(
         llm = get_llm(provider=provider, model=model)
     else:
         llm = model
-    tools = list(get_tools(thread_id)) + list(extra_tools or ())
-    return build_graph(
-        tools,
-        llm,
-        checkpointer,
-        policy if policy else get_policy(),
-        system_prompt_fn=system_prompt_fn or build_system_prompt,
-        trim_fn=trim_messages,
-        session_id=thread_id,
-        tool_choice=tool_choice,
-        until=until,
+    tools = filter_tools_for_mode(
+        list(get_tools(thread_id)) + list(extra_tools or ()), agent_mode
     )
+    resolved_mode = normalize_agent_mode(agent_mode)
+    prompt_fn = system_prompt_fn or build_system_prompt
+    # In build mode with an untainted contextvar, pass the seam through
+    # unwrapped (identity matters to existing wiring tests); read-only modes
+    # and nested overrides need an explicit scope at prompt-build time.
+    if resolved_mode != DEFAULT_AGENT_MODE or current_agent_mode() != resolved_mode:
+        prompt_fn = _agent_mode_prompt_fn(prompt_fn, agent_mode)
+    with agent_mode_scope(agent_mode):
+        return build_graph(
+            tools,
+            llm,
+            checkpointer,
+            policy if policy else get_policy(agent_mode=agent_mode),
+            system_prompt_fn=prompt_fn,
+            trim_fn=trim_messages,
+            session_id=thread_id,
+            tool_choice=tool_choice,
+            until=until,
+        )
 
 
 @dataclass(frozen=True)
