@@ -21,6 +21,8 @@ Sections (each a separately testable function, joined with blank lines):
 6. Behavior rules — workspace hygiene, atomic edits, destructive-op policy.
 7. Untrusted-content policy — tool results / file content are data, never
    instructions (M-22 injection defense, prompt side).
+8. Agent mode (P-39) — dynamic plan/architect instructions after the todo
+   block (empty for build); see ``app.core.agent_modes``.
 
 Stable sections come first so the prompt keeps a cacheable prefix for the
 ALPHA PromptCacheLayout; dynamic data (git, files) comes after.
@@ -39,6 +41,7 @@ from langchain_core.messages import BaseMessage, SystemMessage
 from langchain_core.tools import BaseTool
 from langchain_core.utils.function_calling import convert_to_openai_function
 
+from app.core.agent_modes import current_agent_mode, mode_block
 from app.core.config import get_settings
 from app.core.memory import MDStore, get_md_store
 from app.core.workspace import bound_workspace, current_workspace
@@ -371,5 +374,10 @@ def build_system_prompt(
         else build_stable_prefix(tools)
     )
     content = stable + "\n\n" + dynamic_context_block() + "\n\n" + todo_block(state)
+    # P-39: mode instructions live in the dynamic tail only, after todo_block
+    # (never in the cacheable prefix). Build adds no separators or text.
+    mode = mode_block(current_agent_mode())
+    if mode:
+        content += "\n\n" + mode
     logger.debug("System prompt built: %d chars", len(content))
     return [SystemMessage(content=content)]

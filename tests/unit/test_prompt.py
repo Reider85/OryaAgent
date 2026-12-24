@@ -8,6 +8,7 @@ import pytest
 from langchain_core.messages import SystemMessage
 from langchain_core.tools import tool
 
+from app.core.agent_modes import agent_mode_scope
 from app.core.agents_md.context import agents_md_scope
 from app.core.agents_md.models import ParseResult
 from app.core.config import clear_settings_cache
@@ -16,13 +17,17 @@ from app.core.prompt import (
     MEMORY_BLOCK_MAX_CHARS,
     agents_md_block,
     behavior_rules_block,
+    build_stable_prefix,
     build_system_prompt,
+    dynamic_context_block,
     format_memory_block,
     identity_block,
     lsp_capabilities_block,
     memory_retrieval_block,
+    mode_block,
     project_context_block,
     stable_project_context_block,
+    todo_block,
     tool_descriptions,
     untrusted_content_policy_block,
 )
@@ -300,3 +305,59 @@ def test_agents_md_block_is_in_the_stable_prefix():
     assert content.index("# Project Context") < content.index(
         "# Repository Instructions"
     )
+
+
+def test_mode_block_build_is_empty_and_prompt_unchanged():
+    """P-39: build adds no mode instructions or extra separators."""
+    state = {"messages": [], "todo": [{"id": "1", "status": "pending", "content": "x"}]}
+    baseline = build_system_prompt(state, [echo])[0].content
+    expected = (
+        build_stable_prefix([echo])
+        + "\n\n"
+        + dynamic_context_block()
+        + "\n\n"
+        + todo_block(state)
+    )
+
+    assert mode_block("build") == ""
+    assert baseline == expected
+    with agent_mode_scope("build"):
+        assert build_system_prompt(state, [echo])[0].content == expected
+    assert "# Agent Mode:" not in baseline
+
+
+def test_stable_prefix_identical_across_agent_modes():
+    """P-39 / P-09: mode changes never invalidate the cacheable prefix."""
+    prefixes = []
+    for mode in ("build", "plan", "architect"):
+        with agent_mode_scope(mode):
+            prefixes.append(build_stable_prefix([echo]))
+
+    assert prefixes[0] == prefixes[1] == prefixes[2]
+
+
+def test_mode_block_appended_to_dynamic_tail_after_todo():
+    """P-39: mode instructions appear only after todo_block."""
+    state = {"messages": [], "todo": [{"id": "1", "status": "pending", "content": "x"}]}
+    base = build_system_prompt(state, [echo])[0].content
+
+    for mode in ("plan", "architect"):
+        with agent_mode_scope(mode):
+            content = build_system_prompt(state, [echo])[0].content
+            block = mode_block(mode)
+        assert content == base + "\n\n" + block
+        assert content.index(todo_block(state)) < content.index("# Agent Mode:")
+        assert block not in build_stable_prefix([echo])
+
+
+def test_mode_block_in_prompt_follows_nested_scopes():
+    state = {"messages": []}
+    with agent_mode_scope("plan"):
+        content = build_system_prompt(state, [echo])[0].content
+        assert mode_block("plan") in content
+        with agent_mode_scope("architect"):
+            nested = build_system_prompt(state, [echo])[0].content
+            assert mode_block("architect") in nested
+            assert mode_block("plan") not in nested
+        assert mode_block("plan") in build_system_prompt(state, [echo])[0].content
+    assert "# Agent Mode:" not in build_system_prompt(state, [echo])[0].content
