@@ -1,11 +1,14 @@
-"""Unit tests for the P-30 ACP adapter helpers and permission bridge."""
+"""Unit tests for the P-30 ACP adapter helpers and P-44 mode gate."""
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from app.acp import adapter as acp_adapter
 from app.acp.adapter import (
     ACPSessionAdapter,
     extract_prompt_text,
@@ -17,6 +20,21 @@ from app.acp.adapter import (
 )
 from app.acp.metrics import get_acp_stats, reset_acp_stats
 from app.core.agent import PendingInterrupt
+from app.core.config import clear_settings_cache
+from app.core.permissions import PermissionConfig, PermissionPolicy
+
+
+@pytest.fixture(autouse=True)
+def _isolated_acp_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """Keep repo .env and inherited ORYA_* out of policy defaults."""
+    for name in list(os.environ):
+        if name.startswith("ORYA_"):
+            monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ORYA_CONFIG_PATH", str(tmp_path / "config.yaml"))
+    clear_settings_cache()
+    yield
+    clear_settings_cache()
 
 
 def test_tool_kind_mapping() -> None:
@@ -219,3 +237,97 @@ async def test_write_text_file_host_callback_after_permission(tmp_path: Path) ->
 
     await adapter.write_text_file("a.py", "x")
     assert calls == ["session/request_permission", "fs/write_text_file"]
+
+
+# --- P-44: per-session agent mode --------------------------------------------
+
+
+def test_agent_mode_defaults_to_build_and_set_agent_mode_preserves_policy(
+    tmp_path: Path,
+) -> None:
+    policy = PermissionPolicy("strict", config=PermissionConfig.default())
+    adapter = ACPSessionAdapter("s-mode", tmp_path, graph=object(), policy=policy)
+    assert adapter.agent_mode == "build"
+    assert adapter._policy is policy
+
+    adapter.set_agent_mode("plan")
+    assert adapter.agent_mode == "plan"
+    assert isinstance(adapter._policy, PermissionPolicy)
+    assert adapter._policy.agent_mode == "plan"
+    assert adapter._policy.mode == "strict"  # permission policy axis untouched
+    assert adapter._policy.config is policy.config
+    assert adapter._graph is None  # next prompt rebuilds with the read-only filter
+
+    with pytest.raises(ValueError):
+        adapter.set_agent_mode("yolo")
+    assert adapter.agent_mode == "plan"
+
+    with pytest.raises(ValueError):
+        ACPSessionAdapter("s-bad", tmp_path, agent_mode="yolo")
+
+
+@pytest.mark.parametrize("mode", ["plan", "architect"])
+async def test_read_only_mode_denies_host_write_and_terminal(
+    tmp_path: Path, mode: str
+) -> None:
+    calls: list[str] = []
+
+    async def _client_call(method: str, params: dict, timeout: float) -> dict:
+        calls.append(method)
+        return {"outcome": {"outcome": "selected", "optionId": "allow_once"}}
+
+    policy = PermissionPolicy("permissive", mode, config=PermissionConfig.default())
+    # Session allowlist / permissive policy must not bypass the mode gate.
+    policy._session_allowed.update({"write", "bash"})
+    adapter = ACPSessionAdapter(
+        "s-ro", tmp_path, graph=object(), policy=policy, client_call=_client_call
+    )
+    adapter.set_client_capabilities({"fs": {"writeTextFile": True}, "terminal": True})
+
+    with pytest.raises(PermissionError, match="read-only"):
+        await adapter.write_text_file("a.py", "x")
+    with pytest.raises(PermissionError, match="read-only"):
+        await adapter.terminal_run("echo hi")
+    assert calls == []
+
+
+async def test_build_mode_restores_host_write_after_switch(tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    async def _client_call(method: str, params: dict, timeout: float) -> dict:
+        calls.append(method)
+        if method == "session/request_permission":
+            return {"outcome": {"outcome": "selected", "optionId": "allow_once"}}
+        return {}
+
+    adapter = ACPSessionAdapter(
+        "s-switch", tmp_path, graph=object(), client_call=_client_call
+    )
+    adapter.set_client_capabilities({"fs": {"writeTextFile": True}})
+    adapter.set_agent_mode("plan")
+    with pytest.raises(PermissionError):
+        await adapter.write_text_file("a.py", "x")
+
+    adapter.set_agent_mode("build")
+    await adapter.write_text_file("a.py", "x")
+    assert calls == ["session/request_permission", "fs/write_text_file"]
+
+
+async def test_ensure_graph_passes_current_agent_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[str] = []
+
+    def _fake_build_session_graph(_thread_id: Any, _checkpointer: Any, **kwargs: Any):
+        seen.append(kwargs["agent_mode"])
+        return object()
+
+    monkeypatch.setattr(acp_adapter, "build_session_graph", _fake_build_session_graph)
+    policy = PermissionPolicy("strict", config=PermissionConfig.default())
+    adapter = ACPSessionAdapter(
+        "s-graph", tmp_path, checkpointer=object(), policy=policy
+    )
+    assert await adapter._ensure_graph() is not None
+    adapter.set_agent_mode("architect")
+    assert await adapter._ensure_graph() is not None
+    assert seen == ["build", "architect"]

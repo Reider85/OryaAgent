@@ -1,4 +1,4 @@
-"""ACP session adapter: bridge ACP sessions onto the LangGraph agent (P-30).
+"""ACP session adapter: bridge ACP sessions onto the LangGraph agent (P-30, P-44).
 
 An ACP session is 1:1 with a checkpoint thread: the host supplies a
 ``cwd`` and the adapter builds the same graph the FastAPI ``/sessions``
@@ -9,6 +9,9 @@ Design invariants from the PROD prompt:
 
 * every session gets its own immutable DFC snapshot (never the live
   ``DFC`` singleton);
+* each session carries its own agent mode (``build``/``plan``/``architect``,
+  P-44); switching it rebuilds the policy and graph, and read-only modes
+  close the host-backed write/terminal callbacks before any permission ask;
 * permission pauses are answered by the host through
   ``session/request_permission`` and are **fail-closed** — unknown,
   cancelled or timed-out answers resume with ``"deny"``;
@@ -33,10 +36,15 @@ from app.core.agent import (
     stream_resume,
     stream_turn,
 )
-from app.core.agent_modes import current_agent_mode
+from app.core.agent_modes import (
+    DEFAULT_AGENT_MODE,
+    agent_mode_scope,
+    mode_allows_tool,
+    normalize_agent_mode,
+)
 from app.core.graph import default_run_config
 from app.core.observability.spans import timed_span
-from app.core.permissions import build_policy
+from app.core.permissions import PermissionPolicy, build_policy
 from app.core.plan_events import acp_plan_entries
 from app.core.workspace import open_workspace, workspace_scope
 from app.mcp.bridge import build_mcp_tools
@@ -217,9 +225,11 @@ class ACPSessionAdapter:
         checkpointer: Any = None,
         policy: Any = None,
         client_call: ClientCall | None = None,
+        agent_mode: str = DEFAULT_AGENT_MODE,
     ) -> None:
         self.session_id = session_id
         self.cwd = Path(cwd).expanduser() if cwd else Path.cwd()
+        self.agent_mode = normalize_agent_mode(agent_mode)
         self._graph = graph
         self._checkpointer = checkpointer
         self._policy = policy
@@ -270,13 +280,43 @@ class ACPSessionAdapter:
             current = current.get(key)
         return bool(current)
 
+    def set_agent_mode(self, mode: str) -> None:
+        """Switch this session's agent mode and rebuild its policy/graph (P-44).
+
+        The permission policy axis (``strict``/``permissive``/``auto``) is
+        preserved; only the read-only mode gate changes. Dropping ``_graph``
+        forces the next prompt to rebuild the compiled graph with the new
+        tool allowlist and prompt scope. An in-flight turn keeps the graph
+        it already captured.
+        """
+        self.agent_mode = normalize_agent_mode(mode)
+        if isinstance(self._policy, PermissionPolicy):
+            rebuilt = PermissionPolicy(
+                self._policy.mode, self.agent_mode, config=self._policy.config
+            )
+            rebuilt._session_allowed = set(self._policy._session_allowed)
+            self._policy = rebuilt
+        elif self._policy is None:
+            self._policy = build_policy(None, agent_mode=self.agent_mode)
+        self._graph = None
+
     def _policy_or_default(self) -> Any:
         if self._policy is None:
-            self._policy = build_policy(None, agent_mode=current_agent_mode())
+            self._policy = build_policy(None, agent_mode=self.agent_mode)
         return self._policy
 
     async def _authorize(self, tool: str, args: Mapping[str, Any]) -> None:
-        """Fail-closed permission gate for host-backed write/execute callbacks."""
+        """Fail-closed permission gate for host-backed write/execute callbacks.
+
+        The P-40 read-only mode gate runs before the policy (and before any
+        session/allow-list rule), so host ``fs/write_text_file`` and
+        ``terminal/*`` mutations cannot bypass plan/architect mode — and do
+        not even trigger a host permission prompt.
+        """
+        if not mode_allows_tool(self.agent_mode, tool):
+            raise PermissionError(
+                f"{tool} denied: agent mode {self.agent_mode} is read-only"
+            )
         decision = self._policy_or_default().check({"name": tool, "args": dict(args)})
         if decision.action == "deny":
             raise PermissionError(f"{tool} denied: {decision.reason}")
@@ -384,12 +424,13 @@ class ACPSessionAdapter:
         if self._checkpointer is None:
             self._checkpointer, _ = await resolve_checkpointer()
         if self._policy is None:
-            self._policy = build_policy(None)
+            self._policy = build_policy(None, agent_mode=self.agent_mode)
         self._graph = build_session_graph(
             self.session_id,
             self._checkpointer,
             policy=self._policy,
             extra_tools=self._mcp_tools,
+            agent_mode=self.agent_mode,
         )
         return self._graph
 
@@ -502,63 +543,68 @@ class ACPSessionAdapter:
         """Run one prompt, yielding ACP ``session/update`` payloads.
 
         The final payload is ``{"sessionUpdate": "done", "stopReason": …}``
-        which the server turns into the ``session/prompt`` result.
+        which the server turns into the ``session/prompt`` result. The
+        session's agent mode is bound for the whole turn (prompt builder,
+        subagents, mode turn metrics); a mode switch arriving mid-turn
+        applies to the next prompt.
         """
-        graph = await self._ensure_graph()
-        config = default_run_config(self.session_id)
-        with workspace_scope(self.cwd):
-            with timed_span(
-                span_type="acp.prompt",
-                name="acp.prompt",
-                attributes={
-                    "acp.session_id": self.session_id,
-                    "acp.prompt_chars": len(text),
-                },
-            ) as attributes:
-                yield {
-                    "sessionUpdate": "plan",
-                    "entries": self._current_plan_entries() or initial_plan(),
-                }
-                stream = stream_turn(graph, text, config)
-                rounds = 0
-                while True:
-                    done: dict[str, Any] | None = None
-                    async for kind, data in stream:
-                        if kind == "done":
-                            done = data
-                            continue
-                        for update in self._translate(kind, data):
-                            yield update
-                    if done is None:
-                        attributes["acp.stop_reason"] = "refusal"
-                        yield {"sessionUpdate": "done", "stopReason": "refusal"}
-                        return
-                    if done.get("status") != "interrupted":
-                        status = str(done.get("status") or "ok")
-                        yield {
-                            "sessionUpdate": "plan",
-                            "entries": self._current_plan_entries()
-                            or final_plan(status),
-                        }
-                        stop = "end_turn" if status == "ok" else "refusal"
-                        attributes["acp.stop_reason"] = stop
-                        yield {"sessionUpdate": "done", "stopReason": stop}
-                        return
-                    if rounds >= MAX_PERMISSION_ROUNDS:
-                        yield {
-                            "sessionUpdate": "plan",
-                            "entries": self._current_plan_entries()
-                            or final_plan("failed"),
-                        }
-                        attributes["acp.stop_reason"] = "max_turn_requests"
-                        yield {
-                            "sessionUpdate": "done",
-                            "stopReason": "max_turn_requests",
-                        }
-                        return
-                    answer = await self._ask_permission(done.get("pending"))
-                    rounds += 1
-                    stream = stream_resume(graph, answer, config)
+        mode = self.agent_mode
+        with agent_mode_scope(mode):
+            graph = await self._ensure_graph()
+            config = default_run_config(self.session_id)
+            with workspace_scope(self.cwd):
+                with timed_span(
+                    span_type="acp.prompt",
+                    name="acp.prompt",
+                    attributes={
+                        "acp.session_id": self.session_id,
+                        "acp.prompt_chars": len(text),
+                    },
+                ) as attributes:
+                    yield {
+                        "sessionUpdate": "plan",
+                        "entries": self._current_plan_entries() or initial_plan(),
+                    }
+                    stream = stream_turn(graph, text, config)
+                    rounds = 0
+                    while True:
+                        done: dict[str, Any] | None = None
+                        async for kind, data in stream:
+                            if kind == "done":
+                                done = data
+                                continue
+                            for update in self._translate(kind, data):
+                                yield update
+                        if done is None:
+                            attributes["acp.stop_reason"] = "refusal"
+                            yield {"sessionUpdate": "done", "stopReason": "refusal"}
+                            return
+                        if done.get("status") != "interrupted":
+                            status = str(done.get("status") or "ok")
+                            yield {
+                                "sessionUpdate": "plan",
+                                "entries": self._current_plan_entries()
+                                or final_plan(status),
+                            }
+                            stop = "end_turn" if status == "ok" else "refusal"
+                            attributes["acp.stop_reason"] = stop
+                            yield {"sessionUpdate": "done", "stopReason": stop}
+                            return
+                        if rounds >= MAX_PERMISSION_ROUNDS:
+                            yield {
+                                "sessionUpdate": "plan",
+                                "entries": self._current_plan_entries()
+                                or final_plan("failed"),
+                            }
+                            attributes["acp.stop_reason"] = "max_turn_requests"
+                            yield {
+                                "sessionUpdate": "done",
+                                "stopReason": "max_turn_requests",
+                            }
+                            return
+                        answer = await self._ask_permission(done.get("pending"))
+                        rounds += 1
+                        stream = stream_resume(graph, answer, config)
 
     async def close(self) -> None:
         """Close session-scoped MCP clients (idempotent)."""

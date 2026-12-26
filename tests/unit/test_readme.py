@@ -100,6 +100,14 @@ def test_readme_documents_persistent_agent_modes():
     assert "0007_agent_modes" in text
 
 
+def test_readme_documents_acp_agent_modes():
+    """P-44: ACP availableModes and session/set_mode documented."""
+    text = _readme()
+    assert "availableModes" in text
+    assert "session/set_mode" in text
+    assert "current_mode" in text
+
+
 def test_readme_phase_progress_covers_alpha_tickets():
     text = _readme()
     section = text.split("Roadmap & Phases", 1)[1]

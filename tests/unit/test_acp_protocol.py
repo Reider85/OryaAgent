@@ -1,12 +1,14 @@
-"""Unit tests for the P-30 ACP Content-Length transport."""
+"""Unit tests for the P-30 ACP Content-Length transport and P-44 modes."""
 
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import pytest
 
 from app.acp.protocol import (
+    INVALID_PARAMS,
     INVALID_REQUEST,
     FrameParser,
     ProtocolError,
@@ -17,6 +19,7 @@ from app.acp.protocol import (
     is_response,
     success_response,
 )
+from app.acp.server import ACPServer, RpcError, available_modes, resolve_mode
 
 
 def test_fragmentation_safe_parser_collects_three_chunks() -> None:
@@ -96,3 +99,126 @@ def test_response_builders() -> None:
         "data": {"x": 1},
     }
     assert json.dumps(error)  # serializable
+
+
+# --- P-44: availableModes and session/set_mode -------------------------------
+
+
+def test_available_modes_uses_canonical_agent_modes() -> None:
+    modes = available_modes()
+    assert [mode["id"] for mode in modes] == ["build", "plan", "architect"]
+    assert [mode["name"] for mode in modes] == ["Build", "Plan", "Architect"]
+    assert all(mode["description"] for mode in modes)
+    assert all(set(mode) == {"id", "name", "description"} for mode in modes)
+    modes[0]["id"] = "mutated"
+    assert available_modes()[0]["id"] == "build"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("build", "build"),
+        ("PLAN", "plan"),
+        (" architect ", "architect"),
+        ("default", "build"),
+        ("accept_edits", "build"),
+        ("ACCEPT_EDITS", "build"),
+        ("", "build"),
+        (None, "build"),
+    ],
+)
+def test_resolve_mode_accepts_agent_modes_and_legacy_aliases(
+    raw: Any, expected: str
+) -> None:
+    assert resolve_mode(raw) == expected
+
+
+@pytest.mark.parametrize("raw", ["yolo", "permissive", "small", "default-mode"])
+def test_resolve_mode_rejects_unknown(raw: str) -> None:
+    with pytest.raises(RpcError) as exc:
+        resolve_mode(raw)
+    assert exc.value.code == INVALID_PARAMS
+
+
+class _RecordingWriter:
+    """Collect decoded JSON-RPC frames written by the server."""
+
+    def __init__(self) -> None:
+        self.messages: list[dict[str, Any]] = []
+        self._parser = FrameParser()
+
+    def write(self, data: bytes) -> None:
+        self.messages.extend(self._parser.feed(data))
+
+    async def drain(self) -> None:
+        return None
+
+
+class _StubAdapter:
+    """Minimal adapter recording mode switches (no graph or settings)."""
+
+    def __init__(self) -> None:
+        self.modes: list[str] = []
+
+    def set_agent_mode(self, mode: str) -> None:
+        self.modes.append(mode)
+
+    def set_client_capabilities(self, capabilities: Any) -> None:
+        return None
+
+    async def close(self) -> None:
+        return None
+
+
+async def test_set_mode_is_per_session_and_validated() -> None:
+    adapters: dict[str, _StubAdapter] = {}
+    writer = _RecordingWriter()
+
+    async def _factory(*, session_id: str, **kwargs: Any) -> _StubAdapter:
+        adapter = _StubAdapter()
+        adapters[session_id] = adapter
+        return adapter
+
+    server = ACPServer(object(), writer, adapter_factory=_factory)
+    first = await server._new_session({"sessionId": "s1"}, count=False)
+    second = await server._new_session({"sessionId": "s2"}, count=False)
+
+    assert first["modes"]["currentModeId"] == "build"
+    assert [m["id"] for m in first["modes"]["availableModes"]] == [
+        "build",
+        "plan",
+        "architect",
+    ]
+    assert second["modes"]["currentModeId"] == "build"
+
+    writer.messages.clear()
+    assert await server._set_mode({"sessionId": "s1", "modeId": "plan"}) == {}
+    assert adapters["s1"].modes == ["plan"]
+    assert adapters["s2"].modes == []
+    assert server._session_modes == {"s1": "plan", "s2": "build"}
+    assert writer.messages == [
+        {
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s1",
+                "update": {"sessionUpdate": "current_mode", "currentModeId": "plan"},
+            },
+        }
+    ]
+
+    with pytest.raises(RpcError) as exc:
+        await server._set_mode({"sessionId": "s1", "modeId": "yolo"})
+    assert exc.value.code == INVALID_PARAMS
+    assert server._session_modes["s1"] == "plan"
+
+    with pytest.raises(RpcError) as exc:
+        await server._set_mode({"sessionId": "missing", "modeId": "plan"})
+    assert exc.value.code == INVALID_PARAMS
+
+    # Legacy aliases map to build and still emit a per-session notification.
+    writer.messages.clear()
+    await server._set_mode({"sessionId": "s1", "modeId": "accept_edits"})
+    assert server._session_modes["s1"] == "build"
+    assert adapters["s1"].modes == ["plan", "build"]
+    assert writer.messages[0]["params"]["update"]["currentModeId"] == "build"

@@ -1,9 +1,14 @@
-"""ACP server: JSON-RPC 2.0 over a Content-Length stdio transport (P-30).
+"""ACP server: JSON-RPC 2.0 over a Content-Length stdio transport (P-30, P-44).
 
 Implements the **agent** side of the Agent Client Protocol: an editor
 (Zed and other ACP hosts) launches ``orya acp`` and drives sessions over
 stdin/stdout. The transport is shared with LSP, so framing lives in
 :mod:`app.acp.protocol` and never uses newline-delimited JSON.
+
+Since P-44 each session carries its own agent mode (``build``/``plan``/
+``architect``) advertised through ``availableModes`` and switched by
+``session/set_mode``. It is kept distinct from the permission policy and
+the model tier; read-only modes are enforced by the adapter and policy.
 
 The read loop stays responsive while a prompt runs: requests are handled
 in their own tasks, which lets the host answer an outbound
@@ -43,6 +48,11 @@ from app.acp.protocol import (
     is_response,
     success_response,
 )
+from app.core.agent_modes import (
+    DEFAULT_AGENT_MODE,
+    modes_info,
+    normalize_agent_mode,
+)
 from app.core.observability.sdk import AGENT_VERSION
 from app.core.observability.spans import emit_span
 
@@ -56,6 +66,12 @@ _OUTBOUND_ID_BASE = 10_000_000
 
 #: Maximum time ``session/cancel`` waits for the turn to unwind.
 CANCEL_TIMEOUT_S = 0.5
+
+#: Legacy ACP mode ids accepted by ``session/set_mode`` (P-44).
+_LEGACY_MODE_ALIASES: dict[str, str] = {
+    "default": DEFAULT_AGENT_MODE,
+    "accept_edits": DEFAULT_AGENT_MODE,
+}
 
 AdapterFactory = Callable[..., Awaitable[ACPSessionAdapter]]
 
@@ -71,6 +87,37 @@ class RpcError(Exception):
 
 class ClientCallError(RuntimeError):
     """An outbound agent→client JSON-RPC request failed or timed out."""
+
+
+def available_modes() -> list[dict[str, str]]:
+    """Build the ACP ``availableModes`` list from the canonical mode info (P-44).
+
+    ACP expects ``name`` where :func:`app.core.agent_modes.modes_info`
+    provides ``label``; internal metadata (``read_only``) stays out of the
+    wire payload.
+    """
+    return [
+        {
+            "id": str(info["id"]),
+            "name": str(info["label"]),
+            "description": str(info["description"]),
+        }
+        for info in modes_info()
+    ]
+
+
+def resolve_mode(value: Any) -> str:
+    """Validate an ACP ``modeId`` and map legacy aliases onto agent modes.
+
+    Raises ``RpcError(INVALID_PARAMS)`` for unknown ids instead of silently
+    falling back to the permissive ``build`` mode.
+    """
+    raw = str(value or "").strip().lower()
+    resolved = _LEGACY_MODE_ALIASES.get(raw, raw)
+    try:
+        return normalize_agent_mode(resolved)
+    except ValueError as exc:
+        raise RpcError(INVALID_PARAMS, str(exc)) from exc
 
 
 class ACPServer:
@@ -96,13 +143,7 @@ class ACPServer:
         self._adapters: dict[str, ACPSessionAdapter] = {}
         self._active_prompts: dict[str, asyncio.Task[Any]] = {}
         self._client_capabilities: dict[str, Any] = {}
-        self._modes = {
-            "currentModeId": "default",
-            "availableModes": [
-                {"id": "default", "name": "Default"},
-                {"id": "accept_edits", "name": "Accept edits"},
-            ],
-        }
+        self._session_modes: dict[str, str] = {}
 
     # -- lifecycle -----------------------------------------------------
 
@@ -136,6 +177,7 @@ class ACPServer:
             await adapter.close()
         self._adapters.clear()
         self._active_prompts.clear()
+        self._session_modes.clear()
 
     # -- transport -----------------------------------------------------
 
@@ -264,6 +306,13 @@ class ACPServer:
             "serverInfo": {"name": "OryaAgent", "version": AGENT_VERSION},
         }
 
+    def _modes_payload(self, session_id: str) -> dict[str, Any]:
+        """Build the ACP ``modes`` object for one session (P-44)."""
+        return {
+            "currentModeId": self._session_modes.get(session_id, DEFAULT_AGENT_MODE),
+            "availableModes": available_modes(),
+        }
+
     async def _new_session(
         self, params: Mapping[str, Any], *, count: bool
     ) -> dict[str, Any]:
@@ -271,7 +320,7 @@ class ACPServer:
         session_id = requested if (not count and requested) else str(uuid.uuid4())
         if session_id in self._adapters:
             await self._emit_mode(session_id)
-            return {"sessionId": session_id, "modes": dict(self._modes)}
+            return {"sessionId": session_id, "modes": self._modes_payload(session_id)}
         cwd = params.get("cwd") or self._default_cwd
         servers = params.get("mcpServers") or ()
         try:
@@ -284,6 +333,7 @@ class ACPServer:
         except ValueError as exc:
             raise RpcError(INVALID_PARAMS, str(exc)) from exc
         self._adapters[session_id] = adapter
+        self._session_modes[session_id] = DEFAULT_AGENT_MODE
         setter = getattr(adapter, "set_client_capabilities", None)
         if setter is not None:
             setter(self._client_capabilities)
@@ -298,27 +348,34 @@ class ACPServer:
                 },
             )
         await self._emit_mode(session_id)
-        return {"sessionId": session_id, "modes": dict(self._modes)}
+        return {"sessionId": session_id, "modes": self._modes_payload(session_id)}
 
     async def _emit_mode(self, session_id: str) -> None:
-        """Emit the ACP ``current_mode`` notification for a session."""
+        """Emit the ACP ``current_mode`` notification for one session."""
         await self._notify(
             "session/update",
             {
                 "sessionId": session_id,
                 "update": {
                     "sessionUpdate": "current_mode",
-                    "currentModeId": self._modes["currentModeId"],
+                    "currentModeId": self._session_modes.get(
+                        session_id, DEFAULT_AGENT_MODE
+                    ),
                 },
             },
         )
 
     async def _set_mode(self, params: Mapping[str, Any]) -> dict[str, Any]:
         session_id = str(params.get("sessionId") or "")
-        mode = str(params.get("modeId") or params.get("mode") or "").strip()
-        if mode:
-            self._modes["currentModeId"] = mode
-            await self._emit_mode(session_id)
+        if session_id not in self._adapters:
+            raise RpcError(INVALID_PARAMS, f"unknown session: {session_id}")
+        resolved = resolve_mode(params.get("modeId") or params.get("mode"))
+        self._session_modes[session_id] = resolved
+        adapter = self._adapters[session_id]
+        setter = getattr(adapter, "set_agent_mode", None)
+        if setter is not None:
+            setter(resolved)
+        await self._emit_mode(session_id)
         return {}
 
     async def _serve_prompt(self, params: Mapping[str, Any]) -> dict[str, Any]:
