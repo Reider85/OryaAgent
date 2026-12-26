@@ -1,4 +1,10 @@
-import { listSlashCommands, resumeTurn, streamTurn } from '../components/chatApi';
+import {
+  getSession,
+  listSlashCommands,
+  resumeTurn,
+  setAgentMode,
+  streamTurn,
+} from '../components/chatApi';
 
 const sseBody = (chunks: string[]): ReadableStream<Uint8Array> => {
   let index = 0;
@@ -88,5 +94,48 @@ describe('P-38 chat API', () => {
     await expect(
       streamTurn('sess-1', '/review', {}, () => undefined),
     ).rejects.toThrow('chat request failed (400)');
+  });
+
+  it('reads the authoritative agent mode from GET /sessions/{id}', async () => {
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ id: 'sess-1', agent_mode: 'plan', messages: [] }),
+    });
+
+    const row = await getSession('sess-1');
+
+    expect(row.agent_mode).toBe('plan');
+    const [url, init] = (global.fetch as jest.Mock).mock.calls[0];
+    expect(url).toContain('/sessions/sess-1');
+    expect(init).toBeUndefined();
+  });
+
+  it('patches only agent_mode on PATCH /sessions/{id}', async () => {
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ id: 'sess-1', agent_mode: 'architect' }),
+    });
+
+    const row = await setAgentMode('sess-1', 'architect');
+
+    expect(row.agent_mode).toBe('architect');
+    const [url, init] = (global.fetch as jest.Mock).mock.calls[0];
+    expect(url).toContain('/sessions/sess-1');
+    expect(init.method).toBe('PATCH');
+    expect(JSON.parse(init.body)).toEqual({ agent_mode: 'architect' });
+  });
+
+  it('reports a failed agent mode patch', async () => {
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: false,
+      status: 422,
+      text: async () => 'invalid mode',
+    });
+
+    await expect(setAgentMode('sess-1', 'plan')).rejects.toThrow(
+      'agent mode patch failed (422): invalid mode',
+    );
   });
 });

@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useWebSocket } from './WebSocketContext';
 import { WebSocketMessage, MessageType } from '../types/websocket';
 import { TurnOptions } from './chatApi';
+import { AgentModeSwitcher } from './AgentModeSwitcher';
 import { FALLBACK_COMMANDS, SlashMenu } from './SlashMenu';
 import { Send, Bot, User, AlertCircle, Loader2 } from 'lucide-react';
 
@@ -44,6 +45,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashCount, setSlashCount] = useState(0);
   const [interruptPending, setInterruptPending] = useState(false);
+  const [modePending, setModePending] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -116,6 +118,12 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
   }, [messages]);
 
   const slashOpen = /^\/[a-z]*$/i.test(inputValue.trim());
+  const composerDisabled =
+    !isConnected ||
+    connectionStatus === 'error' ||
+    isTyping ||
+    interruptPending ||
+    modePending;
 
   const turnOptions = (message: string): TurnOptions =>
     message.startsWith('/') ? { command: message } : {};
@@ -151,31 +159,31 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
   const handleSubmit = useCallback((e: React.FormEvent) => {
     e.preventDefault();
     
-    if (!inputValue.trim() || !isConnected) return;
-    
+    if (!inputValue.trim() || composerDisabled) return;
+
     const message = inputValue.trim();
     setInputValue('');
-    
+
     // Send the message
     void sendChatMessage(message, turnOptions(message));
-    
+
     // Set typing indicator
     setIsTyping(true);
-  }, [inputValue, isConnected, sendChatMessage]);
+  }, [composerDisabled, inputValue, sendChatMessage]);
 
   // Handle streaming request
   const handleStreamRequest = useCallback(() => {
-    if (!inputValue.trim() || !isConnected) return;
-    
+    if (!inputValue.trim() || composerDisabled) return;
+
     const prompt = inputValue.trim();
     setInputValue('');
-    
+
     // Send stream request
     void sendStreamRequest(prompt, turnOptions(prompt));
-    
+
     // Set typing indicator
     setIsTyping(true);
-  }, [inputValue, isConnected, sendStreamRequest]);
+  }, [composerDisabled, inputValue, sendStreamRequest]);
 
   // Format timestamp
   const formatTimestamp = (timestamp: string) => {
@@ -333,6 +341,13 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
 
       {/* Input area */}
       <div className="border-t p-4">
+        <AgentModeSwitcher
+          session_id={session_id}
+          connectionStatus={connectionStatus}
+          isStreaming={isTyping}
+          interruptPending={interruptPending}
+          onPendingChange={setModePending}
+        />
         <form onSubmit={handleSubmit} className="flex gap-2">
           <div className="relative flex-1">
             <textarea
@@ -343,7 +358,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
               placeholder="Type your message or /command..."
               className="w-full resize-none border rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
               rows={2}
-              disabled={!isConnected || connectionStatus === 'error'}
+              disabled={composerDisabled}
             />
             {slashOpen && (
               <SlashMenu
@@ -357,7 +372,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
           </div>
           <button
             type="submit"
-            disabled={!isConnected || !inputValue.trim() || connectionStatus === 'error'}
+            disabled={composerDisabled || !inputValue.trim()}
             className="bg-blue-600 text-white rounded-lg px-4 py-2 hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed flex items-center gap-2"
           >
             <Send className="w-4 h-4" />
@@ -395,7 +410,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
         <div className="mt-2 flex items-center gap-4">
           <button
             onClick={handleStreamRequest}
-            disabled={!isConnected || !inputValue.trim() || connectionStatus === 'error'}
+            disabled={composerDisabled || !inputValue.trim()}
             className="text-sm text-blue-600 hover:text-blue-800 disabled:text-gray-400 disabled:cursor-not-allowed"
           >
             Stream Response

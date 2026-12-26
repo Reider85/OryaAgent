@@ -1,8 +1,16 @@
 export type Tier = 'small' | 'large' | 'tournament';
 
+export type AgentMode = 'build' | 'plan' | 'architect';
+
 export interface TurnOptions {
   command?: string;
   tier?: Tier;
+}
+
+export interface SessionDetails {
+  agent_mode?: AgentMode;
+  working_dir?: string | null;
+  [key: string]: any;
 }
 
 export interface ChatFrame {
@@ -31,6 +39,36 @@ export async function listSlashCommands(): Promise<CommandInfo[]> {
     throw new Error(`slash commands unavailable (${response.status})`);
   }
   return (await response.json()) as CommandInfo[];
+}
+
+export async function getSession(sessionId: string): Promise<SessionDetails> {
+  const response = await fetch(
+    `${apiUrl()}/sessions/${encodeURIComponent(sessionId)}`,
+  );
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '');
+    throw new Error(`session unavailable (${response.status}): ${detail}`);
+  }
+  return (await response.json()) as SessionDetails;
+}
+
+export async function setAgentMode(
+  sessionId: string,
+  mode: AgentMode,
+): Promise<SessionDetails> {
+  const response = await fetch(
+    `${apiUrl()}/sessions/${encodeURIComponent(sessionId)}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agent_mode: mode }),
+    },
+  );
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '');
+    throw new Error(`agent mode patch failed (${response.status}): ${detail}`);
+  }
+  return (await response.json()) as SessionDetails;
 }
 
 async function consumeSse(
