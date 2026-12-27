@@ -390,6 +390,23 @@ def test_get_session_404(client: TestClient, fake_pool: FakePool) -> None:
     assert "nope" in response.json()["detail"]
 
 
+def test_pending_interrupt_helper_roundtrip() -> None:
+    from app.api.sessions import (
+        _PENDING_INTERRUPT_MARKER,
+        _pending_interrupt_from_messages,
+    )
+
+    payload = {"tool": "bash", "args": {"command": "ls"}, "reason": "strict"}
+    messages = [
+        {"role": "user", "content": "hi"},
+        {"role": "system", "content": _PENDING_INTERRUPT_MARKER + json.dumps(payload)},
+    ]
+    assert _pending_interrupt_from_messages(messages) == payload
+    # A permission decision log resolves the pause.
+    messages.append({"role": "system", "content": "permission allow: bash"})
+    assert _pending_interrupt_from_messages(messages) is None
+
+
 def test_get_session_returns_metadata_and_messages(
     client: TestClient, fake_pool: FakePool
 ) -> None:
@@ -918,7 +935,13 @@ def test_post_message_stream_emits_interrupt_and_done(
         for kind, q, args in fake_pool.executed
         if kind == "fetchrow" and "INSERT INTO messages" in q
     ]
-    assert roles == ["user"]
+    assert roles == ["user", "system"]
+    pending_logs = [
+        args[2]
+        for kind, q, args in fake_pool.executed
+        if kind == "fetchrow" and "INSERT INTO messages" in q and args[1] == "system"
+    ]
+    assert pending_logs and pending_logs[0].startswith("__orya_pending_interrupt__:")
 
 
 def test_post_message_stream_soft_fails_when_the_db_is_down(

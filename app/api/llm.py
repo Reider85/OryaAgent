@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 
 from app.core.llm.adapters.local import check_health
 from app.core.llm.factory import list_models, list_providers
-from app.core.llm.registry import load_providers
+from app.core.llm.registry import load_models, load_providers
 from app.core.llm.remote import (
     MissingApiKeyError,
     RemoteModelsError,
@@ -17,6 +17,26 @@ from app.core.llm.remote import (
 )
 
 router = APIRouter(prefix="/llm", tags=["llm"])
+#: OpenAI-compatible alias (/v1/models) polled by local clients/monitors.
+openai_compat_router = APIRouter(prefix="/v1", tags=["llm"])
+
+
+@openai_compat_router.get("/models")
+async def openai_compat_models() -> dict:
+    """List model aliases in the OpenAI ``/v1/models`` envelope."""
+    models = load_models()
+    return {
+        "object": "list",
+        "data": [
+            {
+                "id": alias,
+                "object": "model",
+                "created": 0,
+                "owned_by": spec.provider,
+            }
+            for alias, spec in sorted(models.items())
+        ],
+    }
 
 
 @router.get("/providers")

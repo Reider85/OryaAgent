@@ -23,6 +23,16 @@ def test_llm_models_endpoint(client):
     assert reasoner["suggests"] == "deepseek-chat"
 
 
+def test_openai_compat_v1_models(client):
+    response = client.get("/v1/models")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["object"] == "list"
+    assert any(
+        m["id"] == "claude-sonnet-3.5" and m["object"] == "model" for m in data["data"]
+    )
+
+
 def test_llm_health_unknown_provider_404(client):
     response = client.get("/llm/health/no-such-provider")
     assert response.status_code == 404

@@ -588,6 +588,15 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("ORYA_UI_SETTINGS_PATH"),
         description="Settings-panel state: model, permission mode, allow-list (M-17)",
     )
+    permission_prompt_timeout_s: int = Field(
+        default=3600,
+        ge=1,
+        validation_alias=AliasChoices("ORYA_PERMISSION_PROMPT_TIMEOUT_S"),
+        description=(
+            "How long the Chainlit permission prompt waits for an answer "
+            "before treating it as 'still paused' (never as an implicit deny)"
+        ),
+    )
 
     # --- Security (M-13, P-08) --------------------------------------------
     permission_policy: Literal["strict", "permissive", "auto"] = Field(

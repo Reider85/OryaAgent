@@ -1,9 +1,8 @@
-"""Go Modules skill bundle for B-30 multi-language programming.
-
-This skill bundle provides comprehensive Go development capabilities
-including LSP integration, Go modules support, and automated
-formatting/linting through hooks.
-"""
+# Go Modules skill bundle for B-30 multi-language programming.
+#
+# This skill bundle provides comprehensive Go development capabilities
+# including LSP integration, Go modules support, and automated
+# formatting/linting through hooks.
 
 name: go-mod
 description: "Go development with modules, gopls LSP, and gofmt"

@@ -314,6 +314,21 @@ def test_cooldown_drops_after_repeated_failures():
     assert exporter._cooldown_until > 0
 
 
+def test_repeated_outage_warns_once(caplog):
+    def post(url, headers, body):
+        raise lf._RetryableError("down")
+
+    exporter = lf.LangfuseOtlpExporter(
+        "http://proxy:4321/x", None, post=post, backoff_base_s=0.0
+    )
+    with caplog.at_level("WARNING", logger="app.core.observability.langfuse"):
+        exporter.send_batch([_record()])
+        exporter.send_batch([_record()])
+
+    warnings = [r for r in caplog.records if "langfuse export failed" in r.message]
+    assert len(warnings) == 1
+
+
 def test_offer_drops_when_queue_full():
     exporter = lf.LangfuseOtlpExporter("http://x/y", None, post=lambda *a: None)
     for _ in range(lf.QUEUE_MAX):

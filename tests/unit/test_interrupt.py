@@ -122,7 +122,7 @@ def test_format_prompt_caps_long_args() -> None:
         ("approve", "approve"),
         ("Deny", "deny"),
         (" ALWAYS ", "always"),
-        (None, "deny"),
+        (None, ui_interrupt.TIMEOUT),
         ("", "deny"),
         ("maybe", "deny"),
         (True, "deny"),
@@ -157,13 +157,26 @@ async def test_ask_permission_maps_button_name() -> None:
     ]
 
 
-async def test_ask_permission_timeout_is_deny() -> None:
+async def test_ask_permission_timeout_is_not_deny() -> None:
     async def fake_ask(content: str, actions: list) -> None:
         return None
 
     pending = ui_interrupt.PendingInterrupt(tool="bash", args={})
 
-    assert await ui_interrupt.ask_permission(pending, ask=fake_ask) == "deny"
+    assert (
+        await ui_interrupt.ask_permission(pending, ask=fake_ask) == ui_interrupt.TIMEOUT
+    )
+
+
+async def test_ask_permission_timeout_error_is_timeout() -> None:
+    async def fake_ask(content: str, actions: list) -> None:
+        raise TimeoutError
+
+    pending = ui_interrupt.PendingInterrupt(tool="bash", args={})
+
+    assert (
+        await ui_interrupt.ask_permission(pending, ask=fake_ask) == ui_interrupt.TIMEOUT
+    )
 
 
 async def test_ask_permission_unknown_button_is_deny() -> None:

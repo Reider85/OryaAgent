@@ -750,6 +750,85 @@ async def test_on_message_asks_and_resumes_on_interrupt(
     assert final.tokens == ["Running ", "done"]
 
 
+async def test_on_message_timeout_keeps_run_paused(
+    fake_cl: _FakeCl, monkeypatch: pytest.MonkeyPatch, patch_client
+) -> None:
+    fake_cl.user_session.set("thread_id", "sess-1")
+    interrupted = _sse(
+        (
+            "interrupt",
+            {"tool": "bash", "args": {"command": "rm x"}, "reason": "strict"},
+        ),
+        (
+            "done",
+            {"status": "interrupted", "reply": "", "pending_interrupt": None},
+        ),
+    )
+    requests = patch_client(
+        lambda request: httpx.Response(200, content=interrupted.encode())
+    )
+
+    async def fake_ask(pending, **kwargs):
+        return ui.TIMEOUT
+
+    monkeypatch.setattr(ui, "ask_permission", fake_ask)
+    monkeypatch.setattr(ui, "_start_step", _no_step)
+    monkeypatch.setattr(ui, "_end_step", _no_step_end)
+
+    await ui.on_message(ui.cl.Message(content="rm x"))  # type: ignore[arg-type]
+
+    assert len(requests) == 1  # no /resume: a timeout must not send "deny"
+    assert fake_cl.user_session.get("pending_interrupt")["tool"] == "bash"
+    assert any("paused" in m.content.lower() for m in fake_cl.messages)
+
+
+async def test_on_message_reopens_a_stored_permission_pause(
+    fake_cl: _FakeCl, monkeypatch: pytest.MonkeyPatch, patch_client
+) -> None:
+    fake_cl.user_session.set("thread_id", "sess-1")
+    fake_cl.user_session.set(
+        "pending_interrupt",
+        {"tool": "bash", "args": {"command": "rm x"}, "reason": "strict"},
+    )
+    resumed = _sse(
+        ("token", {"content": "done"}),
+        ("done", {"status": "ok", "reply": "done", "pending_interrupt": None}),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "session_id": "sess-1",
+                    "messages": [],
+                    "pending_interrupt": {
+                        "tool": "bash",
+                        "args": {"command": "rm x"},
+                        "reason": "strict",
+                    },
+                },
+            )
+        return httpx.Response(200, content=resumed.encode())
+
+    requests = patch_client(handler)
+
+    async def fake_ask(pending, **kwargs):
+        return "approve"
+
+    monkeypatch.setattr(ui, "ask_permission", fake_ask)
+    monkeypatch.setattr(ui, "_start_step", _no_step)
+    monkeypatch.setattr(ui, "_end_step", _no_step_end)
+
+    await ui.on_message(ui.cl.Message(content="continue"))  # type: ignore[arg-type]
+
+    paths = [r.url.path for r in requests]
+    assert "/sessions/sess-1/messages" not in paths
+    assert paths[-1] == "/sessions/sess-1/resume"
+    assert json.loads(requests[-1].content)["decision"] == "allow"
+    assert fake_cl.user_session.get("pending_interrupt") is None
+
+
 async def _no_step(data: dict[str, Any]) -> _FakeStep:
     return _FakeStep(name=str(data.get("tool")))
 

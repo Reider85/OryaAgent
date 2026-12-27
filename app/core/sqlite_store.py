@@ -5,6 +5,7 @@ Provides simple SQLite-based storage for hooks audit logs and skills metadata.
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 import threading
@@ -17,6 +18,50 @@ import aiosqlite
 from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
+
+
+def _dump_json(value: Any, default: Any) -> Any:
+    """Serialize list/dict columns for SQLite; scalars pass through."""
+    if value is None:
+        return json.dumps(default)
+    if isinstance(value, (list, dict, tuple)):
+        return json.dumps(list(value) if isinstance(value, tuple) else value)
+    return value
+
+
+def _load_json(value: Any, default: Any) -> Any:
+    """Decode a JSON TEXT column; tolerate legacy plain values."""
+    if value is None:
+        return default
+    if isinstance(value, (list, dict)):
+        return value
+    if isinstance(value, (bytes, bytearray)):
+        value = value.decode("utf-8", errors="replace")
+    try:
+        return json.loads(value)
+    except (TypeError, ValueError):
+        return value
+
+
+def _decode_hook_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Decode JSON columns of one ``hooks_audit`` row."""
+    decoded = dict(row)
+    decoded["metadata"] = _load_json(decoded.get("metadata"), {})
+    return decoded
+
+
+def _decode_skill_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Decode JSON columns of one ``skills_metadata`` row."""
+    decoded = dict(row)
+    for key, default in (
+        ("tags", []),
+        ("tools", []),
+        ("hooks", []),
+        ("dependencies", []),
+        ("metadata", {}),
+    ):
+        decoded[key] = _load_json(decoded.get(key), default)
+    return decoded
 
 
 class SQLiteStore:
@@ -171,7 +216,7 @@ class SQLiteStore:
             execution_data.get("message"),
             execution_data.get("duration_ms", 0.0),
             execution_data.get("timestamp"),
-            execution_data.get("metadata", {}),
+            _dump_json(execution_data.get("metadata", {}), {}),
         )
 
         await self._execute_insert(query, params)
@@ -181,7 +226,7 @@ class SQLiteStore:
         """Get a specific hook execution record."""
         query = "SELECT * FROM hooks_audit WHERE id = ?"
         results = await self._execute_query(query, (execution_id,))
-        return results[0] if results else None
+        return _decode_hook_row(results[0]) if results else None
 
     async def get_hook_executions(
         self,
@@ -238,7 +283,8 @@ class SQLiteStore:
             params.append(offset)
 
         query = " ".join(query_parts)
-        return await self._execute_query(query, tuple(params))
+        rows = await self._execute_query(query, tuple(params))
+        return [_decode_hook_row(row) for row in rows]
 
     async def delete_hook_execution(self, execution_id: str) -> bool:
         """Delete a hook execution record."""
@@ -270,11 +316,11 @@ class SQLiteStore:
             skill_data.get("version"),
             skill_data.get("author"),
             skill_data.get("category"),
-            skill_data.get("tags", []),
-            skill_data.get("tools", []),
-            skill_data.get("hooks", []),
-            skill_data.get("dependencies", []),
-            skill_data.get("metadata", {}),
+            _dump_json(skill_data.get("tags", []), []),
+            _dump_json(skill_data.get("tools", []), []),
+            _dump_json(skill_data.get("hooks", []), []),
+            _dump_json(skill_data.get("dependencies", []), []),
+            _dump_json(skill_data.get("metadata", {}), {}),
             skill_data.get("is_active", False),
             skill_data.get("activated_at"),
             skill_data.get("deactivated_at"),
@@ -288,7 +334,7 @@ class SQLiteStore:
         """Get skill metadata."""
         query = "SELECT * FROM skills_metadata WHERE name = ?"
         results = await self._execute_query(query, (skill_name,))
-        return results[0] if results else None
+        return _decode_skill_row(results[0]) if results else None
 
     async def get_skills_metadata(
         self,
@@ -320,7 +366,8 @@ class SQLiteStore:
             params.append(offset)
 
         query = " ".join(query_parts)
-        return await self._execute_query(query, tuple(params))
+        rows = await self._execute_query(query, tuple(params))
+        return [_decode_skill_row(row) for row in rows]
 
     async def update_skill_activation(
         self, skill_name: str, activate: bool, timestamp: str | None = None

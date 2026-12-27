@@ -1,9 +1,8 @@
-"""Rust Cargo skill bundle for B-30 multi-language programming.
-
-This skill bundle provides comprehensive Rust development capabilities
-including LSP integration, Cargo build/test support, and automated
-formatting/linting through hooks.
-"""
+# Rust Cargo skill bundle for B-30 multi-language programming.
+#
+# This skill bundle provides comprehensive Rust development capabilities
+# including LSP integration, Cargo build/test support, and automated
+# formatting/linting through hooks.
 
 name: rust-cargo
 description: "Rust development with Cargo, rust-analyzer LSP, and rustfmt"

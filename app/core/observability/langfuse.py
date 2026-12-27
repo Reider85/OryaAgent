@@ -309,6 +309,7 @@ class LangfuseOtlpExporter:
         self._client: httpx.Client | None = None
         self._consecutive_failures = 0
         self._cooldown_until = 0.0
+        self._outage_warned = False
 
     # --- emit path (agent-loop safe) ---
 
@@ -377,6 +378,7 @@ class LangfuseOtlpExporter:
             try:
                 self._post(self._url, self._headers, body)
                 self._consecutive_failures = 0
+                self._outage_warned = False
                 _bump(exported=len(records))
                 return
             except _PermanentError as exc:
@@ -395,16 +397,28 @@ class LangfuseOtlpExporter:
                     try:
                         self._post(self._direct_url, self._headers, body)
                         self._consecutive_failures = 0
+                        self._outage_warned = False
                         _bump(exported=len(records))
                         return
                     except Exception as direct_exc:  # noqa: BLE001
                         logger.debug("langfuse direct fallback failed: %s", direct_exc)
-                logger.warning(
-                    "langfuse export failed after %d attempts (%s); dropping %d spans",
-                    attempt,
-                    exc,
-                    len(records),
-                )
+                if self._outage_warned:
+                    logger.debug(
+                        "langfuse export still failing after %d attempts (%s); "
+                        "dropping %d spans",
+                        attempt,
+                        exc,
+                        len(records),
+                    )
+                else:
+                    logger.warning(
+                        "langfuse export failed after %d attempts (%s); dropping %d spans "
+                        "(further failures logged at DEBUG until recovery)",
+                        attempt,
+                        exc,
+                        len(records),
+                    )
+                    self._outage_warned = True
                 self._register_failure(len(records))
                 return
 

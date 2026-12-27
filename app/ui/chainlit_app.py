@@ -100,7 +100,7 @@ from app.core.agent_modes import DEFAULT_AGENT_MODE, modes_info, normalize_agent
 from app.core.config import get_settings
 from app.core.logging_setup import install_file_logger
 from app.core.slash import get_slash_registry
-from app.ui.interrupt import ask_permission
+from app.ui.interrupt import TIMEOUT, ask_permission
 from app.ui.settings import (
     UISettings,
     load_settings,
@@ -150,6 +150,37 @@ _SESSION_HINT = (
 
 #: ``ask_permission`` answer → ``decision`` of ``POST /sessions/{id}/resume``.
 _DECISIONS = {"approve": "allow", "deny": "deny", "always": "always"}
+
+#: Shown when a permission prompt timed out: the run stays paused server-side
+#: (it is never auto-denied); the next message re-opens the prompt.
+_PERMISSION_PAUSED_HINT = (
+    "Run is **paused** waiting for permission to run `{tool}`. "
+    "Nothing was denied and nothing was executed. Send any message to "
+    "show the Approve / Deny / Always prompt again, or configure an "
+    "allow rule in `~/.orya/permissions.yml` / `ORYA_PERMISSION_POLICY=permissive`."
+)
+
+
+def _pending_to_dict(pending: PendingInterrupt) -> dict[str, Any]:
+    """Serialize a pending interrupt for ``cl.user_session``."""
+    return {"tool": pending.tool, "args": pending.args, "reason": pending.reason}
+
+
+def _store_pending(pending: PendingInterrupt | None) -> None:
+    """Remember (or clear) the permission pause for this UI session."""
+    cl.user_session.set(
+        "pending_interrupt", _pending_to_dict(pending) if pending is not None else None
+    )
+
+
+async def _send_degraded_warning() -> None:
+    """Tell the user that persistence is unavailable for this session."""
+    await cl.Message(
+        content=(
+            "Chat session is running in degraded mode (memory not persisted "
+            "between restarts). Some features may not work as expected."
+        )
+    ).send()
 
 
 class ApiError(Exception):
@@ -464,6 +495,12 @@ async def _load_history(client: httpx.AsyncClient, thread_id: str) -> bool:
     response.raise_for_status()
     session = response.json()
     cl.user_session.set("session_row", session)
+    cl.user_session.set(
+        "pending_interrupt",
+        session.get("pending_interrupt")
+        if isinstance(session.get("pending_interrupt"), dict)
+        else None,
+    )
     for entry in session.get("messages") or []:
         if entry.get("role") not in {"user", "assistant"}:
             continue
@@ -1095,6 +1132,7 @@ async def on_chat_start() -> None:
         return
 
     cl.user_session.set("thread_id", thread_id)
+    _store_pending(None)
     logger.info(
         "Chainlit session started: thread_id=%s degraded=%s", thread_id, degraded
     )
@@ -1635,6 +1673,7 @@ async def on_new_session(action: cl.Action) -> None:
         return
 
     cl.user_session.set("thread_id", thread_id)
+    _store_pending(None)
     logger.info("New session started: thread_id=%s", thread_id)
     await cl.Message(content=f"New session started: {thread_id[:8]}").send()
     # P-42: re-read the new session's mode from the server and refresh the
@@ -1722,22 +1761,41 @@ async def on_message(message: cl.Message) -> None:
     reply = cl.Message(content="")
     steps: dict[str, cl.Step] = {}
 
+    # Recover a permission pause stored from an earlier message/session.
+    pending: PendingInterrupt | None = None
+    stored = cl.user_session.get("pending_interrupt")
+    if isinstance(stored, dict):
+        row = await _session_row() or {}
+        server_pending = _pending_from(row.get("pending_interrupt"))
+        if server_pending is not None:
+            pending = server_pending
+        else:
+            _store_pending(None)
+
+    done: dict[str, Any] = {}
+    error = ""
+    paused = False
+
     try:
         async with make_client() as client:
-            done, pending, error = await _stream(
-                client,
-                f"/sessions/{thread_id}/messages",
-                {**overrides, "content": text},
-                reply,
-                steps,
-            )
-            # Show degraded warning if applicable
-            if done.get("degraded"):
-                await cl.Message(
-                    content="⚠️ Chat session is running in degraded mode (memory not persisted between restarts). "
-                    "Some features may not work as expected."
-                ).send()
-            # M-16: resolve permission pauses — ask, resume, re-check.
+            if pending is None:
+                done, pending, error = await _stream(
+                    client,
+                    f"/sessions/{thread_id}/messages",
+                    {**overrides, "content": text},
+                    reply,
+                    steps,
+                )
+                # Show degraded warning if applicable
+                if done.get("degraded"):
+                    await _send_degraded_warning()
+                _store_pending(pending if done.get("status") == "interrupted" else None)
+            else:
+                # The server already paused at the permission gate: asking the
+                # user again must not start a second turn on top of the pause.
+                done = {"status": "interrupted"}
+
+            # M-16: resolve permission pauses - ask, resume, re-check.
             # A batch pauses once per tool call, so this is a loop.
             while True:
                 if error or done.get("status") == "error":
@@ -1748,6 +1806,7 @@ async def on_message(message: cl.Message) -> None:
                     await cl.Message(content=_INTERRUPT_HINT).send()
                     break
 
+                _store_pending(pending)
                 answer = await ask_permission(pending)
                 logger.info(
                     "Permission %s: tool=%s thread_id=%s",
@@ -1755,19 +1814,27 @@ async def on_message(message: cl.Message) -> None:
                     pending.tool,
                     thread_id,
                 )
+                if answer == TIMEOUT or answer not in _DECISIONS:
+                    # A timeout is NOT a deny: leave the graph paused on the
+                    # server and remember the pending call so the next message
+                    # re-opens the prompt instead of silently refusing work.
+                    paused = True
+                    _store_pending(pending)
+                    await cl.Message(
+                        content=_PERMISSION_PAUSED_HINT.format(tool=pending.tool)
+                    ).send()
+                    break
                 done, pending, error = await _stream(
                     client,
                     f"/sessions/{thread_id}/resume",
-                    {**overrides, "decision": _DECISIONS.get(answer, "deny")},
+                    {**overrides, "decision": _DECISIONS[answer]},
                     reply,
                     steps,
                 )
                 # Show degraded warning if applicable
                 if done.get("degraded"):
-                    await cl.Message(
-                        content="⚠️ Chat session is running in degraded mode (memory not persisted between restarts). "
-                        "Some features may not work as expected."
-                    ).send()
+                    await _send_degraded_warning()
+                _store_pending(pending if done.get("status") == "interrupted" else None)
     except ApiError as exc:
         logger.exception("UI run failed (thread_id=%s)", thread_id)
         await _close_steps(steps)
@@ -1778,13 +1845,17 @@ async def on_message(message: cl.Message) -> None:
         await _close_steps(steps)
         await cl.Message(
             content=(
-                f"FastAPI server unreachable at `{api_url()}` ({exc}) — "
+                f"FastAPI server unreachable at `{api_url()}` ({exc}) - "
                 "start it with `make dev` and retry."
             )
         ).send()
         return
 
     await _close_steps(steps)
+    if paused:
+        if reply.content:
+            await reply.send()
+        return
     if error or done.get("status") == "error":
         await cl.Message(content=f"Run failed: {error or 'unknown error'}").send()
         return

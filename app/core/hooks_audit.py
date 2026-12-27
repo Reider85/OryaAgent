@@ -9,16 +9,16 @@ from app.core.observability.spans import current_turn_trace_id
 from app.core.sqlite_store import get_sqlite_store
 
 
-def _add_hook_execution(entry: dict[str, Any]) -> None:
+async def _add_hook_execution(entry: dict[str, Any]) -> None:
     """Add a hook execution entry to the SQLite store."""
     store = get_sqlite_store()
 
     # Convert datetime to ISO format for storage
-    if entry.get("timestamp"):
+    if entry.get("timestamp") and not isinstance(entry["timestamp"], str):
         entry["timestamp"] = entry["timestamp"].isoformat()
 
-    # Store the entry
-    store.add_hook_execution(entry)
+    # Store the entry (async store call must be awaited).
+    await store.add_hook_execution(entry)
 
 
 async def _filter_hook_executions(

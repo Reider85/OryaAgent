@@ -174,6 +174,7 @@ Production note: configure Redis server-side `maxmemory-policy allkeys-lru` so t
 | `ORYA_PERMISSION_POLICY` (`PERMISSION_POLICY`) | `strict` | `strict` (ask on write/edit/bash), `permissive` (ask on `rm`/`mv`/`sudo`), `auto` (sandbox-only). |
 | `ORYA_PERMISSIONS_PATH` (`PERMISSIONS_PATH`) | `~/.orya/permissions.yml` | Per-user permission rules file. |
 | `ORYA_PERMISSION_AUDIT_ENABLED` (`PERMISSION_AUDIT_ENABLED`) | `true` | Emit `agent.permission` audit spans on every allow/ask/deny decision. |
+| `ORYA_PERMISSION_PROMPT_TIMEOUT_S` | `3600` | How long the Chainlit permission prompt waits before leaving the run paused (a timeout is not an implicit deny). |
 | `ORYA_RECOVERY_MAX_ROUNDS` (`RECOVERY_MAX_ROUNDS`) | `3` | Max failure-recovery rounds after a tool error. |
 | `ORYA_RECOVERY_VARIANTS` (`RECOVERY_VARIANTS`) | `5` | Alternative plans requested per recovery round. |
 | `ORYA_RECURSION_LIMIT` (`RECURSION_LIMIT`) | `100` | Emergency LangGraph recursion cap; the loop soft-finalizes a few steps before it instead of raising. |

@@ -1,9 +1,8 @@
-"""Java Maven skill bundle for B-30 multi-language programming.
-
-This skill bundle provides comprehensive Java development capabilities
-including LSP integration, Maven build/test support, and automated
-formatting/linting through hooks.
-"""
+# Java Maven skill bundle for B-30 multi-language programming.
+#
+# This skill bundle provides comprehensive Java development capabilities
+# including LSP integration, Maven build/test support, and automated
+# formatting/linting through hooks.
 
 name: java-maven
 description: "Java development with Maven, jdtls LSP, and Google Java Format"

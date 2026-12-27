@@ -19,6 +19,14 @@ from app.core.observability.spans import emit_span
 logger = logging.getLogger(__name__)
 
 
+async def _record_hook_execution_safe(**kwargs: Any) -> None:
+    """Await the async audit writer; audit failures never break a hook."""
+    try:
+        await record_hook_execution(**kwargs)
+    except Exception:  # noqa: BLE001 - audit is best-effort
+        logger.warning("hook audit write failed: %s", kwargs.get("hook_name"))
+
+
 class HookContext:
     """Context information passed to hooks during execution."""
 
@@ -273,7 +281,7 @@ class HookExecutor:
                 duration_ms = (time.time() - start_time) * 1000
 
                 # Record hook execution in audit log
-                record_hook_execution(
+                await _record_hook_execution_safe(
                     session_id=session_id,
                     tool_name=tool_name,
                     hook_name=hook.name,
@@ -304,7 +312,7 @@ class HookExecutor:
                 logger.error(f"Pre-hook {hook.name} failed for tool {tool_name}: {e}")
 
                 # Record hook execution failure in audit log
-                record_hook_execution(
+                await _record_hook_execution_safe(
                     session_id=session_id,
                     tool_name=tool_name,
                     hook_name=hook.name,
@@ -374,7 +382,7 @@ class HookExecutor:
                 duration_ms = (time.time() - start_time) * 1000
 
                 # Record hook execution in audit log
-                record_hook_execution(
+                await _record_hook_execution_safe(
                     session_id=session_id,
                     tool_name=tool_name,
                     hook_name=hook.name,
@@ -402,7 +410,7 @@ class HookExecutor:
                 logger.error(f"Post-hook {hook.name} failed for tool {tool_name}: {e}")
 
                 # Record hook execution failure in audit log
-                record_hook_execution(
+                await _record_hook_execution_safe(
                     session_id=session_id,
                     tool_name=tool_name,
                     hook_name=hook.name,

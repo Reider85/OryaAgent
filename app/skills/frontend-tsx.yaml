@@ -1,9 +1,8 @@
-"""Frontend TSX skill bundle for B-30 multi-language programming.
-
-This skill bundle provides comprehensive frontend development capabilities
-including React/TSX support, LSP integration, build/test support, and
-automated formatting/linting with accessibility hints.
-"""
+# Frontend TSX skill bundle for B-30 multi-language programming.
+#
+# This skill bundle provides comprehensive frontend development capabilities
+# including React/TSX support, LSP integration, build/test support, and
+# automated formatting/linting with accessibility hints.
 
 name: frontend-tsx
 description: "Frontend development with React/TSX, TypeScript Language Server, Prettier, and accessibility hints"
@@ -77,8 +76,8 @@ dependencies:
   - eslint: ">=8.0"
   - prettier: ">=2.0"
   - typescript: ">=5.0"
-  - @typescript-eslint/parser: ">=5.0"
-  - @typescript-eslint/eslint-plugin: ">=5.0"
+  - "@typescript-eslint/parser": ">=5.0"
+  - "@typescript-eslint/eslint-plugin": ">=5.0"
   - eslint-plugin-react: ">=7.0"
   - eslint-plugin-react-hooks: ">=4.0"
   - axe-core: ">=4.0"

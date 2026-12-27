@@ -170,6 +170,33 @@ _SSE_HEADERS = {
     "X-Accel-Buffering": "no",
 }
 
+#: System-message prefix recording a permission pause in the session log so
+#: ``GET /sessions/{id}`` can restore it after a UI timeout / reconnect.
+_PENDING_INTERRUPT_MARKER = "__orya_pending_interrupt__:"
+
+
+def _pending_interrupt_from_messages(messages: list[dict[str, Any]]) -> dict | None:
+    """Latest unresolved permission pause from the session message log."""
+    for item in reversed(messages or []):
+        if item.get("role") != "system":
+            continue
+        content = str(item.get("content") or "")
+        if content.startswith("permission "):
+            return None  # an answered pause resolves the pending state
+        if content.startswith(_PENDING_INTERRUPT_MARKER):
+            try:
+                payload = json.loads(content[len(_PENDING_INTERRUPT_MARKER) :])
+            except (TypeError, ValueError):
+                return None
+            if isinstance(payload, dict) and payload.get("tool"):
+                return {
+                    "tool": str(payload.get("tool", "")),
+                    "args": dict(payload.get("args") or {}),
+                    "reason": str(payload.get("reason") or ""),
+                }
+            return None
+    return None
+
 
 class SessionCreate(BaseModel):
     """Request body for ``POST /sessions``."""
@@ -546,6 +573,14 @@ async def _sse_turn(
             if status == "interrupted":
                 pending = _pending_dict(data.get("pending"))
                 if pending is not None:
+                    await _soft_db(
+                        log_message(
+                            session_id,
+                            "system",
+                            _PENDING_INTERRUPT_MARKER
+                            + json.dumps(pending, ensure_ascii=False, default=str),
+                        )
+                    )
                     frame = _frame("interrupt", pending)
                     if frame is not None:
                         yield frame
@@ -983,7 +1018,11 @@ async def get_session_endpoint(session_id: str) -> dict:
     """Session metadata plus its typed message log (M-14 ``messages``)."""
     session = _require_session(await _db(get_session(session_id)), session_id)
     messages = await _db(list_messages(session_id))
-    return {**session, "messages": messages}
+    return {
+        **session,
+        "messages": messages,
+        "pending_interrupt": _pending_interrupt_from_messages(messages),
+    }
 
 
 @router.post("/{session_id}/messages")

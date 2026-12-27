@@ -39,8 +39,14 @@ def _get_detector() -> object | None:
             from agent_obs.guardrail.pii_detector import PIIDetector
 
             _detector = PIIDetector()
-        except Exception:  # pragma: no cover - ImportError or detector init fault
-            logger.warning("agent_obs PIIDetector unavailable", exc_info=True)
+        except ImportError as exc:  # optional SDK not installed - expected
+            logger.warning(
+                "agent_obs PIIDetector unavailable (%s); PII masking stays fail-closed",
+                exc,
+            )
+            _detector = None
+        except Exception:  # pragma: no cover - detector init fault
+            logger.warning("agent_obs PIIDetector init failed", exc_info=True)
             _detector = None
         _detector_loaded = True
     return _detector
