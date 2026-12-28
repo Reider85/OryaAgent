@@ -85,6 +85,7 @@ import asyncio
 import json
 import logging
 import shlex
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
@@ -100,7 +101,7 @@ from app.core.agent_modes import DEFAULT_AGENT_MODE, modes_info, normalize_agent
 from app.core.config import get_settings
 from app.core.logging_setup import install_file_logger
 from app.core.slash import get_slash_registry
-from app.ui.interrupt import TIMEOUT, ask_permission
+from app.ui.interrupt import TIMEOUT, ask_permission, format_prompt
 from app.ui.settings import (
     UISettings,
     load_settings,
@@ -119,6 +120,10 @@ from app.ui.skills import get_skills_ui
 # `get_data_layer` checks `config.code.data_layer` *before* DATABASE_URL and
 # a callable returning None leaves the app with no data layer at all).
 cl_config.code.data_layer = lambda: None
+
+# ``.chainlit/`` is gitignored, so wire the custom stylesheet in code as well
+# (the deploy image copies ``public/`` but not ``.chainlit/``).
+cl_config.ui.custom_css = "/public/stylesheet.css"
 
 logger = logging.getLogger(__name__)
 
@@ -269,27 +274,150 @@ def _decode_sse(payload: str) -> Any:
 # --- rendering --------------------------------------------------------------
 
 
-async def _start_step(data: dict[str, Any]) -> cl.Step:
-    """Send the tool step stub for a ``tool_start`` frame."""
-    step = cl.Step(name=str(data.get("tool") or "tool"), type="tool")
-    step.input = preview(data.get("args"))
-    await step.send()
-    return step
+def _tool_summary(tool: str, args: Any) -> str:
+    """Short one-line description of a tool call (shown in its card header)."""
+    if not isinstance(args, dict):
+        return ""
+    if tool == "bash":
+        return str(args.get("command") or args.get("cmd") or "")
+    if tool in {"write", "edit", "read", "delete", "mkdir", "move", "copy", "chmod"}:
+        return str(args.get("path") or "")
+    if tool in {"grep", "rg"}:
+        return " ".join(
+            str(part) for part in (args.get("pattern"), args.get("path")) if part
+        )
+    if tool in {"glob", "find", "list"}:
+        return str(args.get("pattern") or args.get("path") or "")
+    try:
+        text = json.dumps(args, ensure_ascii=False, default=str)
+        return text[:120] + ("…" if len(text) > 120 else "")
+    except (TypeError, ValueError):
+        return str(args)[:120]
 
 
-async def _end_step(steps: dict[str, cl.Step], data: dict[str, Any]) -> None:
-    """Close the matching tool step for a ``tool_end`` frame (M-21 marker)."""
+class ToolCard:
+    """Claude/OpenCode-style tool card backed by a ``ToolCallCard`` JSX element.
+
+    One message per tool call; the element's ``props`` are patched in place on
+    ``tool_progress`` and ``tool_end`` so the thread never stacks duplicates.
+    """
+
+    def __init__(self, data: dict[str, Any]) -> None:
+        self.tool = str(data.get("tool") or "tool")
+        self.name = self.tool
+        self.output = ""
+        self.props: dict[str, Any] = {
+            "tool": self.tool,
+            "args": data.get("args"),
+            "summary": _tool_summary(self.tool, data.get("args")),
+            "output": "",
+            "status": "running",
+            "durationMs": None,
+            "fromCache": False,
+            "error": "",
+            "progress": None,
+            "progressMessage": "",
+            "progressLabel": "",
+        }
+        self.element = cl.CustomElement(name="ToolCallCard", props=dict(self.props))
+        self.element.content = json.dumps(self.props)
+        self.message = cl.Message(content="", elements=[self.element])
+
+    async def send(self) -> None:
+        await self.message.send()
+
+    async def update(self, **changes: Any) -> None:
+        changed = {
+            key: val for key, val in changes.items() if self.props.get(key) != val
+        }
+        if not changed:
+            return
+        self.props.update(changed)
+        self.element.props = dict(self.props)
+        self.element.content = json.dumps(self.props)
+        await self.element.update()
+
+    async def close(self, status: str = "ok") -> None:
+        """Mark an unfinished tool as ended when the run stops, pauses or fails."""
+        if self.props.get("status") == "running":
+            self.output = self.output or (
+                "(waiting for approval)"
+                if status == "paused"
+                else "(no output — run ended)"
+            )
+            await self.update(status=status, output=self.output)
+
+
+class TurnStatus:
+    """Persistent status/progress bar for one turn (``TurnStatus`` JSX element)."""
+
+    def __init__(self, *, mode: str | None = None) -> None:
+        self.props: dict[str, Any] = {
+            "status": "running",
+            "tool": None,
+            "toolsDone": 0,
+            "planDone": 0,
+            "planTotal": 0,
+            "startedAt": int(time.time() * 1000),
+            "elapsed": 0,
+            "stopReason": "",
+            "error": "",
+            "mode": mode,
+        }
+        self.element = cl.CustomElement(name="TurnStatus", props=dict(self.props))
+        self.element.content = json.dumps(self.props)
+        self.message = cl.Message(content="", elements=[self.element])
+        cl.user_session.set("turn_status", self)
+
+    async def send(self) -> None:
+        await self.message.send()
+
+    async def update(self, **changes: Any) -> None:
+        changed = {
+            key: val for key, val in changes.items() if self.props.get(key) != val
+        }
+        if not changed:
+            return
+        self.props.update(changed)
+        if self.props["status"] in {"done", "error", "stopped", "paused"}:
+            self.props["elapsed"] = max(
+                0, (int(time.time() * 1000) - int(self.props["startedAt"])) / 1000
+            )
+        self.element.props = dict(self.props)
+        self.element.content = json.dumps(self.props)
+        await self.element.update()
+
+
+async def _start_step(data: dict[str, Any]) -> ToolCard:
+    """Send the Claude-style tool card for a ``tool_start`` frame."""
+    card = ToolCard(data)
+    await card.send()
+    return card
+
+
+async def _end_step(steps: dict[str, Any], data: dict[str, Any]) -> None:
+    """Close the matching tool card for a ``tool_end`` frame (M-21 marker)."""
     step = steps.pop(str(data.get("run_id")), None)
     if step is None:
         step = await _start_step(data)
-    step.output = preview(data.get("output"))
-    if data.get("from_cache"):
-        step.name = f"{step.name} (cached)"  # M-21 cache-hit indicator
-    await step.update()
+    output = preview(data.get("output"))
+    step.output = output
+    if isinstance(step, ToolCard):
+        await step.update(
+            output=output,
+            status=str(data.get("status") or "ok"),
+            durationMs=data.get("duration_ms"),
+            fromCache=bool(data.get("from_cache")),
+            error=str(data.get("error") or ""),
+        )
+    else:
+        if data.get("from_cache"):
+            step.name = f"{step.name} (cached)"  # M-21 cache-hit indicator
+        await step.update()
 
 
-async def _progress_step(steps: dict[str, cl.Step], data: dict[str, Any]) -> None:
-    """Render a P-05 ``tool_progress`` frame as an incremental step bar."""
+async def _progress_step(steps: dict[str, Any], data: dict[str, Any]) -> None:
+    """Render a P-05 ``tool_progress`` frame as an incremental progress bar."""
     run_id = str(data.get("run_id") or "")
     step = steps.get(run_id) if run_id else None
     tool = str(data.get("tool") or "tool")
@@ -310,16 +438,37 @@ async def _progress_step(steps: dict[str, cl.Step], data: dict[str, Any]) -> Non
     else:
         marker = "final" if data.get("partial") is False else "partial"
     step.output = f"{bar} {message} ({marker})"
-    await step.update()
+    if isinstance(step, ToolCard):
+        await step.update(
+            progress=ratio,
+            progressMessage=message,
+            progressLabel=marker,
+        )
+    else:
+        await step.update()
 
 
-async def _close_steps(steps: dict[str, cl.Step]) -> None:
-    """Terminate tool steps left open when a run ends or fails."""
+async def _close_steps(steps: dict[str, Any], *, status: str = "ok") -> None:
+    """Terminate tool cards/steps left open when a run ends, pauses or fails."""
     while steps:
         _, step = steps.popitem()
-        if not step.output:
-            step.output = "(no output — run ended)"
-        await step.update()
+        if isinstance(step, ToolCard):
+            await step.close(status)
+        else:
+            if not step.output:
+                step.output = (
+                    "(waiting for approval)"
+                    if status == "paused"
+                    else "(no output — run ended)"
+                )
+            await step.update()
+
+
+async def _thinking_step() -> cl.Step:
+    """Send a collapsible Claude-style «Thinking» step for reasoning tokens."""
+    step = cl.Step(name="Thinking", type="llm", default_open=False, show_input=False)
+    await step.send()
+    return step
 
 
 async def _plan_step(step: Any, data: dict[str, Any]) -> Any:
@@ -357,50 +506,120 @@ async def _budget_step(data: dict[str, Any]) -> None:
     await step.send()
 
 
+def _plan_progress(data: dict[str, Any]) -> tuple[int, int]:
+    """Count completed/total entries in a P-34 ``plan`` frame."""
+    entries = [
+        entry for entry in (data.get("entries") or []) if isinstance(entry, dict)
+    ]
+    done = sum(1 for entry in entries if entry.get("status") == "completed")
+    return done, len(entries)
+
+
+def _final_status(
+    done: dict[str, Any], pending: PendingInterrupt | None, error: str
+) -> str:
+    """Map the terminal ``done`` frame to a status-bar state."""
+    if error or done.get("status") == "error":
+        return "error"
+    if done.get("status") == "interrupted":
+        return "waiting_permission" if pending is not None else "paused"
+    if done.get("stop_reason"):
+        return "stopped"
+    return "done"
+
+
 async def _render_events(
     reply: cl.Message,
-    steps: dict[str, cl.Step],
+    steps: dict[str, Any],
     lines: AsyncIterator[str],
+    *,
+    status: TurnStatus | None = None,
 ) -> tuple[dict[str, Any], PendingInterrupt | None, str]:
-    """Render one SSE stream into ``reply``/``steps``.
+    """Render one SSE stream into ``reply``/``steps``/``status``.
 
     Returns ``(done_payload, pending_interrupt, error_detail)`` — the
     ``interrupt`` frame (or the ``pending_interrupt`` field of ``done``)
     supplies the payload for the M-16 ask-prompt, ``error`` frames
-    accumulate into ``error_detail``.
+    accumulate into ``error_detail``. ``status`` (when given) is the live
+    progress bar updated on every phase change.
     """
     done: dict[str, Any] = {}
     pending: PendingInterrupt | None = None
     error = ""
     streamed = False
     plan_step: Any = None
+    thinking_step: Any = None
+    tools_done = 0
+    plan_done, plan_total = 0, 0
+
+    if status is not None:
+        await status.update(status="running")
 
     async for kind, data in iter_sse(lines):
-        if kind == "token":
+        payload = data if isinstance(data, dict) else {}
+        if kind == "thinking":
+            text = str(payload.get("content") or "")
+            if text:
+                if thinking_step is None:
+                    thinking_step = await _thinking_step()
+                await thinking_step.stream_token(text)
+                if status is not None:
+                    await status.update(status="running", tool=None)
+        elif kind == "token":
             text = (
-                str(data.get("content") or "") if isinstance(data, dict) else str(data)
+                str(payload.get("content") or "")
+                if isinstance(data, dict)
+                else str(data)
             )
             if text:
                 await reply.stream_token(text)
                 streamed = True
+                if status is not None:
+                    await status.update(status="running", tool=None)
         elif kind == "tool_start":
-            steps[str(data.get("run_id"))] = await _start_step(data)
+            steps[str(payload.get("run_id"))] = await _start_step(payload)
+            if status is not None:
+                await status.update(
+                    status="running",
+                    tool=str(payload.get("tool") or "tool"),
+                    toolsDone=tools_done,
+                )
         elif kind == "tool_end":
-            await _end_step(steps, data)
-        elif kind == "tool_progress" and isinstance(data, dict):
-            await _progress_step(steps, data)
-        elif kind == "interrupt" and isinstance(data, dict):
-            pending = _pending_from(data)
-        elif kind == "plan" and isinstance(data, dict):
-            plan_step = await _plan_step(plan_step, data)
-        elif kind == "budget" and isinstance(data, dict):
-            await _budget_step(data)
+            await _end_step(steps, payload)
+            tools_done += 1
+            if status is not None:
+                await status.update(status="running", tool=None, toolsDone=tools_done)
+        elif kind == "tool_progress":
+            await _progress_step(steps, payload)
+            if status is not None:
+                await status.update(tool=str(payload.get("tool") or "tool"))
+        elif kind == "interrupt":
+            pending = _pending_from(payload)
+            if status is not None:
+                await status.update(
+                    status="waiting_permission",
+                    tool=pending.tool if pending else None,
+                    toolsDone=tools_done,
+                )
+        elif kind == "plan":
+            plan_step = await _plan_step(plan_step, payload)
+            plan_done, plan_total = _plan_progress(payload)
+            if status is not None:
+                await status.update(planDone=plan_done, planTotal=plan_total)
+        elif kind == "budget":
+            await _budget_step(payload)
         elif kind == "error":
-            error = str(data.get("detail") if isinstance(data, dict) else data)
-        elif kind == "done" and isinstance(data, dict):
-            done = data
+            error = str(payload.get("detail") if isinstance(data, dict) else data)
+            if status is not None:
+                await status.update(status="error", error=error)
+        elif kind == "done":
+            done = payload
 
     if not done:
+        if status is not None:
+            await status.update(
+                status="error", error=error or "stream ended without a done event"
+            )
         return {}, pending, error or "stream ended without a done event"
     if pending is None and done.get("status") == "interrupted":
         pending = _pending_from(done.get("pending_interrupt"))
@@ -412,6 +631,16 @@ async def _render_events(
             await reply.stream_token(fallback)
     if done.get("status") == "error" and not error:
         error = "run failed"
+    if status is not None:
+        await status.update(
+            status=_final_status(done, pending, error),
+            tool=pending.tool
+            if pending and done.get("status") == "interrupted"
+            else None,
+            toolsDone=tools_done,
+            stopReason=str(done.get("stop_reason") or ""),
+            error=error,
+        )
     return done, pending, error
 
 
@@ -431,7 +660,9 @@ async def _stream(
     path: str,
     body: dict[str, Any],
     reply: cl.Message,
-    steps: dict[str, cl.Step],
+    steps: dict[str, Any],
+    *,
+    status: TurnStatus | None = None,
 ) -> tuple[dict[str, Any], PendingInterrupt | None, str]:
     """POST one turn/resume and render its SSE stream (``?stream=true``)."""
     async with client.stream(
@@ -440,7 +671,7 @@ async def _stream(
         if response.status_code != 200:
             await response.aread()
             raise ApiError(f"{response.status_code}: {response.text}")
-        return await _render_events(reply, steps, response.aiter_lines())
+        return await _render_events(reply, steps, response.aiter_lines(), status=status)
 
 
 # --- session lifecycle ------------------------------------------------------
@@ -507,6 +738,11 @@ async def _load_history(client: httpx.AsyncClient, thread_id: str) -> bool:
         text = entry.get("content")
         if text:
             await cl.Message(content=content_text(text)).send()
+    # A pause survives a reload/session switch: reopen the Approve / Deny card
+    # immediately so the run never looks silently stuck.
+    pending = _pending_from(session.get("pending_interrupt"))
+    if pending is not None:
+        await _show_pending_prompt(pending)
     return True
 
 
@@ -1109,6 +1345,174 @@ async def _handle_open(text: str) -> None:
     data = await _browse()
     if data is not None:
         await _show_folder_picker(data)
+
+
+# --- persistent permission prompt --------------------------------------------
+
+
+#: Persistent card actions (distinct from ``cl.AskActionMessage`` names).
+_RESUME_DECISIONS = {
+    "orya_approve": "allow",
+    "orya_deny": "deny",
+    "orya_always": "always",
+}
+
+
+def _permission_prompt_lock() -> asyncio.Lock:
+    """Per-session lock serialising writes to the permission card."""
+    lock = cl.user_session.get("permission_prompt_lock")
+    if lock is None:
+        lock = asyncio.Lock()
+        cl.user_session.set("permission_prompt_lock", lock)
+    return lock
+
+
+def _permission_prompt_actions() -> list[cl.Action]:
+    """Approve / Deny / Always buttons of the persistent permission card."""
+    return [
+        cl.Action(
+            name="orya_approve",
+            payload={"value": "approve"},
+            label="Approve",
+            icon="check",
+        ),
+        cl.Action(
+            name="orya_deny",
+            payload={"value": "deny"},
+            label="Deny",
+            icon="x",
+        ),
+        cl.Action(
+            name="orya_always",
+            payload={"value": "always"},
+            label="Approve & don't ask again",
+            icon="check-check",
+            tooltip="Allow this tool for the rest of the session",
+        ),
+    ]
+
+
+def _permission_prompt_text(pending: PendingInterrupt) -> str:
+    """Message body of the persistent pause card."""
+    return (
+        "⏸ **Run paused — waiting for permission** "
+        "(nothing is executing right now).\n\n" + format_prompt(pending)
+    )
+
+
+async def _show_pending_prompt(pending: PendingInterrupt) -> cl.Message:
+    """Show (or update in place) the clickable permission card for ``pending``."""
+    content = _permission_prompt_text(pending)
+    actions = _permission_prompt_actions()
+    async with _permission_prompt_lock():
+        message = cl.user_session.get("permission_prompt_msg")
+        if message is None:
+            message = cl.Message(content=content, actions=actions)
+            cl.user_session.set("permission_prompt_msg", message)
+            await message.send()
+            return message
+        await message.remove_actions()
+        message.content = content
+        message.actions = actions
+        await message.update()
+        return message
+
+
+async def _dismiss_pending_prompt(
+    content: str = "✅ Permission decision recorded.",
+) -> None:
+    """Remove the buttons from the pause card once a decision was sent."""
+    async with _permission_prompt_lock():
+        message = cl.user_session.get("permission_prompt_msg")
+        if message is None:
+            return
+        if message.actions:
+            await message.remove_actions()
+        message.content = content
+        message.actions = []
+        await message.update()
+        cl.user_session.set("permission_prompt_msg", None)
+
+
+async def _resume_from_action(action: cl.Action, decision: str) -> None:
+    """Resume a paused run from a click on the persistent permission card."""
+    thread_id = cl.user_session.get("thread_id")
+    if not thread_id:
+        await cl.Message(content=_SESSION_HINT).send()
+        return
+    pending = _pending_from(cl.user_session.get("pending_interrupt"))
+    if pending is None:
+        row = await _session_row() or {}
+        pending = _pending_from(row.get("pending_interrupt"))
+    if pending is None:
+        await cl.Message(content="No pending permission — nothing to resume.").send()
+        return
+
+    await _dismiss_pending_prompt()
+    overrides = settings_payload(load_settings())
+    status = TurnStatus(mode=_mode_from_row(cl.user_session.get("session_row")))
+    await status.send()
+    reply = cl.Message(content="")
+    steps: dict[str, Any] = {}
+    try:
+        async with make_client() as client:
+            done, next_pending, error = await _stream(
+                client,
+                f"/sessions/{thread_id}/resume",
+                {**overrides, "decision": decision},
+                reply,
+                steps,
+                status=status,
+            )
+            if done.get("degraded"):
+                await _send_degraded_warning()
+            _store_pending(
+                next_pending if done.get("status") == "interrupted" else None
+            )
+            await _close_steps(
+                steps, status="paused" if done.get("status") == "interrupted" else "ok"
+            )
+            if next_pending is not None and done.get("status") == "interrupted":
+                await _show_pending_prompt(next_pending)
+                return
+            if error or done.get("status") == "error":
+                await cl.Message(
+                    content=f"Run failed: {error or 'unknown error'}"
+                ).send()
+                return
+            if reply.content:
+                await reply.send()
+    except ApiError as exc:
+        await _close_steps(steps)
+        await status.update(status="error", error=str(exc))
+        await cl.Message(content=f"Run failed: {exc}").send()
+    except httpx.HTTPError as exc:
+        await _close_steps(steps)
+        await status.update(status="error", error=str(exc))
+        await cl.Message(
+            content=(
+                f"FastAPI server unreachable at `{api_url()}` ({exc}) - "
+                "start it with `make dev` and retry."
+            )
+        ).send()
+
+
+@cl.action_callback("orya_approve")
+async def on_permission_approve(action: cl.Action) -> None:
+    """Persistent permission card: allow the pending tool call once."""
+    await _resume_from_action(action, _RESUME_DECISIONS["orya_approve"])
+
+
+@cl.action_callback("orya_deny")
+async def on_permission_deny(action: cl.Action) -> None:
+    """Persistent permission card: refuse the pending tool call."""
+    await _resume_from_action(action, _RESUME_DECISIONS["orya_deny"])
+
+
+@cl.action_callback("orya_always")
+async def on_permission_always(action: cl.Action) -> None:
+    """Persistent permission card: allow and remember the tool in this session."""
+    await _resume_from_action(action, _RESUME_DECISIONS["orya_always"])
 
 
 # --- handlers ----------------------------------------------------------------
@@ -1758,8 +2162,10 @@ async def on_message(message: cl.Message) -> None:
 
     settings = load_settings()
     overrides = {**settings_payload(settings), **slash_payload(text)}
+    status = TurnStatus(mode=_mode_from_row(cl.user_session.get("session_row")))
+    await status.send()
     reply = cl.Message(content="")
-    steps: dict[str, cl.Step] = {}
+    steps: dict[str, Any] = {}
 
     # Recover a permission pause stored from an earlier message/session.
     pending: PendingInterrupt | None = None
@@ -1785,6 +2191,7 @@ async def on_message(message: cl.Message) -> None:
                     {**overrides, "content": text},
                     reply,
                     steps,
+                    status=status,
                 )
                 # Show degraded warning if applicable
                 if done.get("degraded"):
@@ -1803,9 +2210,11 @@ async def on_message(message: cl.Message) -> None:
                 if done.get("status") != "interrupted":
                     break
                 if pending is None:
+                    await status.update(status="paused")
                     await cl.Message(content=_INTERRUPT_HINT).send()
                     break
 
+                await status.update(status="waiting_permission", tool=pending.tool)
                 _store_pending(pending)
                 answer = await ask_permission(pending)
                 logger.info(
@@ -1820,9 +2229,11 @@ async def on_message(message: cl.Message) -> None:
                     # re-opens the prompt instead of silently refusing work.
                     paused = True
                     _store_pending(pending)
+                    await status.update(status="paused", tool=pending.tool)
                     await cl.Message(
                         content=_PERMISSION_PAUSED_HINT.format(tool=pending.tool)
                     ).send()
+                    await _show_pending_prompt(pending)
                     break
                 done, pending, error = await _stream(
                     client,
@@ -1830,6 +2241,7 @@ async def on_message(message: cl.Message) -> None:
                     {**overrides, "decision": _DECISIONS[answer]},
                     reply,
                     steps,
+                    status=status,
                 )
                 # Show degraded warning if applicable
                 if done.get("degraded"):
@@ -1838,11 +2250,13 @@ async def on_message(message: cl.Message) -> None:
     except ApiError as exc:
         logger.exception("UI run failed (thread_id=%s)", thread_id)
         await _close_steps(steps)
+        await status.update(status="error", error=str(exc))
         await cl.Message(content=f"Run failed: {exc}").send()
         return
     except httpx.HTTPError as exc:
         logger.exception("API request failed (thread_id=%s)", thread_id)
         await _close_steps(steps)
+        await status.update(status="error", error=str(exc))
         await cl.Message(
             content=(
                 f"FastAPI server unreachable at `{api_url()}` ({exc}) - "
@@ -1851,7 +2265,10 @@ async def on_message(message: cl.Message) -> None:
         ).send()
         return
 
-    await _close_steps(steps)
+    await _close_steps(
+        steps,
+        status="paused" if paused or done.get("status") == "interrupted" else "ok",
+    )
     if paused:
         if reply.content:
             await reply.send()

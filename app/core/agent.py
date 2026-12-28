@@ -37,6 +37,7 @@ import asyncio
 import json
 import logging
 import sys
+import time
 from collections.abc import AsyncIterator
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -86,19 +87,64 @@ if sys.platform == "win32":
 
 #: Normalized stream event emitted by :func:`stream_graph_events`.
 StreamEvent = tuple[
-    Literal["token", "tool_start", "tool_end", "tool_progress", "plan"], dict[str, Any]
+    Literal[
+        "token",
+        "thinking",
+        "tool_start",
+        "tool_end",
+        "tool_progress",
+        "plan",
+    ],
+    dict[str, Any],
 ]
 
 #: One full turn as a stream (M-24): the normalized events followed by a
 #: terminal ``done`` event carrying the aggregated :class:`TurnResult`
 #: payload (``status`` / ``reply`` / ``tool_steps`` / ``pending``).
 TurnStreamEvent = tuple[
-    Literal["token", "tool_start", "tool_end", "tool_progress", "plan", "done"],
+    Literal[
+        "token",
+        "thinking",
+        "tool_start",
+        "tool_end",
+        "tool_progress",
+        "plan",
+        "done",
+    ],
     dict[str, Any],
 ]
 
 #: Cap for tool input/output text rendered inside a step card.
 STEP_PREVIEW_CHARS = 4000
+
+
+def _thinking_text(chunk: Any) -> str:
+    """Extract reasoning/thinking tokens from an LLM stream chunk.
+
+    Providers expose chain-of-thought differently: DeepSeek/GLM OpenAI-compatible
+    endpoints put it in ``additional_kwargs["reasoning_content"]`` (or
+    ``reasoning``), while Anthropic streaming sends typed content blocks
+    (``{"type": "thinking", "thinking": "..."}``). Returns ``""`` for ordinary
+    answer chunks so the UI can render a separate collapsible Thinking block.
+    """
+    parts: list[str] = []
+    kwargs = getattr(chunk, "additional_kwargs", None)
+    if isinstance(kwargs, dict):
+        for key in ("reasoning_content", "reasoning", "thinking"):
+            value = kwargs.get(key)
+            if isinstance(value, str) and value:
+                parts.append(value)
+    content = getattr(chunk, "content", None)
+    if isinstance(content, list):
+        for block in content:
+            if isinstance(block, dict) and block.get("type") in {
+                "thinking",
+                "redacted_thinking",
+            }:
+                text = block.get("thinking") or block.get("text") or ""
+                if isinstance(text, str) and text:
+                    parts.append(text)
+    return "".join(parts)
 
 
 def _from_cache(output: Any) -> bool:
@@ -157,8 +203,10 @@ async def _stream_normalized(
     too, so the step card closes with the error text instead of hanging.
     Since P-05 long tools emit LangChain ``on_custom_event`` events which are
     normalized to ``tool_progress`` frames; P-34 emits ``plan`` custom events
-    for todo/subagent status updates. Internal chain events are ignored.
-    An interrupted run simply ends
+    for todo/subagent status updates. Reasoning-model thinking chunks are
+    emitted as ``thinking`` frames (kept separate from answer ``token``
+    frames); ``tool_end`` carries the outcome status and duration. Internal
+    chain events are ignored. An interrupted run simply ends
     the iteration; the caller probes the checkpoint state afterwards
     (``state.next != ()``).
 
@@ -168,6 +216,14 @@ async def _stream_normalized(
     falls back to :func:`final_answer_text` when the recovery answer is
     the last word of the turn).
     """
+    tool_starts: dict[str, float] = {}
+
+    def _duration_ms(run_id: str) -> int | None:
+        started = tool_starts.pop(run_id, None)
+        if started is None:
+            return None
+        return max(0, int((time.monotonic() - started) * 1000))
+
     async for event in get_prefetcher().stream_with_prefetch(graph, payload, config):
         kind = event.get("event")
         data = event.get("data") or {}
@@ -176,10 +232,15 @@ async def _stream_normalized(
             node = str((event.get("metadata") or {}).get("langgraph_node") or "")
             if node == RECOVER_NODE_NAME:
                 continue
-            text = content_text(getattr(data.get("chunk"), "content", None))
+            chunk = data.get("chunk")
+            thinking = _thinking_text(chunk)
+            if thinking:
+                yield "thinking", {"content": thinking}
+            text = content_text(getattr(chunk, "content", None))
             if text:
                 yield "token", {"content": text}
         elif kind == "on_tool_start":
+            tool_starts[run_id] = time.monotonic()
             yield (
                 "tool_start",
                 {
@@ -197,18 +258,25 @@ async def _stream_normalized(
                     "tool": event.get("name"),
                     "output": content_text(getattr(output, "content", output)),
                     "from_cache": _from_cache(output),
+                    "status": "ok",
+                    "duration_ms": _duration_ms(run_id),
+                    "error": "",
                 },
             )
         elif kind == "on_tool_error":
             # M-28: langgraph emits on_tool_error (never on_tool_end) for a
             # failed call — close the step card with the error as output.
+            error = content_text(data.get("error")) or "tool failed"
             yield (
                 "tool_end",
                 {
                     "run_id": run_id,
                     "tool": event.get("name"),
-                    "output": content_text(data.get("error")) or "tool failed",
+                    "output": error,
                     "from_cache": False,
+                    "status": "error",
+                    "duration_ms": _duration_ms(run_id),
+                    "error": error,
                 },
             )
         elif kind == "on_custom_event" and event.get("name") == "tool_progress":
@@ -216,6 +284,7 @@ async def _stream_normalized(
                 yield (
                     "tool_progress",
                     {
+                        "run_id": str(event.get("run_id") or run_id or ""),
                         "tool": data.get("tool"),
                         "message": str(data.get("message") or ""),
                         "progress": data.get("progress", 0.0),
@@ -553,10 +622,12 @@ async def _aggregate_turn(
                 "args": data.get("args"),
                 "output": "",
                 "from_cache": False,
+                "status": "ok",
+                "duration_ms": None,
             }
             tool_steps.append(step)
             steps_by_run[data["run_id"]] = step
-        elif kind in {"tool_progress", "plan"}:
+        elif kind in {"thinking", "tool_progress", "plan"}:
             pass
         else:  # tool_end
             step = steps_by_run.get(str(data.get("run_id")))
@@ -567,10 +638,14 @@ async def _aggregate_turn(
                     "args": None,
                     "output": "",
                     "from_cache": False,
+                    "status": "ok",
+                    "duration_ms": None,
                 }
                 tool_steps.append(step)
             step["output"] = data.get("output") or ""
             step["from_cache"] = bool(data.get("from_cache"))
+            step["status"] = str(data.get("status") or "ok")
+            step["duration_ms"] = data.get("duration_ms")
         yield kind, data
 
     try:

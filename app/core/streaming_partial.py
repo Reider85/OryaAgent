@@ -45,7 +45,7 @@ def label_for(kind: str, data: dict[str, Any] | None = None) -> PartialLabel:
         if isinstance(data, dict) and data.get("partial") is False:
             return PartialLabel.FINAL
         return PartialLabel.PARTIAL
-    if kind in {"token", "tool_start"}:
+    if kind in {"token", "thinking", "tool_start"}:
         return PartialLabel.PARTIAL
     return PartialLabel.FINAL
 

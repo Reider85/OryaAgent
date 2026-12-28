@@ -1,0 +1,57 @@
+/* OryaAgent UI polish: Claude / OpenCode-like status bar, tool cards and code. */
+
+@keyframes orya-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(320%);
+  }
+}
+
+.orya-status {
+  border-color: color-mix(in srgb, currentColor 22%, transparent);
+  backdrop-filter: blur(6px);
+}
+
+.orya-status[data-status="waiting_permission"],
+.orya-status[data-status="paused"] {
+  border-color: rgb(245 158 11 / 45%);
+  background: rgb(245 158 11 / 6%);
+}
+
+.orya-status[data-status="error"] {
+  border-color: rgb(239 68 68 / 45%);
+}
+
+.orya-status-indeterminate {
+  width: 32%;
+  background: linear-gradient(90deg, transparent, #0ea5e9, transparent);
+  animation: orya-indeterminate 1.3s ease-in-out infinite;
+}
+
+.orya-tool-card {
+  box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
+}
+
+.orya-tool-card[data-status="error"] {
+  background: rgb(239 68 68 / 5%);
+}
+
+/* Tighter, more editor-like messages and code blocks. */
+.orya-tool-card pre,
+.orya-status + * pre,
+.markdown-body pre {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  border-radius: 6px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orya-status-indeterminate {
+    animation: none;
+    width: 100%;
+    opacity: 0.5;
+  }
+}

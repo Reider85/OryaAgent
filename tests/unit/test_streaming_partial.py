@@ -54,6 +54,7 @@ def test_label_frame_stamps_partial_and_final() -> None:
 def test_final_only_mode_drops_partial_frames() -> None:
     """``partial_results=false`` keeps terminal frames but no intermediate ones."""
     assert label_frame("token", {"content": "Hel"}, mode=StreamingMode.FINAL) is None
+    assert label_frame("thinking", {"content": "hmm"}, mode=StreamingMode.FINAL) is None
     assert label_frame("tool_start", {"tool": "bash"}, mode=StreamingMode.FINAL) is None
     assert (
         label_frame(

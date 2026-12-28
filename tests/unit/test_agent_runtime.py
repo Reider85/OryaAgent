@@ -172,6 +172,7 @@ async def test_custom_reindex_progress_becomes_tool_progress_event() -> None:
         "tool_end",
     ]
     assert events[1][1] == {
+        "run_id": "run-1",
         "tool": "reindex_codebase",
         "message": "Indexed 10/20 files",
         "progress": 0.5,
@@ -223,6 +224,52 @@ async def test_stream_graph_events_skips_empty_and_flattens_blocks() -> None:
     events = [event async for event in agent.stream_graph_events(graph, "hi", {})]
 
     assert events == [("token", {"content": "blocks"})]
+
+
+async def test_stream_graph_events_emits_thinking_separately_from_tokens() -> None:
+    """Reasoning chunks become ``thinking`` frames, never answer tokens."""
+    chunk_reasoning = AIMessageChunk(
+        content="", additional_kwargs={"reasoning_content": "plan first"}
+    )
+    chunk_blocks = AIMessageChunk(
+        content=[{"type": "thinking", "thinking": " then check"}]
+    )
+    graph = _FakeEventGraph(
+        [
+            _ev("on_chat_model_stream", data={"chunk": chunk_reasoning}),
+            _ev("on_chat_model_stream", data={"chunk": chunk_blocks}),
+            _ev("on_chat_model_stream", data={"chunk": AIMessageChunk(content="done")}),
+        ]
+    )
+
+    events = [event async for event in agent.stream_graph_events(graph, "hi", {})]
+
+    assert events == [
+        ("thinking", {"content": "plan first"}),
+        ("thinking", {"content": " then check"}),
+        ("token", {"content": "done"}),
+    ]
+
+
+async def test_stream_graph_events_reports_tool_duration_and_status() -> None:
+    graph = _FakeEventGraph(
+        [
+            _ev("on_tool_start", tool="read", data={"input": {"path": "a"}}),
+            _ev(
+                "on_tool_end",
+                tool="read",
+                data={"output": ToolMessage(content="body", tool_call_id="t1")},
+            ),
+        ]
+    )
+
+    events = [event async for event in agent.stream_graph_events(graph, "hi", {})]
+
+    assert events[1][0] == "tool_end"
+    end = events[1][1]
+    assert end["status"] == "ok"
+    assert isinstance(end["duration_ms"], int) and end["duration_ms"] >= 0
+    assert end["error"] == ""
 
 
 async def test_stream_graph_events_yields_nothing_for_chain_only_events() -> None:
@@ -284,18 +331,20 @@ async def test_stream_graph_events_maps_tool_error_to_tool_end() -> None:
 
     events = [event async for event in agent.stream_graph_events(graph, "hi", {})]
 
-    assert events == [
-        ("tool_start", {"run_id": "run-1", "tool": "boom", "args": {"text": "x"}}),
-        (
-            "tool_end",
-            {
-                "run_id": "run-9",
-                "tool": "boom",
-                "output": "kaboom",
-                "from_cache": False,
-            },
-        ),
-    ]
+    assert events[0] == (
+        "tool_start",
+        {"run_id": "run-1", "tool": "boom", "args": {"text": "x"}},
+    )
+    assert events[1][0] == "tool_end"
+    assert events[1][1] == {
+        "run_id": "run-9",
+        "tool": "boom",
+        "output": "kaboom",
+        "from_cache": False,
+        "status": "error",
+        "duration_ms": None,
+        "error": "kaboom",
+    }
 
 
 # --- resume_graph_events (M-16) ----------------------------------------------
