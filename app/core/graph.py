@@ -161,11 +161,19 @@ class RecoveryState(MessagesState):
     remaining_steps: RemainingSteps
     #: P-34: session todo plan (checkpointed; mirrored in the DFC HOT layer).
     todo: NotRequired[list[dict[str, Any]]]
+    #: Workspace snapshot captured at the start of the current user turn; the
+    #: completion report diffs it against the workspace after the turn and it
+    #: survives permission pauses in the checkpointer.
+    turn_snapshot: NotRequired[dict[str, Any]]
 
 
 #: Name of the M-28 alternatives node — also used by the runtime to keep
 #: its intermediate prose out of the streamed assistant reply.
 RECOVER_NODE_NAME = "recover"
+
+#: Marker stamped on the AI message produced by the recover node so the
+#: final-answer fallback never mistakes it for the real answer.
+RECOVER_MESSAGE_MARKER = "orya_recover"
 
 #: BETA-LIMITS: text-only node that ends the turn on a stop condition.
 FINALIZE_NODE_NAME = "finalize"
@@ -475,11 +483,16 @@ def _is_retryable(exc: Exception) -> bool:
 
     Network hiccups, timeouts, 429/5xx — yes. Authentication, permission
     and malformed-request failures repeat identically forever, so they are
-    surfaced immediately. ``asyncio.CancelledError`` and friends are
-    ``BaseException``s and never reach this check.
+    surfaced immediately. A closed pooled transport (``Cannot send a
+    request, as the client has been closed``) also repeats on the same
+    model instance, so retrying it only delays the error.
+    ``asyncio.CancelledError`` and friends are ``BaseException``s and never
+    reach this check.
     """
     status = getattr(exc, "status_code", None)
     if isinstance(status, int) and status in _NON_RETRYABLE_STATUS:
+        return False
+    if "client has been closed" in str(exc).lower():
         return False
     return type(exc).__name__ not in _NON_RETRYABLE_ERRORS
 
@@ -1274,6 +1287,11 @@ def build_graph(
         parallel — and the model picks a different variant each round. The
         answer flows through the very same routing as an ``agent`` answer:
         ``human`` (permission gate, M-13) → ``tools`` → ``assess``.
+
+        A text-only answer here must not silently end the turn: it is
+        stamped with :data:`RECOVER_MESSAGE_MARKER` (so the final-answer
+        fallback skips it) and ``stop_reason="recovery_stalled"`` is set so
+        the route sends it through the text-only ``finalize`` node instead.
         """
         settings = get_settings()
         nudge = recovery_nudge(
@@ -1284,7 +1302,20 @@ def build_graph(
             int(state.get("recovery_rounds") or 0),
             settings.recovery_max_rounds,
         )
-        return await call_model(state, extra=[nudge])
+        result = await call_model(state, extra=[nudge])
+        produced: list[Any] = []
+        for message in result.get("messages") or []:
+            if isinstance(message, AIMessage):
+                kwargs = dict(message.additional_kwargs or {})
+                kwargs[RECOVER_MESSAGE_MARKER] = True
+                message = message.model_copy(update={"additional_kwargs": kwargs})
+            produced.append(message)
+        if produced:
+            result["messages"] = produced
+        last = produced[-1] if produced else None
+        if last is not None and not getattr(last, "tool_calls", None):
+            result["stop_reason"] = "recovery_stalled"
+        return result
 
     async def assess_node(state: RecoveryState) -> Command:
         """Triage the tool batch just executed (M-28); routes itself.
@@ -1345,13 +1376,26 @@ def build_graph(
         lambda state: route_after_agent(state, policy, until=until),
     )
     graph.add_edge("tools", "assess")
-    # ``recover`` reuses the agent's routing: tool calls pending go through
-    # the ``human`` permission gate (M-13 — retries are never exempt),
-    # no tool calls means the model gave up on the alternatives -> END.
-    graph.add_conditional_edges(
-        "recover",
-        lambda state: route_after_agent(state, policy, until=until),
-    )
+
+    def route_after_recover(state: RecoveryState) -> str:
+        """Route recover: tool calls still gate through ``human``.
+
+        Unlike the regular agent path, a text-only answer from ``recover``
+        does not end the turn silently: ``recover_node`` already set
+        ``stop_reason="recovery_stalled"`` and the turn is finalized with an
+        explicit answer + completion report instead.
+        """
+        messages = state.get("messages") or []
+        last = messages[-1] if messages else None
+        if last is not None and not getattr(last, "tool_calls", None):
+            return FINALIZE_NODE_NAME
+        return route_after_agent(state, policy, until=until)
+
+    # ``recover`` tool calls go through the same permission gate (M-13 —
+    # retries are never exempt); a text-only answer routes to ``finalize``
+    # so the user always gets an explicit (and reported) stop instead of a
+    # silently truncated run.
+    graph.add_conditional_edges("recover", route_after_recover)
     # The ``human`` and ``assess`` nodes route themselves with
     # Command(goto=...): ``human`` to ``tools``/``agent``/``finalize``,
     # ``assess`` to ``recover``/``agent``.

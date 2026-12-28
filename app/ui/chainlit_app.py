@@ -388,6 +388,38 @@ class TurnStatus:
         await self.element.update()
 
 
+class CompletionReportCard:
+    """Deterministic completion report card (changed files + summary)."""
+
+    def __init__(self, report: dict[str, Any]) -> None:
+        self.report = dict(report)
+        self.props: dict[str, Any] = {
+            "status": str(report.get("status") or "completed"),
+            "statusLabel": str(report.get("status_label") or ""),
+            "summary": str(report.get("summary") or ""),
+            "files": list(report.get("files") or []),
+            "checks": list(report.get("checks") or []),
+            "remaining": list(report.get("remaining") or []),
+            "stopReason": str(report.get("stop_reason") or ""),
+            "actions": int(report.get("actions") or 0),
+        }
+        self.element = cl.CustomElement(name="CompletionReport", props=dict(self.props))
+        self.element.content = json.dumps(self.props, ensure_ascii=False)
+        self.message = cl.Message(content="", elements=[self.element])
+
+    async def send(self) -> None:
+        await self.message.send()
+
+
+async def _show_completion_report(report: Any) -> CompletionReportCard | None:
+    """Render a structured completion report card when the payload has one."""
+    if not isinstance(report, dict) or not report:
+        return None
+    card = CompletionReportCard(report)
+    await card.send()
+    return card
+
+
 async def _start_step(data: dict[str, Any]) -> ToolCard:
     """Send the Claude-style tool card for a ``tool_start`` frame."""
     card = ToolCard(data)
@@ -625,8 +657,14 @@ async def _render_events(
         pending = _pending_from(done.get("pending_interrupt"))
     if done.get("status") == "ok" and not streamed:
         # Non-streaming models: the server falls back to the checkpointed
-        # answer, so nothing is lost when no token frames arrived.
+        # answer, so nothing is lost when no token frames arrived. The
+        # deterministic report block is rendered as its own card below.
         fallback = str(done.get("reply") or "")
+        report = done.get("report")
+        if isinstance(report, dict):
+            markdown = str(report.get("markdown") or "")
+            if markdown and fallback.endswith(markdown):
+                fallback = fallback[: -len(markdown)].rstrip()
         if fallback:
             await reply.stream_token(fallback)
     if done.get("status") == "error" and not error:
@@ -641,6 +679,8 @@ async def _render_events(
             stopReason=str(done.get("stop_reason") or ""),
             error=error,
         )
+    if done.get("status") == "ok" and not error:
+        await _show_completion_report(done.get("report"))
     return done, pending, error
 
 

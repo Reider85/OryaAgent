@@ -445,5 +445,6 @@ def test_custom_assets_and_css_are_wired() -> None:
         "public/stylesheet.css",
         "public/elements/TurnStatus.jsx",
         "public/elements/ToolCallCard.jsx",
+        "public/elements/CompletionReport.jsx",
     ):
         assert (ROOT / relative).is_file()

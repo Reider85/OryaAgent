@@ -467,6 +467,7 @@ def _result_dict(
         "degraded": degraded,
         "stop_reason": result.stop_reason,
         "agent_mode": agent_mode,
+        "report": result.report,
     }
     budget_report = _budget_payload(budget)
     if budget_report is not None:
@@ -553,6 +554,7 @@ async def _sse_turn(
             "pending_interrupt": _pending_dict(data.get("pending")),
             "degraded": degraded,
             "stop_reason": str(data.get("stop_reason") or ""),
+            "report": data.get("report"),
             "partial_results": partial_results,
             "agent_mode": agent_mode,
         }

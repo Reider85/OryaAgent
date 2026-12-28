@@ -56,7 +56,12 @@ from app.core.agent_modes import (
 )
 from app.core.config import get_settings
 from app.core.context import trim_messages
-from app.core.graph import RECOVER_NODE_NAME, build_graph, resume_command
+from app.core.graph import (
+    RECOVER_MESSAGE_MARKER,
+    RECOVER_NODE_NAME,
+    build_graph,
+    resume_command,
+)
 from app.core.llm import get_llm
 from app.core.memory.extractor import get_memory_extractor
 from app.core.observability.pii import mask_text
@@ -74,6 +79,7 @@ from app.core.prefetch import get_prefetcher
 from app.core.prompt import build_system_prompt
 from app.core.security import check_injection, session_id_from_config
 from app.core.tools import get_tools
+from app.core.turn_report import build_turn_report, capture_snapshot
 from app.db.checkpoints import get_checkpointer
 
 logger = logging.getLogger(__name__)
@@ -380,10 +386,19 @@ async def stream_graph_events(
         source="user_input",
         session_id=session_id_from_config(config),
     )
+    try:
+        snapshot = capture_snapshot()
+    except Exception:  # noqa: BLE001 - reporting must never block a turn
+        logger.debug("workspace snapshot unavailable", exc_info=True)
+        snapshot = None
     set_turn_trace(new_trace_id())
     try:
         with _agent_loop_span(user_input):
-            payload = {"messages": [_stamp_turn(HumanMessage(user_input))]}
+            payload: dict[str, Any] = {
+                "messages": [_stamp_turn(HumanMessage(user_input))]
+            }
+            if snapshot is not None:
+                payload["turn_snapshot"] = snapshot
             async for event in _stream_normalized(graph, payload, config):
                 yield event
     finally:
@@ -465,8 +480,13 @@ async def final_answer_text(graph: Any, config: dict[str, Any]) -> str:
         return ""
     messages = (state.values or {}).get("messages") or []
     for msg in reversed(messages):
-        if isinstance(msg, AIMessage) and not msg.tool_calls:
-            return content_text(msg.content)
+        if not isinstance(msg, AIMessage) or msg.tool_calls:
+            continue
+        kwargs = getattr(msg, "additional_kwargs", None)
+        if isinstance(kwargs, dict) and kwargs.get(RECOVER_MESSAGE_MARKER):
+            # Recover-node prose is model self-talk, never the final answer.
+            continue
+        return content_text(msg.content)
     return ""
 
 
@@ -588,6 +608,9 @@ class TurnResult:
     #: BETA-LIMITS: soft-stop reason (``doom_loop`` / ``recursion_guard`` /
     #: ``condition``); empty when the model stopped naturally.
     stop_reason: str = ""
+    #: Deterministic completion report (changed files, checks, summary);
+    #: ``None`` when no workspace snapshot/tool evidence was available.
+    report: dict[str, Any] | None = None
 
 
 async def _aggregate_turn(
@@ -666,6 +689,7 @@ async def _aggregate_turn(
                 "tool_steps": tool_steps,
                 "pending": get_pending_interrupt(state),
                 "stop_reason": stop_reason,
+                "report": None,
             },
         )
         return
@@ -673,6 +697,28 @@ async def _aggregate_turn(
     reply = "".join(reply_parts)
     if not reply:
         reply = await final_answer_text(graph, config)
+
+    # Deterministic completion report: only when the turn was started through
+    # stream_graph_events (which captures the pre-turn workspace snapshot).
+    report: dict[str, Any] | None = None
+    snapshot = values.get("turn_snapshot") if isinstance(values, dict) else None
+    if isinstance(snapshot, dict):
+        try:
+            report = build_turn_report(
+                snapshot=snapshot,
+                messages=list(values.get("messages") or []),
+                reply=reply,
+                status="ok",
+                stop_reason=stop_reason,
+                todos=list(values.get("todo") or []),
+                tool_steps=tool_steps,
+            )
+            markdown = str(report.get("markdown") or "")
+            if markdown:
+                reply = f"{reply}\n\n{markdown}" if reply else markdown
+        except Exception:  # noqa: BLE001 - report must never fail the turn
+            logger.debug("completion report failed", exc_info=True)
+            report = None
 
     # Trigger memory extraction after turn completion (B-22)
     try:
@@ -695,6 +741,7 @@ async def _aggregate_turn(
             "tool_steps": tool_steps,
             "pending": None,
             "stop_reason": stop_reason,
+            "report": report,
         },
     )
 
@@ -731,12 +778,14 @@ async def _final_done(events: AsyncIterator[TurnStreamEvent]) -> TurnResult:
     """Consume a turn stream and return only its ``done`` payload."""
     async for kind, data in events:
         if kind == "done":
+            report = data.get("report")
             return TurnResult(
                 status=data["status"],
                 reply=data["reply"],
                 tool_steps=data["tool_steps"],
                 pending=data["pending"],
                 stop_reason=str(data.get("stop_reason") or ""),
+                report=report if isinstance(report, dict) else None,
             )
     raise RuntimeError("turn stream ended without a 'done' event")
 

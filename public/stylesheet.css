@@ -30,6 +30,23 @@
   animation: orya-indeterminate 1.3s ease-in-out infinite;
 }
 
+.orya-report {
+  box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
+  border-color: rgb(16 185 129 / 35%);
+  background: rgb(16 185 129 / 4%);
+}
+
+.orya-report[data-status="stopped"],
+.orya-report[data-status="interrupted"] {
+  border-color: rgb(245 158 11 / 45%);
+  background: rgb(245 158 11 / 6%);
+}
+
+.orya-report[data-status="error"] {
+  border-color: rgb(239 68 68 / 45%);
+  background: rgb(239 68 68 / 5%);
+}
+
 .orya-tool-card {
   box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
 }

@@ -17,6 +17,7 @@ from pathlib import Path
 from app.core.config import get_settings
 from app.core.hooks import HookContext, HookResult, post_tool_hook
 from app.core.oriahs_client import _INDEXABLE_SUFFIXES
+from app.core.workspace import current_workspace
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +54,12 @@ async def schedule_reindex(path: str) -> None:
     if not settings.oriahs_index_enabled or not _is_indexable(path):
         return
 
-    resolved = str(Path(path).resolve())
+    candidate = Path(path).expanduser()
+    if not candidate.is_absolute():
+        # Tool args may be relative to the session workspace; resolving them
+        # against the API process cwd indexed the wrong project.
+        candidate = current_workspace() / candidate
+    resolved = str(candidate.resolve())
     with _pending_lock:
         previous = _pending.pop(resolved, None)
         if previous is not None and not previous.done():

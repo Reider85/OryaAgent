@@ -22,6 +22,7 @@ from langgraph.types import Command
 from app.core.config import clear_settings_cache
 from app.core.graph import (
     _failed_tool_messages,
+    _is_retryable,
     build_graph,
     build_human_node,
     default_run_config,
@@ -711,7 +712,8 @@ async def test_unexpected_tool_bug_does_not_kill_the_run():
 
     model = _ScriptedModel(
         _ai_with_calls(("buggy", {"text": "x"}, "c1")),
-        AIMessage(content="noted"),
+        AIMessage(content="noted"),  # text-only recover answer
+        AIMessage(content="final: stopped by the tool failure"),  # finalize
     )
     graph = build_graph([buggy], model, None, MockPolicy("allow"))
 
@@ -720,7 +722,10 @@ async def test_unexpected_tool_bug_does_not_kill_the_run():
     errors = [m for m in result["messages"] if getattr(m, "status", None) == "error"]
     assert len(errors) == 1
     assert errors[0].content == "ValueError: unexpected"
-    assert result["messages"][-1].content == "noted"  # the run kept going
+    # A text-only recover answer must not silently end the turn: it is
+    # finalized with an explicit stop reason and answer.
+    assert result["stop_reason"] == "recovery_stalled"
+    assert result["messages"][-1].content == "final: stopped by the tool failure"
 
 
 async def test_permission_denial_does_not_trigger_recovery():
@@ -841,6 +846,12 @@ async def test_llm_auth_error_is_not_retried(
         await graph.ainvoke({"messages": [HumanMessage("hi")]})
 
     assert len(model.prompts) == 1
+
+
+def test_closed_pool_client_error_is_not_retried():
+    """A closed shared client cannot heal between attempts."""
+    exc = RuntimeError("Cannot send a request, as the client has been closed.")
+    assert _is_retryable(exc) is False
 
 
 def test_tool_error_text_keeps_tool_exceptions_clean():

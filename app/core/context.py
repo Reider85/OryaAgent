@@ -50,6 +50,8 @@ import tiktoken
 from langchain_core.messages import (
     AIMessage,
     BaseMessage,
+    HumanMessage,
+    SystemMessage,
     ToolMessage,
 )
 from langchain_core.messages import (
@@ -204,6 +206,18 @@ def trim_thinking(messages: Sequence[BaseMessage]) -> list[BaseMessage]:
     return result
 
 
+def _active_task_message(messages: Sequence[BaseMessage]) -> BaseMessage | None:
+    """The user message that started the current turn, when present."""
+    for message in reversed(messages):
+        if isinstance(message, HumanMessage):
+            return message
+    return None
+
+
+def _contains_message(messages: Sequence[BaseMessage], target: BaseMessage) -> bool:
+    return any(message is target or message == target for message in messages)
+
+
 def trim_messages(
     messages: Sequence[BaseMessage],
     max_tokens: int | None = None,
@@ -238,6 +252,7 @@ def trim_messages(
     budget = max_tokens if max_tokens is not None else settings.context_max_tokens
     model_name = model if model is not None else settings.llm_model
     pipeline = trim_thinking(truncate_tool_messages(history))
+    active_task = _active_task_message(pipeline)
     trimmed = lc_trim_messages(
         pipeline,
         max_tokens=budget,
@@ -247,6 +262,17 @@ def trim_messages(
         allow_partial=False,
         include_system=True,
     )
+    # The sliding window must never drop the message that defines the current
+    # task: after a long tool loop the model would otherwise lose the original
+    # requirements and stop early / do the wrong thing.
+    if active_task is not None and not _contains_message(trimmed, active_task):
+        insert_at = 0
+        while insert_at < len(trimmed) and isinstance(
+            trimmed[insert_at], SystemMessage
+        ):
+            insert_at += 1
+        trimmed = [*trimmed[:insert_at], active_task, *trimmed[insert_at:]]
+        logger.debug("Context trim pinned the active task message")
     if len(trimmed) != len(pipeline):
         logger.debug(
             "Context trimmed: %d -> %d messages (budget=%d tokens)",
