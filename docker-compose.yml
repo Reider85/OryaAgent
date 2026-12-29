@@ -297,7 +297,7 @@ services:
   # does, on every `up` (safe to re-run).
   db-init:
     profiles: ["observability"]
-    image: postgres:16
+    image: postgres:19
     restart: "no"
     depends_on:
       postgres:
