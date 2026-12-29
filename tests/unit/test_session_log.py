@@ -18,14 +18,17 @@ from langchain_core.messages import (
     SystemMessage,
     ToolMessage,
 )
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 import app.db.session_log as session_log
 from app.core.config import clear_settings_cache
 from app.db.session_log import (
     discover_thread_ids,
+    discover_thread_latest_ts,
     ensure_session,
     log_message,
     project_thread,
+    projection_pass,
     projection_worker,
     session_jsonl_path,
 )
@@ -73,6 +76,29 @@ class FakeSaver:
                 metadata={},
                 config=config,
             )
+
+
+class FakePgSaver(AsyncPostgresSaver):
+    """Real-type PostgresSaver stand-in for the incremental load path."""
+
+    def __init__(self, snapshots: list[dict]):
+        self._snapshots = {str(snap["checkpoint_id"]): snap for snap in snapshots}
+        self.fetched: list[str | None] = []
+
+    async def aget_tuple(self, config: dict):
+        checkpoint_id = config["configurable"].get("checkpoint_id")
+        self.fetched.append(checkpoint_id)
+        snap = self._snapshots.get(str(checkpoint_id))
+        if snap is None:
+            return None
+        return SimpleNamespace(
+            checkpoint={
+                "ts": snap["ts"],
+                "channel_values": {"messages": snap["messages"]},
+            },
+            metadata={},
+            config=config,
+        )
 
 
 @pytest.fixture(autouse=True)
@@ -359,6 +385,24 @@ async def test_discover_thread_ids_missing_table_is_empty(monkeypatch):
     assert await discover_thread_ids(pool=TableMissingPool()) == []  # type: ignore[arg-type]
 
 
+async def test_discover_thread_latest_ts_returns_mapping():
+    pool = FakePool()
+    moment = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+    pool.fetch_rows = [{"thread_id": "a", "latest_ts": moment}]  # type: ignore[attr-defined]
+    assert await discover_thread_latest_ts(pool=pool) == {"a": moment.isoformat()}
+    query, _ = pool.executed[0]
+    assert "max((checkpoint->>'ts')::timestamptz)" in query
+    assert "GROUP BY thread_id" in query
+
+
+async def test_discover_thread_latest_ts_missing_table_is_empty():
+    class TableMissingPool:
+        async def fetch(self, query: str, *args: Any) -> list[dict]:
+            raise asyncpg.UndefinedTableError('relation "checkpoints" does not exist')
+
+    assert await discover_thread_latest_ts(pool=TableMissingPool()) == {}  # type: ignore[arg-type]
+
+
 # --- JSONL projection -------------------------------------------------------
 
 
@@ -481,6 +525,131 @@ async def test_projection_corrupt_meta_reprojects_from_scratch():
     # Corrupt meta -> treated as first run: full history re-emitted (append-only).
     appended = await project_thread("s1", checkpointer=FakeSaver(snapshots))
     assert appended == 4
+
+
+async def test_projection_postgres_loads_only_baseline_and_new_checkpoints():
+    m1 = HumanMessage(content="hi", id="m1")
+    m2 = AIMessage(content="working", id="m2")
+    m3 = AIMessage(content="done", id="m3")
+    snapshots = [
+        {
+            "checkpoint_id": "c1",
+            "checkpoint_ns": "",
+            "ts": "2026-01-01T00:00:01+00:00",
+            "messages": [m1],
+        },
+        {
+            "checkpoint_id": "c2",
+            "checkpoint_ns": "",
+            "ts": "2026-01-01T00:00:02+00:00",
+            "messages": [m1, m2],
+        },
+        {
+            "checkpoint_id": "c3",
+            "checkpoint_ns": "",
+            "ts": "2026-01-01T00:00:03+00:00",
+            "messages": [m1, m2, m3],
+        },
+    ]
+    session_log._save_meta("s1", snapshots[1]["ts"])
+    pool = FakePool()
+    pool.fetch_rows = [  # type: ignore[attr-defined]
+        {
+            "checkpoint_ns": snap["checkpoint_ns"],
+            "checkpoint_id": snap["checkpoint_id"],
+            "ts": snap["ts"],
+        }
+        for snap in snapshots
+    ]
+    saver = FakePgSaver(snapshots)
+
+    appended = await project_thread("s1", checkpointer=saver, pool=pool)
+
+    assert appended == 1
+    assert saver.fetched == ["c2", "c3"]
+    events = _read_events("s1")
+    assert [e["payload"]["message_id"] for e in events] == ["m3"]
+    meta = json.loads(
+        (session_jsonl_path("s1").parent / "s1.meta.json").read_text(encoding="utf-8")
+    )
+    assert meta == {"last_processed_ts": snapshots[2]["ts"]}
+
+
+async def test_projection_postgres_skips_loading_when_nothing_is_new():
+    snapshots = [
+        {
+            "checkpoint_id": "c1",
+            "checkpoint_ns": "",
+            "ts": "2026-01-01T00:00:01+00:00",
+            "messages": [HumanMessage(content="hi", id="m1")],
+        },
+    ]
+    session_log._save_meta("s1", snapshots[0]["ts"])
+    pool = FakePool()
+    pool.fetch_rows = [  # type: ignore[attr-defined]
+        {
+            "checkpoint_ns": "",
+            "checkpoint_id": "c1",
+            "ts": snapshots[0]["ts"],
+        }
+    ]
+    saver = FakePgSaver(snapshots)
+
+    assert await project_thread("s1", checkpointer=saver, pool=pool) == 0
+    assert saver.fetched == []
+    assert not session_jsonl_path("s1").exists()
+
+
+async def test_projection_postgres_missing_baseline_reemits_new_snapshots():
+    m1 = HumanMessage(content="hi", id="m1")
+    m2 = AIMessage(content="done", id="m2")
+    snapshots = [
+        {
+            "checkpoint_id": "c2",
+            "checkpoint_ns": "",
+            "ts": "2026-01-01T00:00:03+00:00",
+            "messages": [m1, m2],
+        },
+    ]
+    session_log._save_meta("s1", "2026-01-01T00:00:02+00:00")
+    pool = FakePool()
+    pool.fetch_rows = [  # type: ignore[attr-defined]
+        {
+            "checkpoint_ns": "",
+            "checkpoint_id": "c2",
+            "ts": snapshots[0]["ts"],
+        }
+    ]
+    saver = FakePgSaver(snapshots)
+
+    appended = await project_thread("s1", checkpointer=saver, pool=pool)
+
+    assert appended == 2
+    assert saver.fetched == ["c2"]
+    assert [e["payload"]["message_id"] for e in _read_events("s1")] == [
+        "m1",
+        "m2",
+    ]
+
+
+async def test_projection_pass_skips_up_to_date_threads(monkeypatch):
+    fresh_ts = "2026-01-01T00:00:03+00:00"
+    stale_ts = "2026-01-01T00:00:04+00:00"
+    session_log._save_meta("fresh", fresh_ts)
+    calls: list[str] = []
+
+    async def fake_latest(*, pool: Any = None) -> dict[str, str]:
+        return {"fresh": fresh_ts, "stale": stale_ts, "new": fresh_ts}
+
+    async def fake_project(thread_id: str, *, pool: Any = None) -> int:
+        calls.append(thread_id)
+        return 2
+
+    monkeypatch.setattr(session_log, "discover_thread_latest_ts", fake_latest)
+    monkeypatch.setattr(session_log, "project_thread", fake_project)
+
+    assert await projection_pass() == 4
+    assert calls == ["stale", "new"]
 
 
 async def test_session_jsonl_path_uses_configured_dir():

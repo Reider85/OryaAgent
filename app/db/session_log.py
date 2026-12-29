@@ -52,6 +52,7 @@ import json
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +64,7 @@ from langchain_core.messages import (
     SystemMessage,
     ToolMessage,
 )
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from app.core.agent_modes import DEFAULT_AGENT_MODE, normalize_agent_mode
 from app.core.config import get_settings
@@ -489,6 +491,65 @@ async def discover_thread_ids(*, pool: asyncpg.Pool | None = None) -> list[str]:
     return [str(row["thread_id"]) for row in rows]
 
 
+async def discover_thread_latest_ts(
+    *, pool: asyncpg.Pool | None = None
+) -> dict[str, str]:
+    """Return ``{thread_id: newest checkpoint ts}`` without loading blobs.
+
+    Reads only the small ``checkpoints`` metadata column so the projection
+    pass can skip threads whose meta marker is already up to date instead
+    of deserializing their whole checkpoint history.
+    """
+    if pool is None:
+        pool = await get_asyncpg_pool()
+    try:
+        rows = await pool.fetch(
+            "SELECT thread_id, max((checkpoint->>'ts')::timestamptz) AS latest_ts "
+            "FROM checkpoints GROUP BY thread_id"
+        )
+    except asyncpg.UndefinedTableError:
+        return {}
+    latest: dict[str, str] = {}
+    for row in rows:
+        value = row["latest_ts"]
+        if isinstance(value, datetime):
+            value = value.isoformat()
+        if value is not None:
+            latest[str(row["thread_id"])] = str(value)
+    return latest
+
+
+def _parse_ts(value: Any) -> datetime | None:
+    """Parse an ISO timestamp (or ``datetime``) into an aware UTC value."""
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def _ts_newer(candidate: Any, reference: Any) -> bool:
+    """True when ``candidate`` is strictly newer than ``reference``."""
+    candidate_dt = _parse_ts(candidate)
+    reference_dt = _parse_ts(reference)
+    if candidate_dt is not None and reference_dt is not None:
+        return candidate_dt > reference_dt
+    return str(candidate) > str(reference)
+
+
+def _ts_equal(left: Any, right: Any) -> bool:
+    """Timestamp equality tolerant of ``Z`` vs ``+00:00`` formatting."""
+    left_dt = _parse_ts(left)
+    right_dt = _parse_ts(right)
+    if left_dt is not None and right_dt is not None:
+        return left_dt == right_dt
+    return str(left) == str(right)
+
+
 def _jsonable(value: Any) -> Any:
     """Best-effort JSON-safe conversion for message content blocks."""
     if isinstance(value, str):
@@ -596,10 +657,58 @@ def _snapshot_messages(checkpoint: dict) -> list[BaseMessage]:
     return list(values.get("messages") or [])
 
 
+async def _postgres_checkpoint_index(
+    session_id: str,
+    *,
+    pool: asyncpg.Pool | None = None,
+) -> list[dict[str, str]]:
+    """Checkpoint ids/timestamps for a thread without loading any blobs."""
+    if pool is None:
+        pool = await get_asyncpg_pool()
+    try:
+        rows = await pool.fetch(
+            "SELECT checkpoint_ns, checkpoint_id, checkpoint->>'ts' AS ts "
+            "FROM checkpoints WHERE thread_id = $1 "
+            "ORDER BY (checkpoint->>'ts')::timestamptz ASC, checkpoint_id ASC",
+            session_id,
+        )
+    except asyncpg.UndefinedTableError:
+        return []
+    index: list[dict[str, str]] = []
+    for row in rows:
+        ts = row["ts"]
+        if ts is None:
+            continue
+        index.append(
+            {
+                "checkpoint_ns": str(row["checkpoint_ns"] or ""),
+                "checkpoint_id": str(row["checkpoint_id"]),
+                "ts": str(ts),
+            }
+        )
+    return index
+
+
+async def _aget_indexed_tuple(
+    checkpointer: Any,
+    session_id: str,
+    row: dict[str, str],
+) -> Any:
+    config = {
+        "configurable": {
+            "thread_id": session_id,
+            "checkpoint_ns": row["checkpoint_ns"],
+            "checkpoint_id": row["checkpoint_id"],
+        }
+    }
+    return await checkpointer.aget_tuple(config)
+
+
 async def project_thread(
     session_id: str,
     *,
     checkpointer: Any = None,
+    pool: asyncpg.Pool | None = None,
 ) -> int:
     """Project one thread's checkpoints into its JSONL file.
 
@@ -607,26 +716,39 @@ async def project_thread(
     recorded in the meta file, and emits only messages that are new relative
     to the previous snapshot (checkpoint snapshots hold the full history).
 
+    For the Postgres checkpointer the checkpoint index is queried first and
+    only the baseline plus the newer checkpoints are loaded via
+    ``aget_tuple``; the full ``alist`` history is never deserialized once a
+    thread has a meta marker.
+
     Returns the number of appended events (0 when nothing is new).
     """
-    if checkpointer is None:
-        checkpointer = await get_checkpointer()
-    config = {"configurable": {"thread_id": session_id}}
-    tuples = [t async for t in checkpointer.alist(config)]
-    snapshots = sorted(tuples, key=lambda t: t.checkpoint["ts"])
-    if not snapshots:
-        return 0
-
     meta = _load_meta(session_id)
     last_ts = meta.get("last_processed_ts")
-    if last_ts:
-        timestamps = [t.checkpoint["ts"] for t in snapshots]
-        if last_ts in timestamps:
+    if checkpointer is None:
+        checkpointer = await get_checkpointer()
+
+    baseline: set[str] = set()
+    snapshots: list[Any] = []
+    if isinstance(checkpointer, AsyncPostgresSaver) and last_ts:
+        index = await _postgres_checkpoint_index(session_id, pool=pool)
+        if not index:
+            return 0
+        new_rows = [row for row in index if _ts_newer(row["ts"], last_ts)]
+        if not new_rows:
+            return 0
+        baseline_row = next(
+            (row for row in index if _ts_equal(row["ts"], last_ts)), None
+        )
+        base_tuple = (
+            await _aget_indexed_tuple(checkpointer, session_id, baseline_row)
+            if baseline_row is not None
+            else None
+        )
+        if base_tuple is not None:
             baseline = {
                 _message_id(m, i)
-                for i, m in enumerate(
-                    _snapshot_messages(snapshots[timestamps.index(last_ts)].checkpoint)
-                )
+                for i, m in enumerate(_snapshot_messages(base_tuple.checkpoint))
             }
         else:
             logger.warning(
@@ -635,17 +757,51 @@ async def project_thread(
                 last_ts,
                 session_id,
             )
-            baseline = set()
-        new_snapshots = [t for t in snapshots if t.checkpoint["ts"] > last_ts]
+        for row in new_rows:
+            item = await _aget_indexed_tuple(checkpointer, session_id, row)
+            if item is not None:
+                snapshots.append(item)
+        if not snapshots:
+            return 0
     else:
-        baseline = set()
-        new_snapshots = snapshots
-    if not new_snapshots:
-        return 0
+        config = {"configurable": {"thread_id": session_id}}
+        tuples = [t async for t in checkpointer.alist(config)]
+        snapshots = sorted(tuples, key=lambda t: t.checkpoint["ts"])
+        if not snapshots:
+            return 0
+
+        if last_ts:
+            baseline_index = next(
+                (
+                    i
+                    for i, item in enumerate(snapshots)
+                    if _ts_equal(item.checkpoint["ts"], last_ts)
+                ),
+                None,
+            )
+            if baseline_index is None:
+                logger.warning(
+                    "projection meta ts %s missing for %s (pruned checkpoints?); "
+                    "re-emitting visible history",
+                    last_ts,
+                    session_id,
+                )
+            else:
+                baseline = {
+                    _message_id(m, i)
+                    for i, m in enumerate(
+                        _snapshot_messages(snapshots[baseline_index].checkpoint)
+                    )
+                }
+            snapshots = [
+                item for item in snapshots if _ts_newer(item.checkpoint["ts"], last_ts)
+            ]
+        if not snapshots:
+            return 0
 
     events: list[dict] = []
     seen = set(baseline)
-    for item in new_snapshots:
+    for item in snapshots:
         ts = item.checkpoint["ts"]
         for position, message in enumerate(_snapshot_messages(item.checkpoint)):
             message_id = _message_id(message, position)
@@ -660,22 +816,26 @@ async def project_thread(
         with path.open("a", encoding="utf-8") as fh:
             for event in events:
                 fh.write(json.dumps(event, ensure_ascii=False, default=str) + "\n")
-    _save_meta(session_id, new_snapshots[-1].checkpoint["ts"])
+    _save_meta(session_id, snapshots[-1].checkpoint["ts"])
     logger.debug(
         "projected %s: %d events from %d checkpoints",
         session_id,
         len(events),
-        len(new_snapshots),
+        len(snapshots),
     )
     return len(events)
 
 
-async def projection_pass() -> int:
-    """Discover all threads and project each once. Returns total events."""
-    thread_ids = await discover_thread_ids()
+async def projection_pass(*, pool: asyncpg.Pool | None = None) -> int:
+    """Project threads that have checkpoints newer than their meta marker."""
+    latest_by_thread = await discover_thread_latest_ts(pool=pool)
     total = 0
-    for thread_id in thread_ids:
-        total += await project_thread(thread_id)
+    for thread_id, latest_ts in latest_by_thread.items():
+        last_ts = _load_meta(thread_id).get("last_processed_ts")
+        if last_ts and not _ts_newer(latest_ts, last_ts):
+            continue
+        total += await project_thread(thread_id, pool=pool)
+        await asyncio.sleep(0)
     return total
 
 
