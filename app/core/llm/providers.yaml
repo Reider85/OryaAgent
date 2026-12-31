@@ -289,6 +289,18 @@ providers:
     tier: local
     description: vLLM OpenAI-compatible API server
 
+  # Note: default_model ("local-model") must match the served model name or be
+  # overridden by the user with the actual model ID returned by /v1/models.
+  sglang:
+    adapter: openai_compat
+    base_url: http://localhost:30000/v1
+    env_var: null
+    api_key_placeholder: EMPTY
+    health_path: /v1/models
+    default_model: local-model
+    tier: local
+    description: SGLang OpenAI-compatible server
+
   llamacpp:
     adapter: openai_compat
     base_url: http://localhost:8080/v1
