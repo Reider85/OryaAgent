@@ -14,7 +14,7 @@ import pytest
 from app.core.config import clear_settings_cache
 from app.core.lsp.bus import LSPBus
 from app.core.lsp.metrics import get_lsp_stats, reset_lsp_stats
-from app.core.lsp.registry import LSPRegistry
+from app.core.lsp.registry import LanguageDisabledError, LSPRegistry
 from app.core.observability.spans import clear_span_buffer, get_span_buffer
 
 
@@ -65,6 +65,7 @@ def test_rescan_can_be_disabled_and_respects_explicit_list(monkeypatch):
 
 
 async def test_ensure_server_is_lazy_and_cached(monkeypatch):
+    monkeypatch.setenv("LSP_SERVER_CHECK_ENABLED", "false")
     monkeypatch.setenv("LSP_IDLE_TIMEOUT_S", "0")
     clear_settings_cache()
     bus = _bus()
@@ -79,6 +80,7 @@ async def test_ensure_server_is_lazy_and_cached(monkeypatch):
 
 
 async def test_lru_eviction_stops_least_recently_used(monkeypatch):
+    monkeypatch.setenv("LSP_SERVER_CHECK_ENABLED", "false")
     monkeypatch.setenv("LSP_IDLE_TIMEOUT_S", "0")
     monkeypatch.setenv("LSP_MAX_SERVERS", "2")
     clear_settings_cache()
@@ -117,3 +119,23 @@ async def test_idle_reap_stops_untouched_servers(monkeypatch):
 
     assert "python" not in bus.servers
     fake.stop.assert_awaited_once()
+
+
+async def test_disabled_language_does_not_evict_warm_server(monkeypatch):
+    monkeypatch.setenv("LSP_IDLE_TIMEOUT_S", "0")
+    monkeypatch.setenv("LSP_MAX_SERVERS", "1")
+    monkeypatch.setenv("LSP_DISABLED_LANGUAGES", "rust")
+    monkeypatch.setenv("LSP_SERVER_CHECK_ENABLED", "false")
+    clear_settings_cache()
+    bus = _bus()
+    warm = SimpleNamespace(is_running=True, stop=AsyncMock())
+    bus.servers["python"] = warm  # type: ignore[assignment]
+    start = AsyncMock()
+    monkeypatch.setattr(bus, "_start_server", start)
+
+    with pytest.raises(LanguageDisabledError):
+        await bus.ensure_server("rust", Path.cwd())
+
+    assert bus.servers["python"] is warm
+    warm.stop.assert_not_awaited()
+    start.assert_not_awaited()
