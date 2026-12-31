@@ -2,47 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 from typing import Any
 
+from app.core.retrieval.models import RetrievedChunk
 from app.core.ukb.config import UKBConfig
 
 """UKB Router - Unified Knowledge Bus for LSP + Memory + Code + KB."""
 
 logger = logging.getLogger(__name__)
-
-
-class RetrievedChunk:
-    """Represents a retrieved chunk from knowledge sources."""
-
-    def __init__(
-        self,
-        content: str,
-        source: str,
-        score: float = 1.0,
-        metadata: dict[str, Any] = None,
-        chunk_id: str | None = None,
-    ):
-        self.content = content
-        self.source = source
-        self.score = score
-        self.metadata = metadata or {}
-        self.chunk_id = chunk_id or self._generate_chunk_id()
-
-    def _generate_chunk_id(self) -> str:
-        """Generate unique chunk ID."""
-        content_hash = hashlib.sha256(self.content.encode()).hexdigest()
-        return f"{self.source}_{content_hash[:8]}"
-
-    def to_dict(self) -> dict[str, Any]:
-        """Convert to dictionary."""
-        return {
-            "content": self.content,
-            "source": self.source,
-            "score": self.score,
-            "metadata": self.metadata,
-            "chunk_id": self.chunk_id,
-        }
 
 
 class UKBRouter:
@@ -199,9 +168,6 @@ class UKBRouter:
             RerankUnavailableError,
             VectorStoreUnavailableError,
         )
-        from app.core.retrieval.models import (
-            RetrievedChunk as PolicyChunk,
-        )
 
         try:
             hits = await get_oriahs_client().search(
@@ -213,7 +179,7 @@ class UKBRouter:
             raise VectorStoreUnavailableError(str(exc)) from exc
 
         return [
-            PolicyChunk(
+            RetrievedChunk(
                 content=str(hit.get("content") or ""),
                 source=str(hit.get("path") or "oriahs"),
                 score=float(hit.get("score") or 0.0),
@@ -233,9 +199,6 @@ class UKBRouter:
         from app.core.memory.sqlitestore import get_sqlite_store
         from app.core.retrieval.models import (
             LexicalSearchUnavailableError,
-        )
-        from app.core.retrieval.models import (
-            RetrievedChunk as PolicyChunk,
         )
 
         try:
@@ -258,7 +221,7 @@ class UKBRouter:
             except (TypeError, ValueError):
                 rank = 0.0
             chunks.append(
-                PolicyChunk(
+                RetrievedChunk(
                     content=str(row.get("content") or ""),
                     source="memory.lexical",
                     score=1.0 / (1.0 + rank),
@@ -391,16 +354,18 @@ class UKBRouter:
         capability: str | None,
         filters: dict[str, Any] | None = None,
     ) -> list[RetrievedChunk]:
-        """LSP namespace lookup."""
-        results = []
+        """LSP namespace lookup through the LSP MCP server."""
+        results: list[RetrievedChunk] = []
 
         try:
-            # Import LSP MCP server for real integration
             from app.mcp.lsp_mcp import get_lsp_mcp_server
 
             lsp_mcp = get_lsp_mcp_server()
+            if not getattr(lsp_mcp, "initialized", True) and hasattr(
+                lsp_mcp, "initialize"
+            ):
+                await lsp_mcp.initialize()
 
-            # Map capabilities to LSP tools
             capability_map = {
                 "lsp.def": "lsp.def",
                 "lsp.hover": "lsp.hover",
@@ -413,35 +378,26 @@ class UKBRouter:
                 "lsp.organizeImports": "lsp.organizeImports",
                 "lsp.callHierarchy": "lsp.callHierarchy",
             }
+            required_args: dict[str, tuple[str, ...]] = {
+                "lsp.def": ("file_path", "line", "column"),
+                "lsp.hover": ("file_path", "line", "column"),
+                "lsp.refs": ("file_path", "line", "column"),
+                "lsp.rename": ("file_path", "line", "column", "new_name"),
+                "lsp.diagnostics": ("file_path",),
+                "lsp.codeAction": ("file_path", "line", "column"),
+                "lsp.format": ("file_path",),
+                "lsp.organizeImports": ("file_path",),
+                "lsp.callHierarchy": ("file_path", "line", "column"),
+            }
 
-            if capability in capability_map:
-                # Call the actual LSP tool
-                tool_result = await lsp_mcp.call_tool(
-                    capability_map[capability], {"query": query}
-                )
-
-                if tool_result and not tool_result.get("isError"):
-                    # Parse the result and convert to RetrievedChunk
-                    import json
-
-                    result_text = tool_result["content"][0]["text"]
-                    lsp_data = json.loads(result_text)
-
-                    for item in lsp_data:
-                        results.append(
-                            RetrievedChunk(
-                                content=item.get("content", ""),
-                                source="lsp",
-                                score=item.get("score", 0.8),
-                                metadata={
-                                    "file": item.get("metadata", {}).get("file", ""),
-                                    "line": item.get("metadata", {}).get("line", 0),
-                                    "capability": capability,
-                                },
-                            )
-                        )
-            else:
-                # Fallback to general LSP lookup
+            # A bare query can only drive symbol search; positional LSP calls
+            # need file/line/column supplied through filters.
+            tool_name = (
+                "lsp.symbol_search"
+                if capability is None
+                else capability_map.get(capability)
+            )
+            if tool_name is None:
                 results.append(
                     RetrievedChunk(
                         content=f"LSP result for '{query}'",
@@ -450,10 +406,95 @@ class UKBRouter:
                         metadata={"capability": capability or "general"},
                     )
                 )
+                return results
+
+            args: dict[str, Any] = {"query": query}
+            if isinstance(filters, dict):
+                for key in (
+                    "file_path",
+                    "line",
+                    "column",
+                    "workspace",
+                    "new_name",
+                    "include_declaration",
+                    "limit",
+                    "direction",
+                ):
+                    if key in filters:
+                        args[key] = filters[key]
+
+            missing = [
+                name
+                for name in required_args.get(tool_name, ())
+                if args.get(name) is None
+            ]
+            if missing:
+                logger.debug(
+                    "LSP namespace lookup %s skipped: missing %s",
+                    tool_name,
+                    ", ".join(missing),
+                )
+                results.append(
+                    RetrievedChunk(
+                        content=f"LSP result for '{query}'",
+                        source="lsp",
+                        score=0.5,
+                        metadata={
+                            "capability": capability or "general",
+                            "degraded": True,
+                            "reason": "missing_arguments",
+                            "missing": missing,
+                        },
+                    )
+                )
+                return results
+
+            tool_result = await lsp_mcp.call_tool(tool_name, args)
+            for item in self._lsp_result_items(tool_result):
+                metadata = (
+                    dict(item["metadata"])
+                    if isinstance(item.get("metadata"), dict)
+                    else {}
+                )
+                if isinstance(item.get("location"), dict):
+                    metadata.setdefault("file", item["location"].get("file", ""))
+                    metadata.setdefault("line", item["location"].get("line", 0))
+                for key in ("file", "file_path", "line", "symbol", "name", "kind"):
+                    if key in item:
+                        metadata.setdefault(key, item[key])
+                metadata["capability"] = capability or "general"
+                try:
+                    score = float(item.get("score", 0.8))
+                except (TypeError, ValueError):
+                    score = 0.8
+                content = item.get("content") or item.get("name")
+                if not content:
+                    content = json.dumps(item, ensure_ascii=False)
+                results.append(
+                    RetrievedChunk(
+                        content=str(content),
+                        source="lsp",
+                        score=score,
+                        metadata=metadata,
+                    )
+                )
+
+            if not results and capability is None:
+                results.append(
+                    RetrievedChunk(
+                        content=f"LSP result for '{query}'",
+                        source="lsp",
+                        score=0.5,
+                        metadata={
+                            "capability": "general",
+                            "degraded": True,
+                            "reason": "no_symbols",
+                        },
+                    )
+                )
 
         except Exception as e:
-            logger.error(f"LSP namespace lookup failed: {e}")
-            # Fallback to mock result
+            logger.warning(f"LSP namespace lookup degraded: {e}")
             results.append(
                 RetrievedChunk(
                     content=f"LSP result for '{query}' (fallback)",
@@ -464,6 +505,42 @@ class UKBRouter:
             )
 
         return results
+
+    @staticmethod
+    def _lsp_result_items(tool_result: Any) -> list[dict[str, Any]]:
+        """Normalize LSPMCPServer (and legacy content-envelope) responses."""
+        if not isinstance(tool_result, dict) or tool_result.get("isError"):
+            return []
+        metadata = tool_result.get("metadata")
+        if isinstance(metadata, dict) and metadata.get("success") is False:
+            return []
+
+        payload: Any = None
+        if "content" in tool_result:
+            content = tool_result.get("content")
+            if isinstance(content, list) and content:
+                first = content[0]
+                payload = first.get("text") if isinstance(first, dict) else first
+            elif isinstance(content, str):
+                payload = content
+        elif "result" in tool_result:
+            payload = tool_result.get("result")
+
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except (TypeError, ValueError):
+                return []
+        if isinstance(payload, dict):
+            if payload.get("success") is False or payload.get("degraded"):
+                return []
+            symbols = payload.get("symbols")
+            if isinstance(symbols, list):
+                return [item for item in symbols if isinstance(item, dict)]
+            return [payload]
+        if isinstance(payload, list):
+            return [item for item in payload if isinstance(item, dict)]
+        return []
 
     async def _memory_namespace(
         self,

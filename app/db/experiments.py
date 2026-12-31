@@ -10,6 +10,7 @@ agent loop must never fail because the experiment database is down.
 from __future__ import annotations
 
 import json
+from datetime import date
 from typing import Any
 
 import asyncpg
@@ -117,25 +118,35 @@ async def insert_event(
     experiment_id: str,
     variant: str,
     sticky_key_hash: str = "",
+    day: date | str | None = None,
     success: bool | None = None,
     cost_usd: float = 0.0,
     steps: int = 0,
+    satisfaction: int | None = None,
     pool: asyncpg.Pool | None = None,
 ) -> dict:
     """Write the outcome of one turn for later daily aggregation."""
     if pool is None:
         pool = await get_asyncpg_pool()
+    day_value: date | None
+    if isinstance(day, str):
+        day_value = date.fromisoformat(day)
+    else:
+        day_value = day
     row = await pool.fetchrow(
         "INSERT INTO experiment_events (session_id, experiment_id, variant, "
-        "sticky_key_hash, success, cost_usd, steps) "
-        "VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *",
+        "sticky_key_hash, day, success, cost_usd, steps, satisfaction) "
+        "VALUES ($1, $2, $3, $4, COALESCE($5::date, CURRENT_DATE), "
+        "$6, $7, $8, $9) RETURNING *",
         session_id,
         experiment_id,
         variant,
         sticky_key_hash,
+        day_value,
         success,
         cost_usd,
         steps,
+        satisfaction,
     )
     return dict(row) if row is not None else {}
 

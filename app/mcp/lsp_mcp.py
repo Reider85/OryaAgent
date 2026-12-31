@@ -262,8 +262,24 @@ class LSPMCPHandler:
         return await self.server.health_check()
 
 
-# Global MCP handler instance
+# Global MCP server / handler instances
+_lsp_mcp_server: LSPMCPServer | None = None
 _lsp_mcp_handler: LSPMCPHandler | None = None
+
+
+def get_lsp_mcp_server() -> LSPMCPServer:
+    """Get global LSP MCP server instance."""
+    global _lsp_mcp_server
+    if _lsp_mcp_server is None:
+        _lsp_mcp_server = LSPMCPServer()
+    return _lsp_mcp_server
+
+
+def initialize_lsp_mcp_server() -> LSPMCPServer:
+    """Create a fresh global LSP MCP server instance."""
+    global _lsp_mcp_server
+    _lsp_mcp_server = LSPMCPServer()
+    return _lsp_mcp_server
 
 
 def get_lsp_mcp_handler() -> LSPMCPHandler:

@@ -5,6 +5,7 @@ These hooks automatically run linters after write/edit operations.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import subprocess
 from pathlib import Path
@@ -59,6 +60,7 @@ class AutoLintHook(PostToolHook):
         if not path_arg:
             return result
 
+        resolved_path: Path | None = None
         try:
             # Validate and resolve the path
             resolved_path = validate_path(path_arg)
@@ -94,7 +96,8 @@ class AutoLintHook(PostToolHook):
             return result
 
         except Exception as e:
-            logger.warning(f"Auto-lint failed for {resolved_path}: {e}")
+            path_label = resolved_path if resolved_path is not None else path_arg
+            logger.warning(f"Auto-lint failed for {path_label}: {e}")
             # Return the original result but add a warning
             return HookResult(
                 success=True,
@@ -106,8 +109,9 @@ class AutoLintHook(PostToolHook):
         """Lint a specific file and return the result."""
         cmd = self.lint_command.format(file_path=str(file_path))
 
-        # Run the lint command
-        process = await subprocess.run(
+        # Run the lint command off the event loop (subprocess.run is blocking).
+        process = await asyncio.to_thread(
+            subprocess.run,
             cmd,
             shell=True,
             check=False,  # Don't raise exception on lint failures

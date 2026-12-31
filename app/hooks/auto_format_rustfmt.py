@@ -15,6 +15,7 @@ from langchain_core.tools import ToolException
 
 from app.core.observability.metrics import get_metric_collector
 from app.core.observability.spans import emit_span
+from app.hooks.auto_format import detect_rust_edition
 from app.tools._validators import validate_path
 
 logger = logging.getLogger(__name__)
@@ -71,8 +72,13 @@ def auto_format_rustfmt(file_path: str | Path, **kwargs: Any) -> dict[str, Any]:
     )
 
     try:
-        # Run rustfmt
-        cmd = ["rustfmt", "--edition", "2021", str(validated_path)]
+        # Run rustfmt with the crate's edition (Rust 2024 supports let-chains).
+        cmd = [
+            "rustfmt",
+            "--edition",
+            detect_rust_edition(validated_path),
+            str(validated_path),
+        ]
 
         logger.info(f"Running auto-format on {validated_path}")
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)

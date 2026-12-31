@@ -621,13 +621,18 @@ class LanguageCapabilityLayer:
             skill_context["capabilities"] = skill_bundle.capabilities
             skill_context["config"] = skill_bundle.config.copy()
 
-            # Retrieve relevant information
-            retrieval_results = await self.retrieval_orchestrator.retrieve(
-                query=task_context["task"],
-                capability=None,
-                filters={"source": skill_bundle.language.value},
+            # Retrieve relevant information through the current orchestrator
+            # API (``orchestrate``; the legacy ``retrieve`` method is gone).
+            retrieval_results = await self.retrieval_orchestrator.orchestrate(
+                {
+                    "turn_count": 0,
+                    "last_message": task_context["task"],
+                    "previous_messages": [],
+                    "language": skill_bundle.language.value,
+                    "filters": {"source": skill_bundle.language.value},
+                },
                 top_k=5,
-                strategies=["ukb", "semantic"],
+                query=task_context["task"],
             )
 
             skill_context["retrieved_info"] = retrieval_results
