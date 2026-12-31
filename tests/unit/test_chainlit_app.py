@@ -219,6 +219,7 @@ def test_settings_payload_ships_panel_overrides() -> None:
         permission_mode="permissive",
         allow_list=["read /tmp/*", "write *.py"],
         working_dir="C:/projects/OryaAgent",
+        auto_approve=True,
     )
 
     payload = ui.settings_payload(settings)
@@ -230,6 +231,7 @@ def test_settings_payload_ships_panel_overrides() -> None:
         "provider": "openai",
         "permission_mode": "permissive",
         "allow_list": ["read /tmp/*", "write *.py"],
+        "auto_approve": True,
     }
 
 
@@ -597,7 +599,10 @@ async def test_on_chat_start_creates_session_via_api(
 
     assert fake_cl.user_session.get("thread_id") == "sess-1"
     assert calls == ["sidebar", ("panel", ui.UISettings.default(), {})]
-    assert fake_cl.messages == []
+    # The pinned Auto Approve switch is sent once at chat start.
+    assert len(fake_cl.messages) == 1
+    assert fake_cl.messages[0].elements[0].name == "AutoApproveToggle"
+    assert fake_cl.messages[0].elements[0].props == {"enabled": False}
 
 
 async def test_on_chat_start_warns_when_the_database_is_down(
@@ -1191,6 +1196,7 @@ async def test_on_settings_update_persists_the_panel(
         "permission_mode": "permissive",
         "allow_list": ["read /tmp/*", "write *.py"],
         "working_dir": str(tmp_path / "project"),
+        "auto_approve": False,
     }
     assert "apply from the next message" in fake_cl.messages[-1].content
     assert str(tmp_path / "project") in fake_cl.messages[-1].content
@@ -1214,7 +1220,7 @@ async def test_show_settings_panel_uses_real_input_widgets(
     fake_cl: _FakeCl, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Chainlit 2.x renders InputWidget instances only (dicts were dropped)."""
-    from chainlit.input_widget import Select, TextInput
+    from chainlit.input_widget import Select, Switch, TextInput
 
     monkeypatch.setattr(ui, "provider_choices", lambda: ["Auto", "glm", "openai"])
     monkeypatch.setattr(
@@ -1240,11 +1246,14 @@ async def test_show_settings_panel_uses_real_input_widgets(
         "Provider",
         "Model",
         "Permission Mode",
+        "Auto Approve",
         "Agent Mode",
         "Allow List",
         "Working directory",
         "Slash Commands",
     }
+    assert isinstance(by_id["Auto Approve"], Switch)
+    assert by_id["Auto Approve"].initial is False
     assert isinstance(by_id["Provider"], Select)
     assert by_id["Provider"].values == ["Auto", "glm", "openai"]
     assert by_id["Provider"].initial == "openai"
@@ -2755,3 +2764,112 @@ async def test_plan_preset_never_switches_the_agent_mode(
     body = json.loads(requests[0].content)
     assert body["command"] == "/plan refactor auth"
     assert "agent_mode" not in body
+
+
+# --- Auto Approve --------------------------------------------------------------
+
+
+async def test_auto_approve_toggle_callback_persists_and_updates_pinned_switch(
+    fake_cl: _FakeCl, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sidebar_calls: list[int] = []
+
+    async def fake_sidebar() -> None:
+        sidebar_calls.append(1)
+
+    monkeypatch.setattr(ui, "_show_sidebar", fake_sidebar)
+    toggle = ui.AutoApproveToggle(enabled=False)
+    await toggle.send()
+
+    await ui.on_auto_approve_toggle(
+        ui.cl.Action(name="auto_approve_toggle", payload={"value": True})
+    )
+
+    assert ui.load_settings().auto_approve is True
+    assert toggle.props["enabled"] is True
+    assert toggle.element.updates == 1
+    assert sidebar_calls == [1]
+    assert "Auto Approve **ON**" in fake_cl.messages[-1].content
+
+    await ui.on_auto_approve_toggle(
+        ui.cl.Action(name="auto_approve_toggle", payload={"value": False})
+    )
+    assert ui.load_settings().auto_approve is False
+    assert toggle.props["enabled"] is False
+    assert toggle.element.updates == 2
+
+
+async def test_settings_update_auto_approve_switch_and_stale_guard(
+    fake_cl: _FakeCl, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from chainlit.input_widget import Switch
+
+    async def fake_sidebar() -> None:
+        pass
+
+    monkeypatch.setattr(ui, "_show_sidebar", fake_sidebar)
+    await ui._show_settings_panel(ui.UISettings(auto_approve=False))
+    toggle = ui.AutoApproveToggle(enabled=False)
+    await toggle.send()
+
+    # Pinned flag turned ON while the settings dialog was still showing OFF.
+    ui.save_settings(ui.UISettings(auto_approve=True))
+    await ui._sync_auto_approve_toggle(True)
+    await ui.on_settings_update({"Auto Approve": False})
+
+    # Stale untouched Switch must not undo the pinned toggle.
+    assert ui.load_settings().auto_approve is True
+    assert toggle.props["enabled"] is True
+    # The baseline still tracks what the open dialog displays (OFF).
+    assert fake_cl.user_session.get("panel_auto_approve") is False
+
+    # With the dialog showing ON, an explicit OFF really turns it off.
+    await ui._show_settings_panel(ui.UISettings(auto_approve=True))
+    switch = next(w for w in fake_cl.panels[-1].inputs if isinstance(w, Switch))
+    assert switch.initial is True
+    await ui.on_settings_update({"Auto Approve": False})
+    assert ui.load_settings().auto_approve is False
+    assert toggle.props["enabled"] is False
+
+
+async def test_on_message_auto_approves_interrupt_without_prompt(
+    fake_cl: _FakeCl, monkeypatch: pytest.MonkeyPatch, patch_client
+) -> None:
+    """Auto Approve resumes an interrupt directly, without asking the user."""
+    ui.save_settings(ui.UISettings(auto_approve=True))
+    fake_cl.user_session.set("thread_id", "sess-1")
+    interrupted = _sse(
+        (
+            "interrupt",
+            {"tool": "bash", "args": {"command": "rm x"}, "reason": "strict"},
+        ),
+        ("done", {"status": "interrupted", "reply": "", "pending_interrupt": None}),
+    )
+    resumed = _sse(
+        ("token", {"content": "done"}),
+        ("done", {"status": "ok", "reply": "done", "pending_interrupt": None}),
+    )
+    requests = patch_client(
+        lambda request: httpx.Response(
+            200,
+            content=interrupted.encode()
+            if request.url.path.endswith("/messages")
+            else resumed.encode(),
+        )
+    )
+
+    async def fail_ask(*args: Any, **kwargs: Any) -> str:
+        raise AssertionError("ask_permission must not be called")
+
+    monkeypatch.setattr(ui, "ask_permission", fail_ask)
+    monkeypatch.setattr(ui, "_start_step", _no_step)
+    monkeypatch.setattr(ui, "_end_step", _no_step_end)
+
+    await ui.on_message(ui.cl.Message(content="rm x"))  # type: ignore[arg-type]
+
+    assert len(requests) == 2
+    first_body = json.loads(requests[0].content)
+    second_body = json.loads(requests[1].content)
+    assert first_body["auto_approve"] is True
+    assert second_body["decision"] == "allow"
+    assert second_body["auto_approve"] is True

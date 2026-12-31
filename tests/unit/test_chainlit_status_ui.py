@@ -446,5 +446,9 @@ def test_custom_assets_and_css_are_wired() -> None:
         "public/elements/TurnStatus.jsx",
         "public/elements/ToolCallCard.jsx",
         "public/elements/CompletionReport.jsx",
+        "public/elements/AutoApproveToggle.jsx",
     ):
         assert (ROOT / relative).is_file()
+    css = (ROOT / "public/stylesheet.css").read_text(encoding="utf-8")
+    assert ".orya-auto-approve" in css
+    assert "position: fixed" in css

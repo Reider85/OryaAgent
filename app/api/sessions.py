@@ -223,6 +223,13 @@ class TurnSettings(BaseModel):
     model: str | None = None
     permission_mode: Literal["strict", "permissive", "auto"] | None = None
     allow_list: list[str] = Field(default_factory=list)
+    auto_approve: bool = Field(
+        default=False,
+        description=(
+            "UI «Auto Approve» toggle: approve all permission prompts by "
+            "default while keeping hard deny rules and read-only agent modes."
+        ),
+    )
     working_dir: str | None = Field(
         default=None,
         description=(
@@ -304,24 +311,32 @@ def _policy_for(
     mode: str | None = None,
     allow_list: list[str] | None = None,
     agent_mode: str = DEFAULT_AGENT_MODE,
+    auto_approve: bool = False,
 ) -> PermissionPolicy:
     """Return the cached per-session policy for the requested settings.
 
     Created on first use; rebuilt when the client changes the permission
-    mode, allow-list or agent mode (P-40), with the M-13 session allowlist
-    carried over so «don't ask again» decisions survive a settings edit.
-    The read-only agent-mode gate still wins over the carried allowlist.
+    mode, allow-list, Auto Approve toggle or agent mode (P-40), with the M-13
+    session allowlist carried over so «don't ask again» decisions survive a
+    settings edit. The read-only agent-mode gate still wins over the carried
+    allowlist.
     """
     key: tuple[Any, ...] = (
         mode,
         tuple(allow_list or ()),
         normalize_agent_mode(agent_mode),
+        bool(auto_approve),
     )
     cached = _session_policies.get(session_id)
     if cached is not None and cached[0] == key:
         return cached[1]
 
-    policy = build_policy(mode, allow_patterns=allow_list or (), agent_mode=agent_mode)
+    policy = build_policy(
+        mode,
+        allow_patterns=allow_list or (),
+        agent_mode=agent_mode,
+        auto_approve=auto_approve,
+    )
     if cached is not None:
         for tool in cached[1].session_allowed_tools():
             policy.record_session_allow(tool)
@@ -1121,7 +1136,11 @@ async def post_message(
         model=selection.model,
         provider=effective_provider,
         policy=_policy_for(
-            session_id, body.permission_mode, body.allow_list, agent_mode=agent_mode
+            session_id,
+            body.permission_mode,
+            body.allow_list,
+            agent_mode=agent_mode,
+            auto_approve=body.auto_approve,
         ),
         system_prompt_fn=prompt_fn,
         tool_choice=slash.tool_choice if slash else None,
@@ -1294,7 +1313,11 @@ async def post_resume(
         model=selection.model,
         provider=effective_provider,
         policy=_policy_for(
-            session_id, body.permission_mode, body.allow_list, agent_mode=agent_mode
+            session_id,
+            body.permission_mode,
+            body.allow_list,
+            agent_mode=agent_mode,
+            auto_approve=body.auto_approve,
         ),
         system_prompt_fn=prompt_fn,
         tool_choice=slash.tool_choice if slash else None,

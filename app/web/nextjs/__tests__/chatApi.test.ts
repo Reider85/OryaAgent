@@ -138,4 +138,24 @@ describe('P-38 chat API', () => {
       'agent mode patch failed (422): invalid mode',
     );
   });
+
+  it('forwards auto_approve on both streamTurn and resumeTurn', async () => {
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      status: 200,
+      body: sseBody(['event: done\r\ndata: {"status":"ok","reply":"done"}\r\n\r\n']),
+    });
+
+    await streamTurn('sess-1', 'write a file', { auto_approve: true }, () => undefined);
+    expect(JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body)).toEqual({
+      content: 'write a file',
+      auto_approve: true,
+    });
+
+    await resumeTurn('sess-1', 'allow', { auto_approve: true }, () => undefined);
+    expect(JSON.parse((global.fetch as jest.Mock).mock.calls[1][1].body)).toEqual({
+      decision: 'allow',
+      auto_approve: true,
+    });
+  });
 });

@@ -55,6 +55,54 @@
   background: rgb(239 68 68 / 5%);
 }
 
+/* Pinned Auto Approve switch: visible at the top of the chat viewport. */
+.orya-auto-approve {
+  position: fixed;
+  top: 12px;
+  right: 18px;
+  z-index: 60;
+}
+
+.orya-auto-approve-btn {
+  border-color: color-mix(in srgb, currentColor 22%, transparent);
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.orya-auto-approve-btn:disabled {
+  opacity: 0.7;
+}
+
+.orya-auto-approve[data-enabled="true"] .orya-auto-approve-btn {
+  border-color: rgb(16 185 129 / 55%);
+  background: rgb(16 185 129 / 12%);
+  color: rgb(16 185 129);
+}
+
+.orya-auto-approve[data-enabled="true"] .orya-auto-approve-thumb {
+  background: rgb(16 185 129);
+}
+
+.orya-auto-approve[data-enabled="false"] .orya-auto-approve-thumb {
+  background: hsl(var(--muted-foreground));
+}
+
+.orya-auto-approve-state {
+  background: rgb(148 163 184 / 18%);
+  color: hsl(var(--muted-foreground));
+}
+
+.orya-auto-approve[data-enabled="true"] .orya-auto-approve-state {
+  background: rgb(16 185 129 / 18%);
+  color: rgb(16 185 129);
+}
+
+@media (max-width: 640px) {
+  .orya-auto-approve {
+    top: 8px;
+    right: 8px;
+  }
+}
+
 /* Tighter, more editor-like messages and code blocks. */
 .orya-tool-card pre,
 .orya-status + * pre,

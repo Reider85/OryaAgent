@@ -22,6 +22,10 @@ Decision tree (ADR-004, `analytics/spec/ADR-004-permissions-default-ask.md`)::
 ``auto`` is only reachable when the bash sandbox is enabled and available
 (P-08): production entry points downgrade it to ``strict`` otherwise.
 
+The UI's ``auto_approve`` toggle sits between the hard safety gates and the
+soft ``ask`` gates: once deny rules and the read-only agent-mode gate pass,
+every ``ask`` becomes ``allow`` (with an audit span).
+
 Explicit user commands (``/learn``, ``/memory/*``) never interrupt — the
 user asked for them on purpose (PROMPT_MVP M-13).
 
@@ -481,6 +485,8 @@ class PermissionPolicy:
             (P-40). Kept separate from ``mode``: read-only modes add a
             fail-closed gate before session/allow-list/mode rules.
         config: Rule lists; defaults to ``permissions_path`` on disk.
+        auto_approve: UI «Auto Approve» toggle — turns every soft ``ask``
+            decision into ``allow`` after the hard deny / read-only gates.
     """
 
     def __init__(
@@ -489,6 +495,7 @@ class PermissionPolicy:
         agent_mode: str = DEFAULT_AGENT_MODE,
         *,
         config: PermissionConfig | None = None,
+        auto_approve: bool = False,
     ) -> None:
         if mode is None:
             mode = get_settings().permission_policy
@@ -498,10 +505,18 @@ class PermissionPolicy:
             )
         self.mode = mode
         self.agent_mode = normalize_agent_mode(agent_mode)
+        self.auto_approve = bool(auto_approve)
         if config is None:
             config = PermissionConfig.load(get_settings().permissions_path)
         self.config = config
         self._session_allowed: set[str] = set()
+
+    def _gate(self, decision: Decision, tool_name: str, text: str) -> Decision:
+        """Apply the Auto Approve override to a soft ``ask`` gate and audit it."""
+        if self.auto_approve and decision.action == "ask":
+            decision = Decision("allow", f"auto approve: {decision.reason}")
+        self._emit_permission_span(tool_name, decision, text)
+        return decision
 
     def _read_only_denial(self, name: str, git_subcommand: str) -> Decision | None:
         """P-40 agent-mode gate: deny anything a read-only mode forbids.
@@ -592,11 +607,15 @@ class PermissionPolicy:
         if name == "web_fetch" and not _web_fetch_host_allowed(
             str(args.get("url", ""))
         ):
-            decision = Decision(
-                "ask", "web_fetch host not in ORYA_WEB_FETCH_ALLOWLIST", no_persist=True
+            return self._gate(
+                Decision(
+                    "ask",
+                    "web_fetch host not in ORYA_WEB_FETCH_ALLOWLIST",
+                    no_persist=True,
+                ),
+                name,
+                text,
             )
-            self._emit_permission_span(name, decision, text)
-            return decision
 
         # P-37: model-supplied indexes/registries are always denied.
         if name == "pkg" and PKG_UNSAFE_ARGS_RE.search(text):
@@ -607,19 +626,27 @@ class PermissionPolicy:
         # P-36: git network operations ask by default in every mode unless an
         # explicit allow rule (or a session approval) covered them above.
         if name == "git" and git_subcommand in GIT_NETWORK_SUBCOMMANDS:
-            decision = Decision(
-                "ask", "git network operation requires approval (P-36)", no_persist=True
+            return self._gate(
+                Decision(
+                    "ask",
+                    "git network operation requires approval (P-36)",
+                    no_persist=True,
+                ),
+                name,
+                text,
             )
-            self._emit_permission_span(name, decision, text)
-            return decision
 
         # P-37: install/audit always ask (no session persistence).
         if name == "pkg" and str(args.get("action", "")) in PKG_APPROVAL_ACTIONS:
-            decision = Decision(
-                "ask", "pkg install/audit requires approval (P-37)", no_persist=True
+            return self._gate(
+                Decision(
+                    "ask",
+                    "pkg install/audit requires approval (P-37)",
+                    no_persist=True,
+                ),
+                name,
+                text,
             )
-            self._emit_permission_span(name, decision, text)
-            return decision
 
         protected = _protected_path(args) if name in _PROTECTED_TOOLS else None
         if protected is not None:
@@ -628,15 +655,22 @@ class PermissionPolicy:
                 "protected AGENTS.md file requires explicit approval",
                 no_persist=True,
             )
-            self._emit_permission_span(name, decision, text)
-            return decision
+            if self.auto_approve:
+                # The FS tools check the per-turn approval ContextVar; the
+                # human node is skipped when Auto Approve is on.
+                from app.core.agents_md.context import approve_protected_file
+
+                approve_protected_file(protected)
+            return self._gate(decision, name, text)
 
         # auto (P-08): credentials always require approval (ADR-004), even
         # when an allow-list rule or a session approval would bypass the mode.
         if self.mode == "auto" and is_sensitive_path(text):
-            decision = Decision("ask", "sensitive path requires approval (auto mode)")
-            self._emit_permission_span(name, decision, text)
-            return decision
+            return self._gate(
+                Decision("ask", "sensitive path requires approval (auto mode)"),
+                name,
+                text,
+            )
 
         # 3. Session allowlist ("Approve & don't ask again for this tool").
         if name in self._session_allowed | _session_allowed_tools(session_state):
@@ -656,17 +690,20 @@ class PermissionPolicy:
         # P-36: git write subcommands ask by default in every mode unless an
         # explicit allow rule (or a session approval) covered them above.
         if name == "git" and git_subcommand in GIT_WRITE_SUBCOMMANDS:
-            decision = Decision("ask", "git write operation requires approval (P-36)")
-            self._emit_permission_span(name, decision, text)
-            return decision
+            return self._gate(
+                Decision("ask", "git write operation requires approval (P-36)"),
+                name,
+                text,
+            )
 
         # 5. Mode-specific interrupt rules.
         if self.mode == "strict":
             if name in STRICT_INTERRUPT_TOOLS:
-                decision = Decision("ask", f"{name} requires approval (strict mode)")
-                # A-03: Emit permission audit span for ask
-                self._emit_permission_span(name, decision, text)
-                return decision
+                return self._gate(
+                    Decision("ask", f"{name} requires approval (strict mode)"),
+                    name,
+                    text,
+                )
             decision = Decision("allow")
             # A-03: Emit permission audit span for allow in strict mode
             self._emit_permission_span(name, decision, text)
@@ -680,11 +717,14 @@ class PermissionPolicy:
 
         # permissive: only bash with rm/mv/sudo is worth a prompt.
         if name == "bash" and PERMISSIVE_BASH_RE.search(text):
-            decision = Decision(
-                "ask", "bash with rm/mv/sudo requires approval (permissive mode)"
+            return self._gate(
+                Decision(
+                    "ask", "bash with rm/mv/sudo requires approval (permissive mode)"
+                ),
+                name,
+                text,
             )
-        else:
-            decision = Decision("allow")
+        decision = Decision("allow")
 
         # A-03: Emit permission audit span
         self._emit_permission_span(name, decision, text)
@@ -721,6 +761,8 @@ class PermissionPolicy:
                 "permission.mode": self.mode,
                 "permission.agent_mode": self.agent_mode,
             }
+            if self.auto_approve:
+                attributes["permission.auto_approve"] = "true"
             # P-40: distinguish a read-only agent-mode denial from a deny-rule.
             if mode_reason:
                 attributes["permission.mode_reason"] = "true"
@@ -780,11 +822,17 @@ def get_policy(
     *,
     agent_mode: str = DEFAULT_AGENT_MODE,
     config_path: Path | None = None,
+    auto_approve: bool = False,
 ) -> PermissionPolicy:
     """Build the permission policy from the settings (M-13 entry point)."""
     settings = get_settings()
     config = PermissionConfig.load(config_path or settings.permissions_path)
-    return PermissionPolicy(_resolve_mode(mode, settings), agent_mode, config=config)
+    return PermissionPolicy(
+        _resolve_mode(mode, settings),
+        agent_mode,
+        config=config,
+        auto_approve=auto_approve,
+    )
 
 
 def build_policy(
@@ -793,6 +841,7 @@ def build_policy(
     allow_patterns: Sequence[str] = (),
     agent_mode: str = DEFAULT_AGENT_MODE,
     config_path: Path | None = None,
+    auto_approve: bool = False,
 ) -> PermissionPolicy:
     """Build a policy from settings plus per-client overrides (M-17/M-24).
 
@@ -805,7 +854,9 @@ def build_policy(
     «Allow List» textarea of the settings panel.
 
     ``agent_mode`` (P-40) selects the read-only mode gate independently of
-    ``mode``; ``build`` keeps the pre-P-40 behaviour.
+    ``mode``; ``build`` keeps the pre-P-40 behaviour. ``auto_approve`` is the
+    UI toggle that turns every soft ``ask`` gate into ``allow`` while keeping
+    hard deny rules and the read-only agent-mode gate.
 
     Returns a full :class:`PermissionPolicy` (the ``PolicyLike`` the
     graph consumes).
@@ -829,4 +880,6 @@ def build_policy(
             allow_rules=[*config.allow_rules, *extra],
             deny_rules=config.deny_rules,
         )
-    return PermissionPolicy(resolved, agent_mode, config=config)
+    return PermissionPolicy(
+        resolved, agent_mode, config=config, auto_approve=auto_approve
+    )

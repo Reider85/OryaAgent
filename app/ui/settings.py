@@ -47,6 +47,7 @@ class UISettings:
     permission_mode: str | None = None  # "strict", "permissive" or "auto" (P-08)
     allow_list: list[str] = field(default_factory=list)
     working_dir: str | None = None  # the project the session has open
+    auto_approve: bool = False  # approve every soft permission prompt by default
 
     @classmethod
     def default(cls) -> UISettings:
@@ -57,6 +58,7 @@ class UISettings:
             permission_mode=None,  # Use default from config.yaml
             allow_list=[],
             working_dir=None,  # Tools fall back to the server's cwd
+            auto_approve=False,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -67,6 +69,7 @@ class UISettings:
             "permission_mode": self.permission_mode,
             "allow_list": self.allow_list,
             "working_dir": self.working_dir,
+            "auto_approve": self.auto_approve,
         }
 
     @classmethod
@@ -80,6 +83,7 @@ class UISettings:
             permission_mode=data.get("permission_mode"),
             allow_list=data.get("allow_list", []),
             working_dir=data.get("working_dir"),
+            auto_approve=bool(data.get("auto_approve", False)),
         )
 
 

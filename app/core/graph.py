@@ -724,7 +724,10 @@ def build_human_node(
                 f'Possible doom loop: "{name}" called {threshold} times '
                 "with identical arguments"
             )
-            if action == "ask" and can_interrupt:
+            if action == "ask" and getattr(policy, "auto_approve", False):
+                # UI Auto Approve: no doom-loop confirmation prompt.
+                logger.info("Doom loop auto-approved: %s", name)
+            elif action == "ask" and can_interrupt:
                 answer = interrupt(
                     {
                         "tool": name,

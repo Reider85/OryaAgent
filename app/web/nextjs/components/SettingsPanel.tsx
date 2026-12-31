@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useWebSocket } from '../components/WebSocketContext';
+import { readAutoApprove, writeAutoApprove } from './autoApprove';
 import { Save, RefreshCw, Database, Key, Monitor, Bell } from 'lucide-react';
 
 interface Settings {
@@ -9,6 +10,7 @@ interface Settings {
   temperature: number;
   stream_enabled: boolean;
   auto_save: boolean;
+  auto_approve: boolean;
   theme: 'light' | 'dark';
   notifications: boolean;
 }
@@ -24,6 +26,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = () => {
     temperature: 0.7,
     stream_enabled: true,
     auto_save: true,
+    auto_approve: readAutoApprove(),
     theme: 'light',
     notifications: true,
   });
@@ -47,7 +50,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = () => {
       const response = await fetch('/api/settings');
       if (response.ok) {
         const apiSettings = await response.json();
-        setSettings(prev => ({ ...prev, ...apiSettings }));
+        setSettings(prev => ({
+          ...prev,
+          ...apiSettings,
+          auto_approve: prev.auto_approve,
+        }));
       }
     } catch (error) {
       console.error('Failed to load settings:', error);
@@ -59,8 +66,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = () => {
     setSaved(false);
     
     try {
-      // Save to localStorage
+      // Save to localStorage (also syncs the pinned top-bar toggle)
       localStorage.setItem('orya_settings', JSON.stringify(settings));
+      writeAutoApprove(settings.auto_approve);
       
       // Save to API
       const response = await fetch('/api/settings', {
@@ -90,13 +98,18 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = () => {
       temperature: 0.7,
       stream_enabled: true,
       auto_save: true,
+      auto_approve: false,
       theme: 'light',
       notifications: true,
     });
+    writeAutoApprove(false);
   };
 
   const handleInputChange = (key: keyof Settings, value: any) => {
     setSettings(prev => ({ ...prev, [key]: value }));
+    if (key === 'auto_approve') {
+      writeAutoApprove(Boolean(value));
+    }
   };
 
   const llmProviders = [
@@ -251,6 +264,34 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = () => {
                   <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
                 </label>
               </div>
+            </div>
+          </div>
+
+          {/* Permission Settings */}
+          <div className="border rounded-lg p-6">
+            <div className="flex items-center gap-2 mb-4">
+              <Monitor className="w-5 h-5 text-gray-700" />
+              <h3 className="text-lg font-semibold text-gray-900">Permissions</h3>
+            </div>
+
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="text-sm font-medium text-gray-700">
+                  Auto Approve
+                </div>
+                <div className="text-xs text-gray-500">
+                  Approve all actions by default (hard deny rules still apply)
+                </div>
+              </div>
+              <label className="relative inline-flex items-center cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settings.auto_approve}
+                  onChange={(e) => handleInputChange('auto_approve', e.target.checked)}
+                  className="sr-only peer"
+                />
+                <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-600"></div>
+              </label>
             </div>
           </div>
 

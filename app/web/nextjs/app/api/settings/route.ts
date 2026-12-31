@@ -23,6 +23,9 @@ export async function GET() {
       provider: currentSession.provider || 'anthropic',
       permission_mode: currentSession.permission_mode || 'permissive',
       allow_list: currentSession.allow_list || [],
+      auto_approve: Boolean(
+        currentSession.auto_approve ?? currentSession.metadata?.auto_approve
+      ),
       budget: currentSession.budget || 1000,
     };
 
@@ -52,6 +55,7 @@ export async function PUT(request: NextRequest) {
           provider: settings.provider,
           permission_mode: settings.permission_mode,
           allow_list: settings.allow_list,
+          auto_approve: settings.auto_approve,
           budget: settings.budget,
         },
       }),

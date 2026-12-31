@@ -1586,3 +1586,44 @@ def test_p41_degraded_db_falls_back_to_build(
     # _build_graph_or_raise only forwards non-default modes (P-40 compatibility)
     assert fake_graph.built[-1]["agent_mode"] in (None, "build")
     assert fake_graph.built[-1]["policy"].agent_mode == "build"
+
+
+def test_auto_approve_override_reaches_the_policy_and_rebuilds_cache(
+    client: TestClient, fake_pool: FakePool, fake_graph
+) -> None:
+    response = client.post(
+        "/sessions/s-1/messages",
+        json={"content": "hi", "auto_approve": True},
+    )
+    assert response.status_code == 200
+    first = fake_graph.built[-1]["policy"]
+    assert first.auto_approve is True
+    assert first.check({"name": "bash", "args": {"command": "rm x"}}).action == "allow"
+
+    # Same settings -> cached policy instance.
+    client.post("/sessions/s-1/messages", json={"content": "hi", "auto_approve": True})
+    assert fake_graph.built[-1]["policy"] is first
+
+    # Toggling OFF rebuilds the policy (and keeps the session allowlist).
+    first.record_session_allow("bash")
+    response = client.post(
+        "/sessions/s-1/messages",
+        json={"content": "hi", "auto_approve": False},
+    )
+    assert response.status_code == 200
+    second = fake_graph.built[-1]["policy"]
+    assert second is not first
+    assert second.auto_approve is False
+    assert second.session_allowed_tools() == {"bash"}
+
+
+def test_resume_passes_auto_approve_to_the_policy(
+    client: TestClient, fake_pool: FakePool, fake_graph
+) -> None:
+    fake_graph.states = [_interrupted_state(tool="bash"), _ok_state()]
+    response = client.post(
+        "/sessions/s-1/resume",
+        json={"decision": "allow", "auto_approve": True},
+    )
+    assert response.status_code == 200
+    assert fake_graph.built[-1]["policy"].auto_approve is True

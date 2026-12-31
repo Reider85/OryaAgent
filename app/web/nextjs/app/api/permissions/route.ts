@@ -22,6 +22,9 @@ export async function GET() {
       allow_list: currentSession.allow_list || [],
       deny_list: currentSession.deny_list || [],
       session_allowlist: currentSession.session_allowlist || [],
+      auto_approve: Boolean(
+        currentSession.auto_approve ?? currentSession.metadata?.auto_approve
+      ),
     };
 
     return NextResponse.json(permissions);
@@ -50,6 +53,7 @@ export async function PUT(request: NextRequest) {
           allow_list: permissions.allow_list,
           deny_list: permissions.deny_list,
           session_allowlist: permissions.session_allowlist,
+          auto_approve: permissions.auto_approve,
         },
       }),
     });

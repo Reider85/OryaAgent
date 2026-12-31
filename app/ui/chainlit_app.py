@@ -94,7 +94,7 @@ from typing import Any
 import chainlit as cl
 import httpx
 from chainlit.config import config as cl_config
-from chainlit.input_widget import Select, TextInput
+from chainlit.input_widget import Select, Switch, TextInput
 
 from app.core.agent import PendingInterrupt, content_text, preview
 from app.core.agent_modes import DEFAULT_AGENT_MODE, modes_info, normalize_agent_mode
@@ -219,6 +219,7 @@ def settings_payload(settings: UISettings) -> dict[str, Any]:
         "provider": settings.provider,
         "permission_mode": settings.permission_mode,
         "allow_list": list(settings.allow_list),
+        "auto_approve": settings.auto_approve,
     }
 
 
@@ -386,6 +387,43 @@ class TurnStatus:
         self.element.props = dict(self.props)
         self.element.content = json.dumps(self.props)
         await self.element.update()
+
+
+class AutoApproveToggle:
+    """Always-visible fixed Auto Approve switch (``AutoApproveToggle`` JSX).
+
+    Rendered once at chat start as a single persistent message; the JSX
+    element is pinned to the viewport by ``.orya-auto-approve`` CSS and
+    updated in place on every toggle so no extra messages pile up.
+    """
+
+    def __init__(self, *, enabled: bool = False) -> None:
+        self.props: dict[str, Any] = {"enabled": bool(enabled)}
+        self.element = cl.CustomElement(
+            name="AutoApproveToggle", props=dict(self.props)
+        )
+        self.element.content = json.dumps(self.props)
+        self.message = cl.Message(content="", elements=[self.element])
+        cl.user_session.set("auto_approve_toggle", self)
+
+    async def send(self) -> None:
+        await self.message.send()
+
+    async def update(self, *, enabled: bool) -> None:
+        value = bool(enabled)
+        if self.props["enabled"] == value:
+            return
+        self.props["enabled"] = value
+        self.element.props = dict(self.props)
+        self.element.content = json.dumps(self.props)
+        await self.element.update()
+
+
+async def _sync_auto_approve_toggle(enabled: bool) -> None:
+    """Update the pinned toggle element if this session has one."""
+    toggle = cl.user_session.get("auto_approve_toggle")
+    if isinstance(toggle, AutoApproveToggle):
+        await toggle.update(enabled=enabled)
 
 
 class CompletionReportCard:
@@ -782,7 +820,12 @@ async def _load_history(client: httpx.AsyncClient, thread_id: str) -> bool:
     # immediately so the run never looks silently stuck.
     pending = _pending_from(session.get("pending_interrupt"))
     if pending is not None:
-        await _show_pending_prompt(pending)
+        if load_settings().auto_approve:
+            await _resume_from_action(
+                cl.Action(name="auto_approve", payload={}), "allow"
+            )
+        else:
+            await _show_pending_prompt(pending)
     return True
 
 
@@ -1555,6 +1598,45 @@ async def on_permission_always(action: cl.Action) -> None:
     await _resume_from_action(action, _RESUME_DECISIONS["orya_always"])
 
 
+def _auto_approve_value(raw: Any, current: bool) -> bool:
+    """Normalize a toggle payload (``None`` flips the current value)."""
+    if raw is None:
+        return not current
+    if isinstance(raw, str):
+        return raw.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(raw)
+
+
+@cl.action_callback("auto_approve_toggle")
+async def on_auto_approve_toggle(action: cl.Action) -> None:
+    """Toggle Auto Approve from the pinned flag (persisted in settings.json)."""
+    settings = load_settings()
+    enabled = _auto_approve_value(
+        (action.payload or {}).get("value"), settings.auto_approve
+    )
+    settings.auto_approve = enabled
+    save_settings(settings)
+    await _sync_auto_approve_toggle(enabled)
+    await _show_sidebar()
+    note = (
+        "Auto Approve **ON** — actions are approved automatically "
+        "(hard deny rules and read-only modes still apply)."
+        if enabled
+        else "Auto Approve **OFF** — destructive actions ask for approval again."
+    )
+    if enabled:
+        pending = _pending_from(cl.user_session.get("pending_interrupt"))
+        if pending is None:
+            pending = _pending_from(
+                (await _session_row() or {}).get("pending_interrupt")
+            )
+        if pending is not None:
+            await cl.Message(content=f"{note} Resuming the pending call…").send()
+            await _resume_from_action(action, "allow")
+            return
+    await cl.Message(content=note).send()
+
+
 # --- handlers ----------------------------------------------------------------
 
 
@@ -1590,6 +1672,7 @@ async def on_chat_start() -> None:
         ).send()
 
     settings = load_settings()
+    await AutoApproveToggle(enabled=settings.auto_approve).send()
     await _show_sidebar()
     await _show_settings_panel(settings)
     # Skills browser (B-07/B-19) is opt-in: it opens on ``/skills``, not
@@ -1706,7 +1789,8 @@ async def _show_sidebar() -> None:
         )
     content = (
         "**Sessions** — pick one or start a new session.\n\n"
-        f"Project: `{project}`\n\nMode: {mode_label}"
+        f"Project: `{project}`\n\nMode: {mode_label}\n\n"
+        f"Auto Approve: {'ON' if settings.auto_approve else 'OFF'}"
     )
     message = cl.user_session.get("sidebar_message")
     if message is None:
@@ -1822,25 +1906,34 @@ async def _persist_agent_mode(mode: str) -> bool:
     return True
 
 
-def _settings_from_payload(settings_data: dict) -> UISettings:
+def _settings_from_payload(
+    settings_data: dict, *, current: UISettings | None = None
+) -> UISettings:
     """Build a transient ``UISettings`` from a settings-panel payload.
 
     Keys are the widget ids created by :func:`_show_settings_panel`
-    (``Provider`` / ``Model`` / ``Permission Mode`` / ``Allow List`` /
-    ``Working directory``), exactly as the panel shows them — including
-    edits the user has not confirmed yet. The result is *not* persisted:
-    :func:`on_settings_edit` keeps it transient, :func:`on_settings_update`
-    saves it.
+    (``Provider`` / ``Model`` / ``Permission Mode`` / ``Auto Approve`` /
+    ``Allow List`` / ``Working directory``), exactly as the panel shows them —
+    including edits the user has not confirmed yet. The result is *not*
+    persisted: :func:`on_settings_edit` keeps it transient,
+    :func:`on_settings_update` saves it. A partial payload (e.g. older tests
+    or a targeted widget update) keeps ``current.auto_approve``.
     """
     raw_provider = settings_data.get("Provider")
     allow_list = str(settings_data.get("Allow List") or "")
     working_dir = str(settings_data.get("Working directory") or "").strip()
+    raw_auto = settings_data.get("Auto Approve")
     return UISettings(
         provider=None if raw_provider in (None, "", "Auto") else str(raw_provider),
         model=settings_data.get("Model"),
         permission_mode=settings_data.get("Permission Mode"),
         allow_list=[line.strip() for line in allow_list.split("\n") if line.strip()],
         working_dir=working_dir or None,
+        auto_approve=(
+            _auto_approve_value(raw_auto, current.auto_approve)
+            if raw_auto is not None
+            else (current.auto_approve if current is not None else False)
+        ),
     )
 
 
@@ -1856,11 +1949,14 @@ async def _resend_settings_panel(
     """
     baseline_dir = cl.user_session.get("panel_working_dir")
     baseline_mode = cl.user_session.get("panel_agent_mode")
+    baseline_auto = cl.user_session.get("panel_auto_approve")
     await _show_settings_panel(settings, agent_mode=agent_mode)
     if baseline_dir is not None:
         cl.user_session.set("panel_working_dir", baseline_dir)
     if baseline_mode is not None:
         cl.user_session.set("panel_agent_mode", baseline_mode)
+    if baseline_auto is not None:
+        cl.user_session.set("panel_auto_approve", baseline_auto)
 
 
 async def _show_settings_panel(
@@ -1919,6 +2015,15 @@ async def _show_settings_panel(
             values=["strict", "permissive", "auto"],
             initial_value=settings.permission_mode or "strict",
         ),
+        Switch(
+            id="Auto Approve",
+            label="Auto Approve (approve all actions by default)",
+            initial=settings.auto_approve,
+            tooltip=(
+                "Approves every permission prompt automatically; hard deny "
+                "rules and read-only agent modes still apply."
+            ),
+        ),
         Select(
             id="Agent Mode",
             label="Agent Mode (plan / architect are read-only)",
@@ -1958,6 +2063,7 @@ async def _show_settings_panel(
     # real edit, so an untouched field never wipes the opened project.
     cl.user_session.set("panel_working_dir", settings.working_dir or "")
     cl.user_session.set("panel_agent_mode", mode)
+    cl.user_session.set("panel_auto_approve", settings.auto_approve)
     await cl.ChatSettings(widgets).send()
 
 
@@ -1975,7 +2081,8 @@ async def on_settings_update(settings_data: dict) -> None:
     previous = settings.to_dict()
     previous_provider = settings.provider
     previous_working_dir = settings.working_dir
-    payload = _settings_from_payload(settings_data)
+    saved_auto_approve = settings.auto_approve
+    payload = _settings_from_payload(settings_data, current=settings)
     settings.provider = payload.provider
     settings.model = payload.model
     if settings.provider is not None:
@@ -1984,6 +2091,18 @@ async def on_settings_update(settings_data: dict) -> None:
             settings.model = choices[0]
     settings.permission_mode = payload.permission_mode
     settings.allow_list = payload.allow_list
+    # Auto Approve stale-field guard (same pattern as Agent Mode): an
+    # untouched Switch in a stale dialog must not undo a toggle made on the
+    # pinned flag while the dialog was open.
+    raw_auto = settings_data.get("Auto Approve")
+    baseline_auto = cl.user_session.get("panel_auto_approve")
+    if raw_auto is not None:
+        selected_auto = _auto_approve_value(raw_auto, saved_auto_approve)
+        settings.auto_approve = (
+            selected_auto
+            if baseline_auto is None or selected_auto != bool(baseline_auto)
+            else saved_auto_approve
+        )
     # A Confirm whose Working directory still equals the last-rendered value
     # did not edit the field — never let it wipe a project opened since.
     settings.working_dir = _merge_working_dir(
@@ -1997,6 +2116,9 @@ async def on_settings_update(settings_data: dict) -> None:
             settings.working_dir = previous_working_dir
     if settings.to_dict() != previous:
         save_settings(settings)
+    if settings.auto_approve != saved_auto_approve:
+        await _sync_auto_approve_toggle(settings.auto_approve)
+        await _show_sidebar()
 
     # Agent Mode (P-42) is session-scoped on the server, with the same
     # stale-field guard as Working directory: only a Confirm whose selected
@@ -2088,7 +2210,7 @@ async def on_settings_edit(settings_data: dict) -> None:
     the new list, so the Model select falls back to the first valid
     choice.
     """
-    settings = _settings_from_payload(settings_data)
+    settings = _settings_from_payload(settings_data, current=load_settings())
     if settings.provider == cl.user_session.get("panel_provider"):
         return  # not a provider change — leave the dialog alone
     logger.info(
@@ -2256,13 +2378,21 @@ async def on_message(message: cl.Message) -> None:
 
                 await status.update(status="waiting_permission", tool=pending.tool)
                 _store_pending(pending)
-                answer = await ask_permission(pending)
-                logger.info(
-                    "Permission %s: tool=%s thread_id=%s",
-                    answer,
-                    pending.tool,
-                    thread_id,
-                )
+                if load_settings().auto_approve:
+                    answer = "approve"
+                    logger.info(
+                        "Permission auto-approved: tool=%s thread_id=%s",
+                        pending.tool,
+                        thread_id,
+                    )
+                else:
+                    answer = await ask_permission(pending)
+                    logger.info(
+                        "Permission %s: tool=%s thread_id=%s",
+                        answer,
+                        pending.tool,
+                        thread_id,
+                    )
                 if answer == TIMEOUT or answer not in _DECISIONS:
                     # A timeout is NOT a deny: leave the graph paused on the
                     # server and remember the pending call so the next message

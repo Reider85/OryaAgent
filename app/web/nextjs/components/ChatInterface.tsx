@@ -3,6 +3,7 @@ import { useWebSocket } from './WebSocketContext';
 import { WebSocketMessage, MessageType } from '../types/websocket';
 import { TurnOptions } from './chatApi';
 import { AgentModeSwitcher } from './AgentModeSwitcher';
+import { readAutoApprove } from './autoApprove';
 import { FALLBACK_COMMANDS, SlashMenu } from './SlashMenu';
 import { Send, Bot, User, AlertCircle, Loader2 } from 'lucide-react';
 
@@ -125,8 +126,10 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
     interruptPending ||
     modePending;
 
-  const turnOptions = (message: string): TurnOptions =>
-    message.startsWith('/') ? { command: message } : {};
+  const turnOptions = (message: string): TurnOptions => ({
+    ...(message.startsWith('/') ? { command: message } : {}),
+    ...(readAutoApprove() ? { auto_approve: true } : {}),
+  });
 
   const selectSlash = (usage: string) => {
     setInputValue(usage);

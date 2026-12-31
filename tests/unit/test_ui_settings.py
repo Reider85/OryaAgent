@@ -33,6 +33,7 @@ class TestUISettings:
         assert settings.permission_mode is None
         assert settings.allow_list == []
         assert settings.working_dir is None
+        assert settings.auto_approve is False
 
     def test_to_dict_from_dict(self) -> None:
         """Test serialization roundtrip."""
@@ -42,6 +43,7 @@ class TestUISettings:
             permission_mode="strict",
             allow_list=["read /tmp/*", "write *.py"],
             working_dir="C:/projects/OryaAgent",
+            auto_approve=True,
         )
 
         data = original.to_dict()
@@ -52,6 +54,7 @@ class TestUISettings:
         assert restored.permission_mode == original.permission_mode
         assert restored.allow_list == original.allow_list
         assert restored.working_dir == original.working_dir
+        assert restored.auto_approve is True
 
     def test_from_dict_partial(self) -> None:
         """Test from_dict with missing fields (use defaults)."""
@@ -90,6 +93,8 @@ class TestUISettings:
         assert settings.working_dir is None
         # Written before the provider combobox — «Auto».
         assert settings.provider is None
+        # Written before Auto Approve — disabled by default.
+        assert settings.auto_approve is False
 
 
 class TestSettingsFile:

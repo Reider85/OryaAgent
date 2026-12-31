@@ -5,6 +5,7 @@ export type AgentMode = 'build' | 'plan' | 'architect';
 export interface TurnOptions {
   command?: string;
   tier?: Tier;
+  auto_approve?: boolean;
 }
 
 export interface SessionDetails {
@@ -31,6 +32,7 @@ const apiUrl = (): string =>
 const withTurnOptions = (options: TurnOptions): Record<string, any> => ({
   ...(options.command ? { command: options.command } : {}),
   ...(options.tier ? { tier: options.tier } : {}),
+  ...(options.auto_approve ? { auto_approve: true } : {}),
 });
 
 export async function listSlashCommands(): Promise<CommandInfo[]> {

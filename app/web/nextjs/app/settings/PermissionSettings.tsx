@@ -9,11 +9,20 @@ import { Label } from '@/components/ui/label';
 interface PermissionSettingsProps {
   mode: 'strict' | 'permissive';
   allowList: string[];
+  autoApprove: boolean;
   onModeChange: (mode: 'strict' | 'permissive') => void;
   onAllowListChange: (allowList: string[]) => void;
+  onAutoApproveChange: (enabled: boolean) => void;
 }
 
-export function PermissionSettings({ mode, allowList, onModeChange, onAllowListChange }: PermissionSettingsProps) {
+export function PermissionSettings({
+  mode,
+  allowList,
+  autoApprove,
+  onModeChange,
+  onAllowListChange,
+  onAutoApproveChange,
+}: PermissionSettingsProps) {
   const [newPattern, setNewPattern] = useState('');
   const [error, setError] = useState('');
 
@@ -55,6 +64,29 @@ export function PermissionSettings({ mode, allowList, onModeChange, onAllowListC
 
   return (
     <div className="space-y-6">
+      {/* Auto Approve */}
+      <div className="flex items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50/60 p-4">
+        <div className="flex items-center gap-3">
+          <Shield className="h-5 w-5 text-emerald-700" />
+          <div>
+            <Label className="text-base font-medium">Auto Approve</Label>
+            <div className="text-sm text-gray-600">
+              Approve all actions by default (hard deny rules and read-only modes still apply)
+            </div>
+          </div>
+        </div>
+        <label className="relative inline-flex items-center cursor-pointer">
+          <input
+            type="checkbox"
+            role="switch"
+            checked={autoApprove}
+            onChange={(e) => onAutoApproveChange(e.target.checked)}
+            className="sr-only peer"
+          />
+          <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-emerald-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-600"></div>
+        </label>
+      </div>
+
       {/* Mode Selection */}
       <div className="space-y-4">
         <div className="flex items-center gap-2">

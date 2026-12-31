@@ -7,12 +7,14 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ModelSelector } from './ModelSelector';
 import { PermissionSettings } from './PermissionSettings';
+import { readAutoApprove, writeAutoApprove } from '@/components/autoApprove';
 
 interface SettingsData {
   model: string;
   provider: string;
   permission_mode: 'strict' | 'permissive';
   allow_list: string[];
+  auto_approve: boolean;
   budget: number;
 }
 
@@ -27,6 +29,7 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
     provider: 'anthropic',
     permission_mode: 'permissive',
     allow_list: [],
+    auto_approve: readAutoApprove(),
     budget: 1000,
   });
   const [isLoading, setIsLoading] = useState(false);
@@ -44,7 +47,8 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
       const response = await fetch('/api/settings');
       if (response.ok) {
         const data = await response.json();
-        setSettings(data);
+        // localStorage is the authoritative Auto Approve state for this UI.
+        setSettings((prev) => ({ ...data, auto_approve: prev.auto_approve }));
       }
     } catch (error) {
       console.error('Error fetching settings:', error);
@@ -178,8 +182,13 @@ export function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
                     <PermissionSettings
                       mode={settings.permission_mode}
                       allowList={settings.allow_list}
+                      autoApprove={settings.auto_approve}
                       onModeChange={(mode) => handleInputChange('permission_mode', mode)}
                       onAllowListChange={(allowList) => handleInputChange('allow_list', allowList)}
+                      onAutoApproveChange={(enabled) => {
+                        writeAutoApprove(enabled);
+                        handleInputChange('auto_approve', enabled);
+                      }}
                     />
                   </CardContent>
                 </Card>
