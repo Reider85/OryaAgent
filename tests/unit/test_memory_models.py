@@ -52,6 +52,45 @@ def test_round_trip_through_parse_entries():
     assert parsed == [original]
 
 
+def test_round_trip_keeps_blank_lines_and_trailing_spaces_in_text():
+    original = MemoryItem.create(
+        "learned",
+        "line one  \n\nline two",
+        id="learn_001",
+        confidence=0.9,
+        source="/learn",
+        ts="2026-10-20T10:05:00Z",
+    )
+
+    parsed = parse_entries(original.to_markdown(), default_kind="learned")
+
+    assert parsed == [original]
+
+
+def test_blank_line_entry_does_not_split_the_next_entry():
+    first = MemoryItem.create(
+        "learned",
+        "line one\n\nline two",
+        id="learn_001",
+        confidence=0.9,
+        source="/learn",
+        ts="2026-10-20T10:05:00Z",
+    )
+    second = MemoryItem.create(
+        "learned",
+        "second entry",
+        id="learn_002",
+        source="/learn",
+        ts="2026-10-20T10:06:00Z",
+    )
+
+    parsed = parse_entries(
+        first.to_markdown() + second.to_markdown(), default_kind="learned"
+    )
+
+    assert parsed == [first, second]
+
+
 def test_parse_entries_reads_a_whole_file():
     content = (
         MemoryItem.create(
