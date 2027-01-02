@@ -4,6 +4,13 @@ This module provides language-specific LSP server configurations including
 initialization options, file extensions, build/test/lint/format commands,
 and other language-specific settings. P-32 expanded the registry to 19
 languages and removed the duplicate configuration inside ``LSPBus``.
+
+The ``*_command_for_language`` tables below are static fallbacks. At runtime
+the B-30 ``LanguageCapability`` (``app.core.capability.language_registry``)
+selects commands: ``ORYA_<LANG>_<OP>_CMD`` settings win over the capability
+defaults, and a Python workspace with a ``uv.lock`` at its root prefers
+``uv build`` / ``uv run ...``. The Python rows here match the capability
+defaults (Ruff for lint and format).
 """
 
 from __future__ import annotations
@@ -480,7 +487,7 @@ def get_lint_command_for_language(language: str) -> str:
         "bash": "shellcheck",
         "yaml": "yamllint",
         "json": "jsonlint",
-        "python": "flake8",
+        "python": "ruff check",
         "typescript": "eslint",
         "lua": "luacheck",
     }
@@ -525,7 +532,7 @@ def get_format_command_for_language(language: str) -> str:
         "bash": "shfmt -w",
         "yaml": "prettier --write",
         "json": "prettier --write",
-        "python": "black",
+        "python": "ruff format",
         "typescript": "prettier --write",
         "lua": "luafmt",
     }

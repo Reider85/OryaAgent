@@ -147,7 +147,9 @@ class TestLanguageCapabilityRegistry:
         """Test registry initialization."""
         registry = LanguageCapabilityRegistry()
 
-        assert len(registry.capabilities) == 5  # java, rust, go, javascript, frontend
+        assert (
+            len(registry.capabilities) == 6
+        )  # java, rust, go, javascript, frontend, python
         assert len(registry.extension_map) > 0
 
     def test_resolve_supported_language(self):
@@ -215,7 +217,8 @@ class TestLanguageCapabilityRegistry:
         registry = LanguageCapabilityRegistry()
         supported = registry.list_supported()
 
-        assert len(supported) == 5
+        assert len(supported) == 6
+        assert "python" in supported
         assert "java" in supported
         assert "rust" in supported
         assert "go" in supported
