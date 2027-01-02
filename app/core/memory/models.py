@@ -41,6 +41,9 @@ KIND_BY_FILE: dict[str, str] = {
 #: ``- [kind] id=... | confidence=... | source=... | ts=...``
 _META_RE = re.compile(r"^-\s*\[(?P<kind>[a-z]+)\]\s*(?P<meta>.*)$")
 _KV_RE = re.compile(r"(?P<key>[a-z_]+)=(?P<value>[^|\s]+)")
+#: Blank line that starts at column 0: an entry separator, not an indented
+#: empty line inside one entry's text.
+_BLOCK_SEP_RE = re.compile(r"\n[ \t]*\n(?![ \t])")
 
 
 def utc_now() -> str:
@@ -115,16 +118,24 @@ class MemoryItem:
 def parse_entries(content: str, *, default_kind: str | None = None) -> list[MemoryItem]:
     """Parse an L0 file body into entries.
 
-    Blocks are split on blank lines. A block starting with ``- [kind]`` is a
-    structured entry; any other block (free text, hand-edited) is returned
+    Blocks are split on blank lines that start at column 0, so an indented
+    blank line inside an entry's text stays part of that entry. A block
+    starting with ``- [kind]`` is a structured entry; any other block (free
+    text, hand-edited) is returned
     only when ``default_kind`` is given, carrying that kind and
     ``source="manual"``. Section headers (``# ...``) are skipped.
     """
     if not content or not content.strip():
         return []
     items: list[MemoryItem] = []
-    for block in re.split(r"\n[ \t]*\n", content.strip()):
-        lines = [line for line in block.splitlines() if line.strip()]
+    for block in _BLOCK_SEP_RE.split(content.strip()):
+        raw_lines = block.splitlines()
+        # A run of more than one separator leaves its last newline at the start
+        # of the next block; dropping leading blank lines keeps the meta line at
+        # ``raw_lines[0]`` so it is not parsed as text.
+        while raw_lines and not raw_lines[0].strip():
+            raw_lines.pop(0)
+        lines = [line for line in raw_lines if line.strip()]
         if not lines:
             continue
         first = lines[0].strip()
@@ -146,7 +157,7 @@ def parse_entries(content: str, *, default_kind: str | None = None) -> list[Memo
         items.append(
             MemoryItem(
                 kind=match.group("kind"),
-                text="\n".join(_dedent(line) for line in lines[1:]).strip(),
+                text="\n".join(_dedent(line) for line in raw_lines[1:]).strip(),
                 id=meta.get("id"),
                 confidence=float(meta.get("confidence", 1.0)),
                 source=meta.get("source", "manual"),
