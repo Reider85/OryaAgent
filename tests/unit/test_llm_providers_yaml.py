@@ -52,6 +52,7 @@ def test_aggregator_and_local_providers_present():
         "ollama",
         "lmstudio",
         "vllm",
+        "sglang",
         "llamacpp",
         "tgi",
         "localai",
@@ -139,3 +140,46 @@ def test_provider_spec_rejects_health_path_without_slash():
             base_url="http://localhost:1/v1",
             health_path="api/tags",
         )
+
+
+def test_sglang_provider_spec_and_mocked_endpoints():
+    import httpx
+
+    providers = load_providers()
+    spec = providers["sglang"]
+    assert spec.adapter == "openai_compat"
+    assert spec.base_url == "http://localhost:30000/v1"
+    assert spec.env_var is None
+    assert spec.api_key_placeholder == "EMPTY"
+    assert spec.health_path == "/v1/models"
+    assert spec.default_model == "local-model"
+    assert spec.tier == "local"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models" and request.method == "GET":
+            return httpx.Response(200, json={"data": [{"id": "local-model"}]})
+        if request.url.path == "/v1/chat/completions" and request.method == "POST":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "chatcmpl-1",
+                    "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+                },
+            )
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    with httpx.Client(base_url=spec.base_url, transport=transport) as client:
+        models_resp = client.get("/models")
+        assert models_resp.status_code == 200
+        assert models_resp.json()["data"][0]["id"] == spec.default_model
+
+        chat_resp = client.post(
+            "/chat/completions",
+            json={
+                "model": spec.default_model,
+                "messages": [{"role": "user", "content": "ping"}],
+            },
+        )
+        assert chat_resp.status_code == 200
+        assert chat_resp.json()["choices"][0]["message"]["content"] == "ok"
