@@ -89,6 +89,48 @@ class TestPythonUvCommandSelection:
             assert capability.get_test_cmd_with_settings(tmp_path) == "custom test"
 
 
+class TestPythonWorkspacePlayers:
+    """Production callers pass the workspace so uv.lock selects uv commands."""
+
+    def test_capability_info_for_a_uv_workspace(self, tmp_path):
+        from app.core.capability.program import _build_capability_info
+
+        (tmp_path / "uv.lock").write_text("version = 1\n")
+        capability = LanguageCapabilityRegistry().resolve("python")
+
+        info = _build_capability_info(capability, tmp_path)
+
+        assert "Build: `uv build`" in info
+        assert "Test: `uv run pytest`" in info
+        assert "Lint: `uv run ruff check`" in info
+        assert "Format: `uv run ruff format`" in info
+
+    async def test_capability_config_api_uses_the_workspace(self, tmp_path):
+        from app.api.capability import get_language_config
+
+        (tmp_path / "uv.lock").write_text("version = 1\n")
+
+        config = await get_language_config("python", workspace=str(tmp_path))
+
+        assert config["build_cmd"] == "uv build"
+        assert config["test_cmd"] == "uv run pytest"
+        assert config["lint_cmd"] == "uv run ruff check"
+        assert config["format_cmd"] == "uv run ruff format"
+
+    async def test_capability_config_api_defaults_to_the_bound_workspace(
+        self, tmp_path
+    ):
+        from app.api.capability import get_language_config
+        from app.core.workspace import workspace_scope
+
+        (tmp_path / "uv.lock").write_text("version = 1\n")
+
+        with workspace_scope(tmp_path):
+            config = await get_language_config("python", workspace=None)
+
+        assert config["test_cmd"] == "uv run pytest"
+
+
 class TestLspConfigPythonAlignment:
     """The static LSP config tables use the same Python tooling."""
 

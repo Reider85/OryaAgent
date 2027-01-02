@@ -8,12 +8,14 @@ activation of language capabilities, and current active capabilities.
 from __future__ import annotations
 
 import logging
+import pathlib
 
-from fastapi import APIRouter, HTTPException, Path
+from fastapi import APIRouter, HTTPException, Path, Query
 from pydantic import BaseModel, Field
 
 from app.core.capability import agent_program, get_language_capability_registry
 from app.core.observability.spans import emit_span
+from app.core.workspace import current_workspace
 
 logger = logging.getLogger(__name__)
 
@@ -274,11 +276,19 @@ async def detect_language(
 @router.get("/config/{language}")
 async def get_language_config(
     language: str = Path(..., description="Language identifier"),
+    workspace: str | None = Query(
+        None,
+        description=(
+            "Project root. A Python project with a uv.lock at its root uses uv commands; "
+            "defaults to the current workspace."
+        ),
+    ),
 ):
     """Get language-specific configuration including LSP settings.
 
     Args:
         language: Language identifier
+        workspace: Project root, or None for the current workspace
 
     Returns:
         Language-specific configuration
@@ -297,6 +307,7 @@ async def get_language_config(
     try:
         lsp_config = get_language_lsp_config(language)
         capability = get_language_capability_registry().resolve(language)
+        root = pathlib.Path(workspace) if workspace else current_workspace()
 
         return {
             "language": language,
@@ -304,10 +315,10 @@ async def get_language_config(
             "command": lsp_config.command,
             "init_options": lsp_config.init_options,
             "file_extensions": lsp_config.file_extensions,
-            "build_cmd": capability.get_build_cmd_with_settings(),
-            "test_cmd": capability.get_test_cmd_with_settings(),
-            "lint_cmd": capability.get_lint_cmd_with_settings(),
-            "format_cmd": capability.get_format_cmd_with_settings(),
+            "build_cmd": capability.get_build_cmd_with_settings(root),
+            "test_cmd": capability.get_test_cmd_with_settings(root),
+            "lint_cmd": capability.get_lint_cmd_with_settings(root),
+            "format_cmd": capability.get_format_cmd_with_settings(root),
             "skill_bundle": capability.skill_bundle,
             "hooks": capability.hooks,
         }

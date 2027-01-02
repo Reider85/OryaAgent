@@ -17,6 +17,7 @@ from app.core.capability.language_registry import get_language_capability_regist
 from app.core.dfc import get_dfc
 from app.core.observability.metrics import get_metric_collector
 from app.core.observability.spans import emit_span
+from app.core.workspace import current_workspace
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,7 @@ async def agent_program(language: str, task: str) -> str:
     # Get language capability
     language_registry = get_language_capability_registry()
     capability = language_registry.resolve(language)
+    workspace = current_workspace()
 
     # Get registries (lazy import to avoid circular dependency)
     from app.core.skills import get_skill_registry
@@ -83,9 +85,6 @@ async def agent_program(language: str, task: str) -> str:
 
         lsp_bus = get_lsp_bus()
 
-        # Get workspace from current context (simplified for now)
-        workspace = Path.cwd()
-
         # Ensure LSP server is started (lazy, non-blocking)
         asyncio.create_task(lsp_bus.ensure_server(capability.lsp_server, workspace))
         logger.info(
@@ -98,7 +97,7 @@ async def agent_program(language: str, task: str) -> str:
 
     # Add capability information to DFC for context
     try:
-        capability_info = _build_capability_info(capability)
+        capability_info = _build_capability_info(capability, workspace)
         dfc.promote_to_hot("language_capability", capability_info)
         logger.debug(f"Added language capability info to DFC for language: {language}")
     except Exception as e:
@@ -124,24 +123,26 @@ async def agent_program(language: str, task: str) -> str:
     )
 
     # Return ready message
-    return f"Ready for {language} programming. LSP server: {capability.lsp_server}, Skill bundle: {capability.skill_bundle}, Build: {capability.build_cmd}, Test: {capability.test_cmd}"
+    build_cmd = capability.get_build_cmd_with_settings(workspace)
+    test_cmd = capability.get_test_cmd_with_settings(workspace)
+    return f"Ready for {language} programming. LSP server: {capability.lsp_server}, Skill bundle: {capability.skill_bundle}, Build: {build_cmd}, Test: {test_cmd}"
 
 
-def _build_capability_info(capability: Any) -> str:
+def _build_capability_info(capability: Any, workspace: Path | None = None) -> str:
     """Build capability information string for DFC."""
     lines = [
         f"Active language: {capability.language} ({capability.lsp_server} LSP)",
         f"Skills: {capability.skill_bundle}",
         f"Hooks: {', '.join(capability.hooks)}",
-        f"Build: `{capability.get_build_cmd_with_settings()}`",
-        f"Test: `{capability.get_test_cmd_with_settings()}`",
+        f"Build: `{capability.get_build_cmd_with_settings(workspace)}`",
+        f"Test: `{capability.get_test_cmd_with_settings(workspace)}`",
     ]
 
     if capability.lint_cmd:
-        lines.append(f"Lint: `{capability.get_lint_cmd_with_settings()}`")
+        lines.append(f"Lint: `{capability.get_lint_cmd_with_settings(workspace)}`")
 
     if capability.format_cmd:
-        lines.append(f"Format: `{capability.get_format_cmd_with_settings()}`")
+        lines.append(f"Format: `{capability.get_format_cmd_with_settings(workspace)}`")
 
     return "\n".join(lines)
 
