@@ -130,6 +130,11 @@ def parse_entries(content: str, *, default_kind: str | None = None) -> list[Memo
     items: list[MemoryItem] = []
     for block in _BLOCK_SEP_RE.split(content.strip()):
         raw_lines = block.splitlines()
+        # A run of more than one separator leaves its last newline at the start
+        # of the next block; dropping leading blank lines keeps the meta line at
+        # ``raw_lines[0]`` so it is not parsed as text.
+        while raw_lines and not raw_lines[0].strip():
+            raw_lines.pop(0)
         lines = [line for line in raw_lines if line.strip()]
         if not lines:
             continue
