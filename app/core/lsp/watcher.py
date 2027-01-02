@@ -151,6 +151,8 @@ class LSPFileWatcher:
             # Get or create LSP server
             if language not in self.lsp_servers:
                 lsp_bus = get_lsp_bus()
+                if not lsp_bus.registry.is_enabled(language):
+                    return
                 server = await lsp_bus.ensure_server(language, self.workspace_path)
                 self.lsp_servers[language] = server
 

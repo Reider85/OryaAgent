@@ -94,6 +94,8 @@ class LSPRegistry:
         """Start ``language`` on first use, reaping and evicting as needed."""
         if language not in self._bus.server_configs:
             raise ValueError(f"Unsupported language: {language}")
+        if not self.is_enabled(language):
+            raise LanguageDisabledError(language)
 
         await self.reap_idle()
         server = self._bus.servers.get(language)
