@@ -1,0 +1,59 @@
+# Python (uv) skill bundle for B-30 multi-language programming.
+#
+# This skill bundle provides comprehensive Python development capabilities
+# including pyright LSP integration, uv project management, and automated
+# formatting/linting through Ruff hooks.
+
+name: python-uv
+description: "Python development with uv, pyright LSP, pytest, and Ruff"
+version: "1.0.0"
+language: python
+tools:
+  # Basic tools
+  - read
+  - write
+  - edit
+  - bash
+  - grep
+
+  # LSP tools for Python development
+  - lsp_hover
+  - lsp_definition
+  - lsp_references
+  - lsp_rename
+  - lsp_diagnostics
+  - lsp_code_action
+  - lsp_symbol_search
+
+  # Python-specific tools
+  - bash (pytest)
+  - bash (ruff check)
+  - bash (ruff format)
+
+  # Memory and search tools
+  - ukb_lookup
+
+build_command: "python -m py_compile"
+test_command: "pytest"
+lint_command: "ruff check"
+format_command: "ruff format"
+
+hooks:
+  - auto-format-ruff
+  - auto-lint-ruff
+
+refactor_actions:
+  - extract_function
+  - extract_variable
+  - add_type_annotations
+  - fix_ruff_lint
+
+default_workspace: "."
+file_extensions:
+  - ".py"
+
+capabilities:
+  - python-development
+  - python-uv
+  - pyright-lsp
+  - static-analysis

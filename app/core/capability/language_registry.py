@@ -22,11 +22,15 @@ class LanguageCapability(BaseModel):
     """
 
     language: str = Field(
-        ..., description="Language identifier (java, rust, go, javascript, frontend)"
+        ...,
+        description="Language identifier (java, rust, go, javascript, frontend, python)",
     )
     lsp_server: str = Field(
         ...,
-        description="LSP server identifier (jdtls, rust-analyzer, gopls, typescript-language-server)",
+        description=(
+            "LSP server identifier (jdtls, rust-analyzer, gopls, "
+            "typescript-language-server, pyright-langserver)"
+        ),
     )
     file_extensions: list[str] = Field(
         ..., description="Supported file extensions for this language"
@@ -47,8 +51,19 @@ class LanguageCapability(BaseModel):
         "", description="Human-readable description of the language capability"
     )
 
-    def get_build_cmd_with_settings(self) -> str:
-        """Get build command with settings override."""
+    def _uses_uv(self, workspace: str | Path | None) -> bool:
+        """Return True for a Python project whose root has a ``uv.lock`` file."""
+        if workspace is None or self.language != "python":
+            return False
+        return (Path(workspace) / "uv.lock").is_file()
+
+    def get_build_cmd_with_settings(self, workspace: str | Path | None = None) -> str:
+        """Get build command with settings override.
+
+        Args:
+            workspace: Optional project root. A Python project with a
+                ``uv.lock`` at its root uses ``uv build``.
+        """
         from app.core.config import get_settings
 
         settings = get_settings()
@@ -57,10 +72,17 @@ class LanguageCapability(BaseModel):
         build_cmd_key = f"ORYA_{self.language.upper()}_BUILD_CMD"
         if hasattr(settings, build_cmd_key):
             return getattr(settings, build_cmd_key)
+        if self._uses_uv(workspace):
+            return "uv build"
         return self.build_cmd
 
-    def get_test_cmd_with_settings(self) -> str:
-        """Get test command with settings override."""
+    def get_test_cmd_with_settings(self, workspace: str | Path | None = None) -> str:
+        """Get test command with settings override.
+
+        Args:
+            workspace: Optional project root. A Python project with a
+                ``uv.lock`` at its root uses ``uv run pytest``.
+        """
         from app.core.config import get_settings
 
         settings = get_settings()
@@ -69,10 +91,17 @@ class LanguageCapability(BaseModel):
         test_cmd_key = f"ORYA_{self.language.upper()}_TEST_CMD"
         if hasattr(settings, test_cmd_key):
             return getattr(settings, test_cmd_key)
+        if self._uses_uv(workspace):
+            return "uv run pytest"
         return self.test_cmd
 
-    def get_lint_cmd_with_settings(self) -> str:
-        """Get lint command with settings override."""
+    def get_lint_cmd_with_settings(self, workspace: str | Path | None = None) -> str:
+        """Get lint command with settings override.
+
+        Args:
+            workspace: Optional project root. A Python project with a
+                ``uv.lock`` at its root uses ``uv run ruff check``.
+        """
         from app.core.config import get_settings
 
         settings = get_settings()
@@ -81,10 +110,17 @@ class LanguageCapability(BaseModel):
         lint_cmd_key = f"ORYA_{self.language.upper()}_LINT_CMD"
         if hasattr(settings, lint_cmd_key):
             return getattr(settings, lint_cmd_key)
+        if self._uses_uv(workspace):
+            return "uv run ruff check"
         return self.lint_cmd
 
-    def get_format_cmd_with_settings(self) -> str:
-        """Get format command with settings override."""
+    def get_format_cmd_with_settings(self, workspace: str | Path | None = None) -> str:
+        """Get format command with settings override.
+
+        Args:
+            workspace: Optional project root. A Python project with a
+                ``uv.lock`` at its root uses ``uv run ruff format``.
+        """
         from app.core.config import get_settings
 
         settings = get_settings()
@@ -93,6 +129,8 @@ class LanguageCapability(BaseModel):
         format_cmd_key = f"ORYA_{self.language.upper()}_FORMAT_CMD"
         if hasattr(settings, format_cmd_key):
             return getattr(settings, format_cmd_key)
+        if self._uses_uv(workspace):
+            return "uv run ruff format"
         return self.format_cmd
 
 
@@ -281,6 +319,36 @@ class LanguageCapabilityRegistry:
             description="Frontend development with React/TSX, TypeScript Language Server, Prettier, and accessibility hints",
         )
 
+        # Python capability
+        python_capability = LanguageCapability(
+            language="python",
+            lsp_server="pyright-langserver",
+            file_extensions=[".py"],
+            build_cmd="python -m py_compile",
+            test_cmd="pytest",
+            lint_cmd="ruff check",
+            format_cmd="ruff format",
+            skill_bundle="python-uv",
+            hooks=["auto-format-ruff", "auto-lint-ruff"],
+            init_options={
+                "settings": {
+                    "python": {
+                        "analysis": {
+                            "typeCheckingMode": "standard",
+                            "useLibraryCodeForTypes": True,
+                        }
+                    }
+                }
+            },
+            refactor_actions=[
+                "extract_function",
+                "extract_variable",
+                "add_type_annotations",
+                "fix_ruff_lint",
+            ],
+            description="Python development with uv, pyright LSP, pytest, and Ruff",
+        )
+
         # Register capabilities
         self.capabilities = {
             "java": java_capability,
@@ -288,6 +356,7 @@ class LanguageCapabilityRegistry:
             "go": go_capability,
             "javascript": js_capability,
             "frontend": frontend_capability,
+            "python": python_capability,
         }
 
         # Build extension map for quick lookup
@@ -299,7 +368,7 @@ class LanguageCapabilityRegistry:
         """Resolve language capability by language name.
 
         Args:
-            language: Language identifier (java, rust, go, javascript, frontend)
+            language: Language identifier (java, rust, go, javascript, frontend, python)
 
         Returns:
             LanguageCapability for the requested language
@@ -340,9 +409,7 @@ class LanguageCapabilityRegistry:
             return self.extension_map[extension]
 
         # Try to detect from known patterns
-        if extension == ".py":
-            return "python"
-        elif extension in [".ts", ".tsx"]:
+        if extension in [".ts", ".tsx"]:
             return "typescript"
         elif extension == ".lua":
             return "lua"
